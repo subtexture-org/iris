@@ -531,6 +531,16 @@ class Eye:
             "when built out.")
 
     # ── gaze: SEE_POSE (image → OpenPose skeleton + BODY_25 keypoints) ─────────
+    #
+    # KNOWN COUPLING (decided Day 66, eyes-open): unlike the other gazes, see_pose
+    # does NOT run a model in-process — it BORROWS forge's DWPose (dw_openpose_full)
+    # over HTTP. DWPose is the quality choice (whole-body BODY_133 incl. hands, which
+    # matter for motion work), already loaded on the render box, zero new install. The
+    # cost: OpenIris's pose gaze depends on a forge server being up — so it is NOT
+    # fully standalone for pose yet. When forge-free pose is needed, embed RTMPose/RTMW
+    # via onnxruntime (what DWPose is built on; in-process, CPU-fine) or YOLO-pose
+    # (simplest, body-only). No good MLX-native pose model exists today. This is a
+    # deliberate trade, not an oversight.
     def see_pose(self, image_path: "Path | str", *,
                  detector: str = "dw_openpose_full", res: int = 512,
                  with_keypoints: bool = True, render_url: str | None = None) -> dict:
@@ -538,7 +548,8 @@ class Eye:
         one POST to the forge sdapi /controlnet/detect (dw_openpose_full — already
         loaded on the box). Returns {skeleton_png_b64, keypoints?}; {} on failure.
         'Summon don't store' — pose is reconstructable in ~1s. render_url None →
-        openiris config render.url."""
+        openiris config render.url. NOTE: depends on forge (see the coupling note
+        above) — the one gaze that isn't standalone yet."""
         import base64
         import json
         import urllib.request
