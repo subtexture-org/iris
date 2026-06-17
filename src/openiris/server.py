@@ -1,0 +1,207 @@
+"""OpenIris HTTP service — the FastAPI skin over the Eye engine.
+
+ONE Eye singleton per process (models load once, stay resident where they should).
+Each gaze is a route. Input is generic (an uploaded image, or a path the server can
+read, or text); output is generic JSON (captions/objects, a vector, regions, motion
+artifact paths, a pose). NOTHING application-specific — the caller (CoPIA, another
+agent) decides what the perception means and where it goes (its own Pool).
+
+Run:
+    openiris                       # uvicorn on :7799 (script entry)
+    python -m openiris.server      # same
+    uvicorn openiris.server:app    # explicit ASGI
+
+Routes:
+    GET  /health                  -> {ok, config_source, models}
+    POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
+    POST /embed      (image|text) -> {vector:[...], dim}
+    POST /segment    (image,prompts) -> {regions:[...]}
+    POST /move       (text,frames)-> {npz, frames_dir, n_frames, seconds}
+    POST /see_pose   (image)      -> {skeleton_png_b64, keypoints?}
+    POST /generate_text (prompt)  -> {text}
+
+Image input convention (all image routes): EITHER an uploaded file (multipart
+field `image`) OR a server-readable `image_path` (form/JSON field). Upload is saved
+to a temp file the eye reads, then cleaned up. This keeps the eye's path-based
+signatures unchanged (copy-and-prove: zero engine rewrite).
+"""
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+
+from . import config
+from .eye import Eye
+
+app = FastAPI(
+    title="OpenIris",
+    version="0.1.0",
+    description="On-device, MLX-first perception service for Apple Silicon.",
+)
+
+# ── the one Eye per process ───────────────────────────────────────────────────
+_EYE: Optional[Eye] = None
+
+
+def _ensure_dummy_image(path: Path) -> Path:
+    """mlx_vlm wants an --image even for text-only use. Make a 1x1 PNG if absent."""
+    path = path.expanduser()
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from PIL import Image
+        Image.new("RGB", (1, 1), (0, 0, 0)).save(path)
+    except Exception:
+        # last resort: a known 1x1 black PNG byte sequence
+        import base64
+        path.write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+            "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    return path
+
+
+def eye() -> Eye:
+    """Lazy singleton. Built from openiris config; models load on first gaze."""
+    global _EYE
+    if _EYE is None:
+        model = config.get("model") or "mlx-community/Qwen3-VL-8B-Instruct-8bit"
+        embed_model = config.get("embed_model") or "mlx-community/Qwen3-VL-Embedding-2B-8bit"
+        text_model = config.get("text_model") or "mlx-community/Qwen3-8B-8bit"
+        dummy = _ensure_dummy_image(Path(
+            config.get("dummy_image") or "~/.config/openiris/dummy.png"))
+        reload_every = int(config.get("reload_every", default=40) or 40)
+        timeout = int(config.get("timeout", default=180) or 180)
+        _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
+                   timeout=timeout, embed_model=embed_model, text_model=text_model)
+    return _EYE
+
+
+# ── helper: resolve image input (upload OR server path) to a readable path ─────
+class _TempImage:
+    """Context manager: yields a path the eye can read. If `upload` is given, saves
+    it to a temp file and removes it on exit; if `image_path` is given, yields it
+    directly (no cleanup). Raises 400 if neither / not found."""
+    def __init__(self, upload: Optional[UploadFile], image_path: Optional[str]):
+        self.upload = upload
+        self.image_path = image_path
+        self._tmp: Optional[Path] = None
+
+    async def __aenter__(self) -> Path:
+        if self.upload is not None:
+            suffix = Path(self.upload.filename or "img.png").suffix or ".png"
+            fd, name = tempfile.mkstemp(suffix=suffix, prefix="openiris_")
+            self._tmp = Path(name)
+            import os
+            with os.fdopen(fd, "wb") as f:
+                f.write(await self.upload.read())
+            return self._tmp
+        if self.image_path:
+            p = Path(self.image_path).expanduser()
+            if not p.exists():
+                raise HTTPException(404, f"image_path not found: {p}")
+            return p
+        raise HTTPException(400, "provide an `image` upload or an `image_path`")
+
+    async def __aexit__(self, *exc):
+        if self._tmp and self._tmp.exists():
+            self._tmp.unlink(missing_ok=True)
+
+
+# ── routes ────────────────────────────────────────────────────────────────────
+@app.get("/health")
+def health():
+    e = eye()
+    return {
+        "ok": True,
+        "config_source": config.source(),
+        "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model},
+    }
+
+
+@app.post("/see")
+async def see(image: Optional[UploadFile] = File(None),
+              image_path: Optional[str] = Form(None),
+              max_tokens: int = Form(320),
+              resident: bool = Form(False)):
+    """image → honest caption + segmentable objects."""
+    async with _TempImage(image, image_path) as p:
+        fn = eye().see_resident if resident else eye().see
+        return fn(p, max_tokens=max_tokens)
+
+
+@app.post("/embed")
+async def embed(image: Optional[UploadFile] = File(None),
+                image_path: Optional[str] = Form(None),
+                text: Optional[str] = Form(None)):
+    """image OR text → recall vector (2048-d, L2-normalized)."""
+    if text:
+        vec = eye().embed(text)
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+    async with _TempImage(image, image_path) as p:
+        vec = eye().embed(str(p))
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+
+
+@app.post("/segment")
+async def segment(prompts: str = Form(...),
+                  image: Optional[UploadFile] = File(None),
+                  image_path: Optional[str] = Form(None),
+                  confidence: float = Form(0.4),
+                  polygon_verts: int = Form(16)):
+    """image + comma-separated prompts → grounded regions (no masks over HTTP)."""
+    prompt_list = [s.strip() for s in prompts.split(",") if s.strip()]
+    async with _TempImage(image, image_path) as p:
+        regions = eye().segment(str(p), prompt_list, confidence=confidence,
+                                polygon_verts=polygon_verts, with_mask=False)
+        return {"regions": regions}
+
+
+@app.post("/move")
+async def move(text: str = Form(...), frames: int = Form(60),
+               rewrite_host: Optional[str] = Form(None),
+               out_dir: Optional[str] = Form(None)):
+    """text → OpenPose skeleton frames. Returns artifact PATHS (frames live on the
+    server's disk; the caller fetches/streams them as needed)."""
+    try:
+        return eye().move(text, frames=frames, rewrite_host=rewrite_host,
+                          out_dir=out_dir)
+    except Exception as e:
+        raise HTTPException(500, f"move failed: {type(e).__name__}: {e}")
+
+
+@app.post("/see_pose")
+async def see_pose(image: Optional[UploadFile] = File(None),
+                   image_path: Optional[str] = Form(None),
+                   detector: str = Form("dw_openpose_full"),
+                   res: int = Form(512),
+                   with_keypoints: bool = Form(True),
+                   render_url: Optional[str] = Form(None)):
+    """image → OpenPose skeleton PNG (b64) + BODY_25 keypoints."""
+    async with _TempImage(image, image_path) as p:
+        return eye().see_pose(str(p), detector=detector, res=res,
+                              with_keypoints=with_keypoints, render_url=render_url)
+
+
+@app.post("/generate_text")
+async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
+                        no_think: bool = Form(True)):
+    """plain text generation via the resident Qwen3-8B."""
+    return {"text": eye().generate_text(prompt, max_tokens=max_tokens,
+                                        no_think=no_think)}
+
+
+def main():
+    """Script entry (`openiris`). Reads host/port from config, defaults :7799."""
+    import uvicorn
+    host = config.get("server", "host") or "127.0.0.1"
+    port = int(config.get("server", "port", default=7799) or 7799)
+    print(f"OpenIris serving on http://{host}:{port}  (config: {config.source()})")
+    uvicorn.run(app, host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()

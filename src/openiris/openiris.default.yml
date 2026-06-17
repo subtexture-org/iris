@@ -1,0 +1,25 @@
+# OpenIris default config — packaged fallback. Override by placing an openiris.yml
+# in the cwd, at ~/.config/openiris/openiris.yml, or via $OPENIRIS_CONFIG.
+# OpenIris reads ONLY this file family — never copia.config.json.
+
+# --- models (mlx-first, on-device) ---
+model:        "mlx-community/Qwen3-VL-8B-Instruct-8bit"     # see / caption VL
+embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"    # embed recall vector
+text_model:   "mlx-community/Qwen3-8B-8bit"                 # generate_text
+
+# 1x1 placeholder image (mlx_vlm wants an --image even for text-continuation use).
+# Resolved on first use; if missing, the server writes one here at startup.
+dummy_image:  "~/.config/openiris/dummy.png"
+
+# --- lifecycle ---
+reload_every: 40      # mlx_vlm state-creep guard (goes empty ~50 calls); 0 disables
+timeout:      180     # per-call subprocess timeout (seconds)
+
+# --- external engines (optional gazes) ---
+paths:
+  # HY-Motion spike (move gaze) — its OWN torch-2.5/py3.12 venv, driven by subprocess.
+  hy_motion_spike: "~/repos/repolex-ai/hy-motion-spike/HY-Motion-1.0"
+
+render:
+  # forge sdapi base url (see_pose → /controlnet/detect, dw_openpose_full).
+  url: "http://127.0.0.1:7860"
