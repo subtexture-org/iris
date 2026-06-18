@@ -21,10 +21,8 @@ dependencies = [
     "mlx-lm==0.31.3",          # generate_text / motion-encoder — plain Qwen3-8B
     "mlx-embeddings==0.1.0",   # embed — Qwen3-VL-Embedding recall vector
     "numpy==2.4.6",            # vector math
-
     # --- image I/O ---
     "pillow==12.2.0",          # image open/convert (segment, I/O)
-
     # --- the service ---
     # fastapi>=0.136 wants starlette>=1.x, which is what mlx-vlm 0.6.1 ALSO requires
     # (verified against copia's running venv: starlette 1.2.1 + fastapi 0.136.3
@@ -34,12 +32,13 @@ dependencies = [
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # OpenIris's OWN config (openiris.yml)
     "requests==2.34.2",        # see_pose → forge /controlnet/detect
-
     # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
     #   sam3 (segment) — lazy; install in the deploy env when /segment is used.
     #   opencv (segment polygon) — lazy with sam3.
     #   HY-Motion lives in its OWN venv (torch-2.5/py3.12), driven by subprocess —
     #   never co-imported, so it is NOT a dependency of this package.
+    "torch>=2.12.1",
+    "torchvision>=0.27.1",
 ]
 
 [project.optional-dependencies]
