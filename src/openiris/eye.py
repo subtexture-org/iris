@@ -176,6 +176,37 @@ def _xmp_read_field_list(xmp: str, field: str) -> list:
     return out
 
 
+def _pack_keypoints(pose) -> str:
+    """Flatten one detected pose to a compact 'x,y,c;x,y,c;…' string (one ';'
+    per joint). Forge/OpenPose entries vary in shape — a flat [x,y,c,x,y,c,…]
+    list, or {pose_keypoints_2d:[…]}, or {people:[{pose_keypoints_2d:[…]}]}. We
+    dig out the first flat numeric run we find and group it in triples. Returns
+    '' if there's nothing numeric (so the caller skips an empty PoseDetection)."""
+    def _flat(obj):
+        if isinstance(obj, dict):
+            for key in ("pose_keypoints_2d", "keypoints", "pose_keypoints"):
+                if key in obj:
+                    return _flat(obj[key])
+            if "people" in obj and obj["people"]:
+                return _flat(obj["people"][0])
+            return []
+        if isinstance(obj, (list, tuple)):
+            # nested one level (e.g. [[x,y,c],…]) → flatten; else assume flat run
+            if obj and isinstance(obj[0], (list, tuple)):
+                return [v for pt in obj for v in pt]
+            return list(obj)
+        return []
+    nums = _flat(pose)
+    triples = []
+    for i in range(0, len(nums) - 2, 3):
+        try:
+            x, y, c = float(nums[i]), float(nums[i + 1]), float(nums[i + 2])
+        except (TypeError, ValueError):
+            continue
+        triples.append(f"{x:.4g},{y:.4g},{c:.3g}")
+    return ";".join(triples)
+
+
 def _rewrite_xmp_cid_gated(png_path, transform, *, who: str = "blink") -> str:
     """The CID-gated XMP rewrite core, shared by every stamping verb (blink,
     record_regions, …). Opens the PNG, computes the pixel cid, hands the current
@@ -920,6 +951,48 @@ class Eye:
             xmp = _xmp_set_objects(xmp, Eye._REGION_TYPE, objects)
             return xmp
         return _rewrite_xmp_cid_gated(png_path, _transform, who="record_regions")
+
+    # ── RECORD POSE: see_pose detections → PoseDetection RDF objects in the PNG ─
+    #
+    # The KEYPOINTS half of the pose see-pass: stamp each detected skeleton as its
+    # own PoseDetection RDF object (one per person — multi-person falls out exactly
+    # like Sam3Region). Pure XMP, NO filesystem: the eye never writes the skeleton
+    # PNG itself — same contract as /embed (the eye returns the vector, the CALLER
+    # writes the .npy sidecar; here see_pose returns skeleton_png_b64, the WORKER
+    # writes pool/poses/<detector>/<YYYY>/<cid>.png). record_pose only records the
+    # keypoints + the sidecar PATH it WILL live at, so the graph points at it.
+    #
+    # Predicate shape (W4R3Z + trip.lex, Day 80): pool:hasPoseDetection → a
+    # PoseDetection node carrying poseDetector / poseKeypoints / poseSidecar.
+    _POSE_TYPE = "https://repolex.ai/ontology/kit/copia/PoseDetection"
+
+    @staticmethod
+    def record_pose(png_path, pose_result: dict, *,
+                    detector: str = "dw_openpose_full",
+                    sidecar_rel: str | None = None) -> str:
+        """Stamp see_pose() keypoints into the PNG as PoseDetection RDF objects (one
+        per detected person). `pose_result` is see_pose() output: {keypoints: [pose,
+        …], skeleton_png_b64?}. Each pose → PoseDetection:<NN> with poseDetector,
+        poseKeypoints (BODY_25 packed 'x,y,c;…'), and (if given) poseSidecar = the
+        relative pool/poses path the WORKER will write the skeleton to. The skeleton
+        bytes are the caller's job — this is keypoints-only, CID-gated. Returns cid.
+        No-op (returns cid) when there are no keypoints."""
+        poses = pose_result.get("keypoints") or []
+
+        def _transform(xmp: str, cid: str) -> str:
+            if not poses:
+                return xmp
+            objects = []
+            for i, pose in enumerate(poses, start=1):
+                packed = _pack_keypoints(pose)
+                if not packed:
+                    continue
+                props = {"poseDetector": detector, "poseKeypoints": packed}
+                if sidecar_rel:
+                    props["poseSidecar"] = sidecar_rel
+                objects.append((f"PoseDetection:{i:02d}", props))
+            return _xmp_set_objects(xmp, Eye._POSE_TYPE, objects)
+        return _rewrite_xmp_cid_gated(png_path, _transform, who="record_pose")
 
     # ── COMPOSE: brief → render request (the headless-Moments front pass) ──────
     #

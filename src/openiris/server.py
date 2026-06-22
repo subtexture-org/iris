@@ -245,6 +245,37 @@ async def blink(req: dict = Body(...)):
     return {"cid": cid, "image_path": image_path}
 
 
+@app.post("/record_regions")
+async def record_regions(req: dict = Body(...)):
+    """Stamp SAM3 regions into a PNG as Sam3Region RDF objects (the segment
+    see-pass WRITE side). Body: {image_path, regions:[{prompt|descriptor, bbox,
+    score, polygon}, ...]}. Mints Sam3Region:<descriptor>/<NN>, rides copia:depicts,
+    each region its own rdf:Description. CID-gated. Returns {cid, image_path,
+    regions: <count>}. Decoupled from copia — the eye records what it segments."""
+    image_path = req["image_path"]
+    regions = req.get("regions") or []
+    cid = eye().record_regions(image_path, regions)
+    return {"cid": cid, "image_path": image_path, "regions": len(regions)}
+
+
+@app.post("/record_pose")
+async def record_pose(req: dict = Body(...)):
+    """Stamp see_pose keypoints into a PNG as PoseDetection RDF objects (the pose
+    see-pass WRITE side, keypoints half). Body: {image_path, pose_result:{keypoints:
+    [...], skeleton_png_b64?}, detector?, sidecar_rel?}. One PoseDetection:<NN> per
+    person (multi-person natural). Keypoints-only — the SKELETON bytes are the
+    caller's job (same as /embed: eye returns, caller writes the sidecar). CID-gated.
+    Returns {cid, image_path, poses: <count>}."""
+    image_path = req["image_path"]
+    pose_result = req.get("pose_result") or {}
+    detector = req.get("detector") or "dw_openpose_full"
+    sidecar_rel = req.get("sidecar_rel")
+    cid = eye().record_pose(image_path, pose_result, detector=detector,
+                            sidecar_rel=sidecar_rel)
+    return {"cid": cid, "image_path": image_path,
+            "poses": len(pose_result.get("keypoints") or [])}
+
+
 def main():
     """Script entry (`openiris`). Reads host/port from config, defaults :1215
     (IRIS encoded: i→1 r→2 i→1 s→5)."""
