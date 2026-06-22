@@ -115,11 +115,43 @@ class _TempImage:
 @app.get("/health")
 def health():
     e = eye()
+    # readiness = which HEAVY models are loaded INTO MEMORY (lazy-load state), a
+    # cheap introspection (no model fires). A daemon supervisor reads `ready.sam3`
+    # to surface `warmup: in-progress` in `pool service status` instead of eating a
+    # silent first-render stall (the SAM3 cold-load, Day 80 / W4R3Z). `loaded` here
+    # means resident in MLX memory; the on-disk checkpoint is cached separately and
+    # persists across reboots (~/.cache/huggingface), so cold-download is once-ever.
     return {
         "ok": True,
         "config_source": config.source(),
         "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model},
+        "ready": {
+            "sam3": e._sam3 is not None,         # segment — the slow cold-loader
+            "vl": e._resident is not None,        # see / caption (resident VL)
+            "embed": e._embed is not None,        # recall vectors
+            "text": e._text_llm is not None,      # compose / generate_text
+        },
     }
+
+
+@app.post("/warmup")
+def warmup():
+    """Load the heavy lazy models into memory NOW (a daemon calls this once on
+    start so request #1 doesn't eat the cold-load). Best-effort per model; returns
+    the post-warmup readiness so the supervisor knows what's hot. SAM3 is the one
+    that matters (4m42s on first-ever cold-download, ~0.5s once cached)."""
+    e = eye()
+    warmed = {}
+    # SAM3 — the slow one. Load the model into MLX memory (checkpoint already cached
+    # on disk after first download). This is the request-#1 stall a daemon avoids.
+    try:
+        e._load_sam3()
+        warmed["sam3"] = True
+    except Exception as ex:
+        warmed["sam3"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+    return {"warmed": warmed,
+            "ready": {"sam3": e._sam3 is not None, "vl": e._resident is not None,
+                      "embed": e._embed is not None, "text": e._text_llm is not None}}
 
 
 @app.post("/see")
