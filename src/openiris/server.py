@@ -277,6 +277,29 @@ async def render(req: dict = Body(...)):
             "provenance": provenance}
 
 
+@app.post("/upscale")
+async def upscale(req: dict = Body(...)):
+    """PNG → upscaled PNG via the forge's learned upscaler (no diffusion). Fills the
+    idle GPU window the PoolRenderQueue freed up (Day 81). Body: {image_path, scale?,
+    upscaler?, render_url?}. Same-box: pass a path, the eye reads it. Returns
+    {png_b64, width, height} of the upscaled image. The CALLER writes the sidecar
+    (the eye returns, the caller writes — the /embed contract)."""
+    import base64 as _b64
+    from PIL import Image
+    import io as _io
+    image_path = req["image_path"]
+    src = open(image_path, "rb").read()
+    out = eye().upscale(
+        src,
+        scale=float(req.get("scale", 2.0)),
+        upscaler=req.get("upscaler", "ESRGAN"),
+        render_url=req.get("render_url"),
+    )
+    w, h = Image.open(_io.BytesIO(out)).size
+    return {"png_b64": _b64.b64encode(out).decode("ascii"),
+            "width": int(w), "height": int(h)}
+
+
 @app.post("/blink")
 async def blink(req: dict = Body(...)):
     """Stamp fields into a PNG's copia: XMP → return its cid. The universal stamp

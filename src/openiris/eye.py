@@ -880,6 +880,54 @@ class Eye:
         provenance = {k: v for k, v in provenance.items() if v is not None}
         return png, provenance
 
+    # ── UPSCALE: the forge sits idle between 3s renders — fill it (Day 81) ──────
+    #
+    # A landed render is 832×1216 native. ESRGAN 2× → 1664×2432 in ~4s, fits in the
+    # idle GPU window the PoolRenderQueue freed up. This is NOT a re-render: the
+    # forge's Extras pass (extra-single-image) feeds the PNG through the learned
+    # upscaler with no diffusion. The eye owns all forge contact — the worker never
+    # learns the forge URL — so upscale lives next to render(), same URL resolution.
+    def upscale(self, png_bytes: bytes, *,
+                scale: float = 2.0, upscaler: str = "ESRGAN",
+                render_url: str | None = None, timeout: int = 120) -> bytes:
+        """PNG bytes → upscaled PNG bytes via NeoForge sdapi extra-single-image.
+        Learned upscale (no diffusion), so it fits the idle window between renders.
+        render_url None → config render.url (the active forge). Raises on failure —
+        the worker treats a miss as best-effort (a landed render is never lost)."""
+        import base64
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        if render_url is None:
+            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
+
+        payload = {
+            "resize_mode": 0,                      # 0 = upscale by multiplier
+            "upscaling_resize": float(scale),
+            "upscaler_1": upscaler,
+            "image": base64.b64encode(png_bytes).decode(),
+        }
+        url = render_url.rstrip("/") + "/sdapi/v1/extra-single-image"
+        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = _json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"forge upscale HTTP {e.code}: "
+                               f"{e.read().decode()[:300]}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise RuntimeError(f"forge upscale failed: {e}") from e
+
+        img = body.get("image")
+        if not img:
+            raise RuntimeError(f"forge upscale returned no image (keys={list(body.keys())})")
+        out = base64.b64decode(img)
+        if out[:8] != b"\x89PNG\r\n\x1a\n":
+            raise RuntimeError(f"forge upscale result not a PNG ({len(out)} bytes)")
+        return out
+
     # ── BLINK: Iris commits the Moment's fields into the PNG (the stamp) ────────
     #
     # The eye blinks → the moment is committed. cid the pixels, write the fields as
