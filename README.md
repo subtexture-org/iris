@@ -38,9 +38,9 @@ Image routes accept EITHER a multipart `image` upload OR a server-readable
 
 ```bash
 uv sync
-uv run openiris            # serves on http://127.0.0.1:7799
+uv run openiris            # serves on http://127.0.0.1:1215  (IRIS: i1 r2 i1 s5)
 # or
-uv run uvicorn openiris.server:app --port 7799
+uv run uvicorn openiris.server:app --port 1215
 ```
 
 ## Config

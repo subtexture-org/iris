@@ -11,6 +11,11 @@ text_model:   "mlx-community/Qwen3-8B-8bit"                 # generate_text
 # Resolved on first use; if missing, the server writes one here at startup.
 dummy_image:  "~/.config/openiris/dummy.png"
 
+# --- server ---
+server:
+  host: "127.0.0.1"
+  port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5. The eye's home port.
+
 # --- lifecycle ---
 reload_every: 40      # mlx_vlm state-creep guard (goes empty ~50 calls); 0 disables
 timeout:      180     # per-call subprocess timeout (seconds)

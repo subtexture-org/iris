@@ -7,7 +7,7 @@ artifact paths, a pose). NOTHING application-specific — the caller (CoPIA, ano
 agent) decides what the perception means and where it goes (its own Pool).
 
 Run:
-    openiris                       # uvicorn on :7799 (script entry)
+    openiris                       # uvicorn on :1215 (script entry; IRIS encoded)
     python -m openiris.server      # same
     uvicorn openiris.server:app    # explicit ASGI
 
@@ -246,10 +246,11 @@ async def blink(req: dict = Body(...)):
 
 
 def main():
-    """Script entry (`openiris`). Reads host/port from config, defaults :7799."""
+    """Script entry (`openiris`). Reads host/port from config, defaults :1215
+    (IRIS encoded: i→1 r→2 i→1 s→5)."""
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
-    port = int(config.get("server", "port", default=7799) or 7799)
+    port = int(config.get("server", "port", default=1215) or 1215)
     print(f"OpenIris serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
 
