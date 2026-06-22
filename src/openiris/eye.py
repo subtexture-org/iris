@@ -86,6 +86,139 @@ def _xmp_set_field(xmp: str, field: str, value) -> str:
                     lambda m: f"      {el}\n    {m.group(1)}", xmp, count=1)
 
 
+# ── nested OBJECT writer (a Sam3Region, a PoseDetection, …) ─────────────────────
+# An object stored in a Moment IS an RDF object — its own <rdf:Description
+# rdf:about="<iri>"> with rdf:type + ontology-shaped props, NOT JSON / packed
+# strings / parallel bags (feedback: png-is-database, objects-are-rdf-objects).
+# Lifted from copia.base.write_objects, but DECOUPLED: the Bag-vs-flat shape comes
+# from the VALUE TYPE (list → Bag), not a copia.ontology lookup — same no-copia-dep
+# rule the field writer follows. Byte-compatible with copia.base so W4R3Z's xmp.rs
+# Description-aware reader parses it unchanged.
+
+def _xmp_object_block(iri: str, type_iri: str, props: dict) -> str:
+    """One object as a self-contained <rdf:Description rdf:about="<iri>"> block:
+    rdf:type + each non-empty prop (list → rdf:Bag, scalar → flat)."""
+    lines = [f'  <rdf:Description rdf:about="{_xmp_esc(iri)}">']
+    lines.append(f'    <rdf:type rdf:resource="{_xmp_esc(type_iri)}"/>')
+    for field, value in props.items():
+        if value is None or value == "" or value == []:
+            continue
+        if isinstance(value, (list, tuple)):
+            vals = [v for v in value if v is not None and str(v) != ""]
+            lis = "".join(f"<rdf:li>{_xmp_esc(v)}</rdf:li>" for v in vals)
+            lines.append(f"    <copia:{field}><rdf:Bag>{lis}</rdf:Bag></copia:{field}>")
+        else:
+            lines.append(f"    <copia:{field}>{_xmp_esc(value)}</copia:{field}>")
+    lines.append("  </rdf:Description>")
+    return "\n".join(lines)
+
+
+def _xmp_set_objects(xmp: str, type_iri: str, objects: list) -> str:
+    """Write a list of (iri, props) objects into the packet, each as its OWN
+    rdf:Description sibling to the Moment's, inserted before </rdf:RDF>. Idempotent
+    per iri: an existing Description for the same rdf:about is replaced (re-segment
+    overwrites cleanly). Never touches the Moment's own fields."""
+    import re as _re2
+    if not objects:
+        return xmp
+    for iri, props in objects:
+        block = _xmp_object_block(iri, type_iri, props)
+        existing = _re2.compile(
+            rf'\s*<rdf:Description rdf:about="{_re2.escape(_xmp_esc(iri))}">.*?</rdf:Description>',
+            _re2.S)
+        if existing.search(xmp):
+            xmp = existing.sub(lambda _: "\n" + block, xmp)
+        else:
+            xmp = _re2.sub(r"(\s*</rdf:RDF>)", lambda m: f"\n{block}{m.group(1)}",
+                           xmp, count=1)
+    return xmp
+
+
+def _singular(word: str) -> str:
+    """Lightweight English singularizer for region descriptors (Rob's rule: store
+    `rock`, never `rocks`, so corpus queries don't reconcile plurals). Handles the
+    common cases SAM3/Qwen emit; leaves already-singular + irregulars alone. Lifted
+    verbatim from copia.moment so the eye mints identical region ids."""
+    w = word.strip()
+    if len(w) <= 3 or " " in w:          # short words + multi-word phrases: leave
+        return w
+    for suf, repl in (("ies", "y"), ("ses", "s"), ("ches", "ch"),
+                      ("shes", "sh"), ("xes", "x"), ("zes", "z")):
+        if w.endswith(suf):
+            return w[: -len(suf)] + repl
+    if w.endswith("ss"):                  # glass, moss — already singular
+        return w
+    if w.endswith("s") and not w.endswith("us"):  # rocks→rock, eyes→eye; not cactus
+        return w[:-1]
+    return w
+
+
+def _xmp_read_field_list(xmp: str, field: str) -> list:
+    """Read a copia:<field> back as a list — handles both rdf:Bag (multi) and flat
+    (scalar). Used to merge into an existing copia:depicts before re-writing it.
+    Returns [] if absent. (The read companion to _xmp_set_field, list side.)"""
+    import re as _re2
+    m = _re2.search(rf"<copia:{field}>(.*?)</copia:{field}>", xmp, _re2.S)
+    if not m:
+        return []
+    inner = m.group(1)
+    lis = _re2.findall(r"<rdf:li>(.*?)</rdf:li>", inner, _re2.S)
+    if lis:
+        vals = lis
+    else:                                   # flat scalar — single value
+        vals = [_re2.sub(r"<[^>]+>", "", inner).strip()]
+    # unescape the entities _xmp_esc wrote
+    out = []
+    for v in vals:
+        v = (v.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")).strip()
+        if v:
+            out.append(v)
+    return out
+
+
+def _rewrite_xmp_cid_gated(png_path, transform, *, who: str = "blink") -> str:
+    """The CID-gated XMP rewrite core, shared by every stamping verb (blink,
+    record_regions, …). Opens the PNG, computes the pixel cid, hands the current
+    copia: XMP packet + cid to `transform(xmp, cid) -> xmp`, then re-saves —
+    preserving every OTHER text chunk and NEVER touching IDAT. Aborts (raises) if
+    the pixel cid changed on write: the gate that proves we only edited text.
+    Returns the cid (== momentId)."""
+    from pathlib import Path as _P
+    from PIL import Image, PngImagePlugin
+    import hashlib
+
+    png_path = _P(png_path)
+
+    def _cid_of(im) -> str:
+        return "sha256:" + hashlib.sha256(im.convert("RGB").tobytes()).hexdigest()
+
+    im = Image.open(png_path)
+    cid = _cid_of(im)
+    before = cid
+
+    xmp = (getattr(im, "text", {}) or {}).get(_XMP_CHUNK, "")
+    if isinstance(xmp, bytes):
+        xmp = xmp.decode("utf-8", "replace")
+    xmp = _xmp_ensure_ns(xmp or "")
+    xmp = transform(xmp, cid)
+
+    # re-save preserving every OTHER text chunk; pixels untouched.
+    info = PngImagePlugin.PngInfo()
+    for k, v in (getattr(im, "text", {}) or {}).items():
+        if k != _XMP_CHUNK:
+            info.add_text(k, v)
+    info.add_text(_XMP_CHUNK, xmp)
+    tmp = png_path.with_suffix(png_path.suffix + ".tmp")
+    im.save(tmp, format="PNG", pnginfo=info)
+    after = _cid_of(Image.open(tmp))
+    if before != after:                       # the gate that must never fire
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"{who}: CID changed on write "
+                           f"({before} -> {after}); aborted")
+    tmp.replace(png_path)
+    return cid
+
+
 def _is_degenerate(text: str) -> bool:
     """True if a VL output is collapsed garbage, not a real description. The
     resident model occasionally slides into a degenerate state and emits
@@ -728,46 +861,65 @@ class Eye:
         """Stamp `fields` into the PNG's copia: XMP, return the pixel cid. Sets
         copia:momentId = cid if not already in fields. Only non-empty fields are
         written. CID-gated: raises if the write moved the pixels."""
-        from pathlib import Path as _P
-        from PIL import Image, PngImagePlugin
-        import hashlib
+        def _transform(xmp: str, cid: str) -> str:
+            # momentId IS the cid (ontology contract) — set it unless the caller did.
+            to_write = {k: v for k, v in fields.items() if v not in (None, [], "")}
+            to_write.setdefault("momentId", cid)
+            for field, value in to_write.items():
+                xmp = _xmp_set_field(xmp, field, value)
+            return xmp
+        return _rewrite_xmp_cid_gated(png_path, _transform, who="blink")
 
-        png_path = _P(png_path)
+    # ── RECORD REGIONS: SAM3 detections → Sam3Region RDF objects in the PNG ─────
+    #
+    # The eye SEGMENTS (where entities live) AND RECORDS what it found — the write
+    # side that used to live in copia.Moment.add_regions, lifted up here, DECOUPLED
+    # from copia (its own object writer, no Moment, no ontology lookup). An object
+    # stored in a Moment IS an RDF object (png-is-database): each region becomes its
+    # own <rdf:Description rdf:about="Sam3Region:<descriptor>/<NN>"> with rdf:type +
+    # the 4 region props, and its id rides copia:depicts (a region is a Depictable).
+    # Caller passes /segment output; the eye stamps. Identity-binding (woman→sylkie)
+    # is a later GRAPH join, never SAM3's job.
+    _REGION_TYPE = "https://repolex.ai/ontology/kit/copia/Sam3Region"
 
-        def _cid_of(im) -> str:
-            return "sha256:" + hashlib.sha256(
-                im.convert("RGB").tobytes()).hexdigest()
-
-        im = Image.open(png_path)
-        cid = _cid_of(im)
-        before = cid
-
-        # momentId IS the cid (ontology contract) — set it unless the caller did.
-        to_write = {k: v for k, v in fields.items() if v not in (None, [], "")}
-        to_write.setdefault("momentId", cid)
-
-        xmp = (getattr(im, "text", {}) or {}).get(_XMP_CHUNK, "")
-        if isinstance(xmp, bytes):
-            xmp = xmp.decode("utf-8", "replace")
-        xmp = _xmp_ensure_ns(xmp or "")
-        for field, value in to_write.items():
-            xmp = _xmp_set_field(xmp, field, value)
-
-        # re-save preserving every OTHER text chunk; pixels untouched.
-        info = PngImagePlugin.PngInfo()
-        for k, v in (getattr(im, "text", {}) or {}).items():
-            if k != _XMP_CHUNK:
-                info.add_text(k, v)
-        info.add_text(_XMP_CHUNK, xmp)
-        tmp = png_path.with_suffix(png_path.suffix + ".tmp")
-        im.save(tmp, format="PNG", pnginfo=info)
-        after = _cid_of(Image.open(tmp))
-        if before != after:                       # the gate that must never fire
-            tmp.unlink(missing_ok=True)
-            raise RuntimeError(f"blink: CID changed on write "
-                               f"({before} -> {after}); aborted")
-        tmp.replace(png_path)
-        return cid
+    @staticmethod
+    def record_regions(png_path, regions: list) -> str:
+        """Stamp `regions` (iris.segment() output: dicts with prompt|descriptor,
+        bbox:[x0,y0,x1,y1], score, polygon) into the PNG as Sam3Region RDF objects.
+        Mints `Sam3Region:<descriptor>/<NN>` (descriptor SINGULAR, NN per-descriptor),
+        adds each id to copia:depicts, writes each region as its own rdf:Description.
+        Idempotent per id (re-segment overwrites). CID-gated. Returns the cid.
+        No-op (returns cid) on empty regions."""
+        def _transform(xmp: str, cid: str) -> str:
+            if not regions:
+                return xmp
+            # existing depicts (parse the Bag/flat we may have written earlier)
+            depicts_ids = _xmp_read_field_list(xmp, "depicts")
+            counters: dict = {}
+            objects: list = []
+            for r in regions:
+                descriptor = _singular(
+                    str(r.get("descriptor") or r.get("prompt") or "").strip().lower())
+                if not descriptor:
+                    continue
+                counters[descriptor] = counters.get(descriptor, 0) + 1
+                region_id = f"Sam3Region:{descriptor}/{counters[descriptor]:02d}"
+                if region_id not in depicts_ids:
+                    depicts_ids.append(region_id)
+                bbox = r.get("bbox")
+                props = {
+                    "regionDescriptor": descriptor,
+                    "regionPolygon": r.get("polygon") or "",
+                    "regionBbox": ",".join(str(int(v)) for v in bbox) if bbox else "",
+                    "regionScore": r.get("score"),
+                }
+                objects.append((region_id, props))
+            # 1) region ids ride copia:depicts (the existing presence relation)
+            xmp = _xmp_set_field(xmp, "depicts", depicts_ids)
+            # 2) each region as its own RDF object node in the same packet
+            xmp = _xmp_set_objects(xmp, Eye._REGION_TYPE, objects)
+            return xmp
+        return _rewrite_xmp_cid_gated(png_path, _transform, who="record_regions")
 
     # ── COMPOSE: brief → render request (the headless-Moments front pass) ──────
     #
