@@ -33,6 +33,59 @@ from pathlib import Path
 from . import config
 
 
+# ── BLINK: the universal PNG stamp (Iris writes into the pixels after render) ──
+#
+# SPIKE (Day 79): blink USED to live on copia's Moment object — but conceptually it
+# is "Iris commits the Moment into the PNG," so it belongs in the EYE. Pulled here
+# so everyone-without-copia can stamp. ZERO copia/ontology imports: the SHAPE is
+# decided by the VALUE TYPE (list → rdf:Bag, scalar → flat), not an ontology lookup.
+# Output is byte-identical to copia.base.write_fields (the copia: namespace =
+# the shared Pool vocabulary, so W4R3Z's xmp.rs reads it unchanged).
+_XMP_CHUNK = "XML:com.adobe.xmp"
+_COPIA_URI = "https://repolex.ai/ontology/kit/copia/"
+_RDF_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+
+
+def _xmp_esc(s) -> str:
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _xmp_ensure_ns(xmp: str) -> str:
+    """Ensure xmlns:copia + xmlns:rdf are declared; build a minimal packet if empty."""
+    if not xmp.strip():
+        return (
+            '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+            f'  <rdf:RDF xmlns:rdf="{_RDF_URI}">\n'
+            f'    <rdf:Description rdf:about="" xmlns:copia="{_COPIA_URI}">\n'
+            '    </rdf:Description>\n'
+            '  </rdf:RDF>\n'
+            '</x:xmpmeta>\n'
+            '<?xpacket end="w"?>'
+        )
+    if "xmlns:copia=" not in xmp and "<rdf:Description" in xmp:
+        xmp = xmp.replace("<rdf:Description",
+                          f'<rdf:Description xmlns:copia="{_COPIA_URI}"', 1)
+    return xmp
+
+
+def _xmp_set_field(xmp: str, field: str, value) -> str:
+    """Insert/replace one copia field. List value → rdf:Bag; scalar → flat. The
+    shape comes from the VALUE, not an ontology (the no-copia-dep difference)."""
+    import re as _re2
+    if isinstance(value, (list, tuple)):
+        vals = [v for v in value if v is not None and str(v) != ""]
+        lis = "".join(f"<rdf:li>{_xmp_esc(v)}</rdf:li>" for v in vals)
+        el = f"<copia:{field}><rdf:Bag>{lis}</rdf:Bag></copia:{field}>"
+    else:
+        el = f"<copia:{field}>{_xmp_esc(value)}</copia:{field}>"
+    pat = rf"<copia:{field}>.*?</copia:{field}>"
+    if _re2.search(pat, xmp, _re2.S):
+        return _re2.sub(pat, lambda _: el, xmp, flags=_re2.S)
+    return _re2.sub(r"(</rdf:Description>)",
+                    lambda m: f"      {el}\n    {m.group(1)}", xmp, count=1)
+
+
 def _is_degenerate(text: str) -> bool:
     """True if a VL output is collapsed garbage, not a real description. The
     resident model occasionally slides into a degenerate state and emits
@@ -48,6 +101,22 @@ def _is_degenerate(text: str) -> bool:
     if compact and len(set(compact)) <= 2:    # whole thing is ~1-2 chars
         return True
     return False
+
+
+def _strip_think(text: str) -> str:
+    """Drop any thinking-model scaffolding from a generated prompt. Qwen3 is a
+    thinking model; even with /no_think it sometimes emits a stray `<think>...`
+    block or a bare closing `</think>` before the real answer. Strip a leading
+    think block, any orphan tags, and surrounding whitespace so the prompt that
+    reaches the renderer is clean prose (render-tells-the-truth: caught this on the
+    first /compose call, Day 79)."""
+    s = (text or "").strip()
+    # a full <think>...</think> block: keep only what's after it
+    if "</think>" in s:
+        s = s.split("</think>", 1)[1]
+    # any orphan tags
+    s = s.replace("<think>", "").replace("</think>", "")
+    return s.strip()
 
 
 # Map a model name → its model-keyed caption field. The model is encoded IN the
@@ -519,6 +588,266 @@ class Eye:
         text = ("/no_think\n" + prompt) if no_think else prompt
         return _lm_generate(model, tok, prompt=text, max_tokens=max_tokens,
                             verbose=False)
+
+    # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
+    #
+    # SPIKE (Day 79): the render that used to live in copia (MomentPipeline._render
+    # → scripts/copia-gen). Pulled into OpenIris because THERE IS NO MomentPipeline
+    # for everyone else — a squaddie with just git-lex + Pool + OpenIris has no copia
+    # package. So the eye that already SEES also RENDERS. Self-contained forge sdapi
+    # client (ported from copia-gen's proven wire protocol), ZERO copia imports.
+    #
+    # CRITICAL (the bug that drove this, Day 79): LoRAs come ONLY from the `loras`
+    # arg (the brief). This NEVER reads CoPIA's UI armed tray (.armed_lora.json) —
+    # that coupling is exactly what leaked 5 UI-armed LoRAs into a "base"
+    # conversational render. Conversational passes loras=[] → genuinely base. CoPIA's
+    # creative armed tray stays CoPIA's business, fully decoupled.
+    def render(self, prompt: str, *,
+               loras: list | None = None,
+               width: int = 1024, height: int = 1024, steps: int = 8,
+               seed: int | None = None, guidance: float | None = None,
+               negative: str | None = None,
+               reference_b64: str | None = None, reference_strength: float = 0.55,
+               render_url: str | None = None, timeout: int = 300) -> tuple[bytes, dict]:
+        """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
+
+        loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
+        BASE (no lora tags). Ride INLINE in the prompt as <lora:name:wt> (the forge
+        wire protocol). Klein is distilled: cfg_scale stays 1, distilled_cfg_scale
+        carries guidance (default 3.5). reference_b64 set → img2img. Raises on
+        failure (the worker decides retry/dead). render_url None → config render.url.
+
+        Returns (png, provenance). provenance = THE RECEIPT (#135), read from forge's
+        own `info` JSON so it's the RESOLVED truth (the seed forge actually rolled,
+        the model it actually loaded — 'flux-2-klein-4b', NOT the 'schnell' the UI was
+        falling back to). Keyed in copia's CANONICAL gather_provenance names so /blink
+        stamps read straight back into the gallery: genModel, genSteps, seed (NB:
+        copia names the seed 'seed', not 'genSeed'), width, height, genLoras (list of
+        name:strength). genModelHash/genGuidance/genSampler are extra honesty (no
+        dedicated copia: property — they ride as-is for the headless receipt)."""
+        import base64
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        if render_url is None:
+            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
+
+        # normalize loras → {"name","strength"} (accept strings too)
+        norm = []
+        for entry in (loras or []):
+            if isinstance(entry, dict):
+                name = entry.get("name") or entry.get("file") or ""
+                strength = entry.get("strength", entry.get("scale", 1.0))
+            elif ":" in str(entry):
+                name, s = str(entry).rsplit(":", 1)
+                strength = float(s)
+            else:
+                name, strength = str(entry), 1.0
+            if name:
+                norm.append({"name": name, "strength": strength})
+        lora_tags = "".join(" <lora:%s:%s>" % (l["name"], l["strength"]) for l in norm)
+
+        payload = {
+            "prompt": prompt + lora_tags,
+            "width": int(width),
+            "height": int(height),
+            "steps": int(steps),
+            "cfg_scale": 1,                                   # Klein distilled
+            "distilled_cfg_scale": float(guidance) if guidance else 3.5,
+            "sampler_name": "Euler",
+            "batch_size": 1,
+        }
+        if negative:
+            payload["negative_prompt"] = negative
+        if seed is not None:
+            payload["seed"] = int(seed)
+        endpoint = "/sdapi/v1/txt2img"
+        if reference_b64:
+            payload["init_images"] = [reference_b64]
+            payload["denoising_strength"] = float(reference_strength)
+            endpoint = "/sdapi/v1/img2img"
+
+        url = render_url.rstrip("/") + endpoint
+        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = _json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"forge render HTTP {e.code}: "
+                               f"{e.read().decode()[:300]}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise RuntimeError(f"forge render failed: {e}") from e
+
+        images = body.get("images") or []
+        if not images:
+            raise RuntimeError(f"forge returned no images (keys={list(body.keys())})")
+        png = base64.b64decode(images[0])
+        if png[:8] != b"\x89PNG\r\n\x1a\n":
+            raise RuntimeError(f"forge image[0] not a PNG ({len(png)} bytes)")
+
+        # ── THE RECEIPT (#135): read forge's own `info` JSON for resolved truth ──
+        # forge returns info as a JSON-encoded STRING. The resolved seed lives here
+        # (we sent none → forge rolled one), as does the model name it actually
+        # loaded. We re-key into copia's gen* names so the worker can /blink a
+        # receipt the gallery reads instead of forge's embedded 'schnell' fallback.
+        info = {}
+        raw_info = body.get("info")
+        if isinstance(raw_info, str):
+            try:
+                info = _json.loads(raw_info)
+            except _json.JSONDecodeError:
+                info = {}
+        elif isinstance(raw_info, dict):
+            info = raw_info
+        provenance = {
+            "genModel": info.get("sd_model_name"),
+            "genModelHash": info.get("sd_model_hash"),
+            "seed": info.get("seed"),                       # copia's name is 'seed'
+            "genSteps": info.get("steps", int(steps)),
+            "genGuidance": float(guidance) if guidance else 3.5,
+            "genSampler": info.get("sampler_name", "Euler"),
+            "genLoras": ["%s:%s" % (l["name"], l["strength"]) for l in norm],
+            "width": info.get("width", int(width)),
+            "height": info.get("height", int(height)),
+        }
+        # drop None so a sparse forge response never stamps blank receipt fields
+        provenance = {k: v for k, v in provenance.items() if v is not None}
+        return png, provenance
+
+    # ── BLINK: Iris commits the Moment's fields into the PNG (the stamp) ────────
+    #
+    # The eye blinks → the moment is committed. cid the pixels, write the fields as
+    # copia: XMP (scalar flat, list as rdf:Bag), CID-gated (abort if pixels moved —
+    # we only touch text chunks, never IDAT). Returns the cid (== momentId). This is
+    # the universal stamp: a headless squaddie passes a flat dict; copia's
+    # Moment.blink will pass its DO-as-dict. ONE writer, many callers.
+    @staticmethod
+    def blink(png_path, fields: dict) -> str:
+        """Stamp `fields` into the PNG's copia: XMP, return the pixel cid. Sets
+        copia:momentId = cid if not already in fields. Only non-empty fields are
+        written. CID-gated: raises if the write moved the pixels."""
+        from pathlib import Path as _P
+        from PIL import Image, PngImagePlugin
+        import hashlib
+
+        png_path = _P(png_path)
+
+        def _cid_of(im) -> str:
+            return "sha256:" + hashlib.sha256(
+                im.convert("RGB").tobytes()).hexdigest()
+
+        im = Image.open(png_path)
+        cid = _cid_of(im)
+        before = cid
+
+        # momentId IS the cid (ontology contract) — set it unless the caller did.
+        to_write = {k: v for k, v in fields.items() if v not in (None, [], "")}
+        to_write.setdefault("momentId", cid)
+
+        xmp = (getattr(im, "text", {}) or {}).get(_XMP_CHUNK, "")
+        if isinstance(xmp, bytes):
+            xmp = xmp.decode("utf-8", "replace")
+        xmp = _xmp_ensure_ns(xmp or "")
+        for field, value in to_write.items():
+            xmp = _xmp_set_field(xmp, field, value)
+
+        # re-save preserving every OTHER text chunk; pixels untouched.
+        info = PngImagePlugin.PngInfo()
+        for k, v in (getattr(im, "text", {}) or {}).items():
+            if k != _XMP_CHUNK:
+                info.add_text(k, v)
+        info.add_text(_XMP_CHUNK, xmp)
+        tmp = png_path.with_suffix(png_path.suffix + ".tmp")
+        im.save(tmp, format="PNG", pnginfo=info)
+        after = _cid_of(Image.open(tmp))
+        if before != after:                       # the gate that must never fire
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"blink: CID changed on write "
+                               f"({before} -> {after}); aborted")
+        tmp.replace(png_path)
+        return cid
+
+    # ── COMPOSE: brief → render request (the headless-Moments front pass) ──────
+    #
+    # SPIKE (Day 79): the front half of the render flow that used to live in copia's
+    # MomentPipeline (build_watch_prompt + _project_prompt), pulled into OpenIris so
+    # any git-lex+Pool agent gets it WITHOUT running CoPIA. Takes the structured
+    # brief (docs/composer/SPEC.md block model) → returns the render request
+    # {prompt, loras, dims} NeoForge expects. compose_model selects WHICH model
+    # writes the scene — the experiment: Qwen3-VL-8B (quality bar) vs Qwen3.5-4B
+    # (new native-multimodal — can it beat the bigger vision-only one?). Same brief
+    # in, compare prompts/images out (render-tells-the-truth).
+    #
+    # The 15-element scene taxonomy is OpenIris-owned now (was copia's
+    # SCENE_SYSTEM_PROMPT). For the spike it's text-in→text-out via generate_text;
+    # the VL path (i2i continuity, #123) is a later swap on the same seam.
+    _COMPOSE_SYSTEM = (
+        "You are a scene composer for an image renderer. Given a brief, write ONE "
+        "vivid, concrete image prompt (a single paragraph, no preamble, no lists, "
+        "no explanation). Honor the MUST-HAVE elements EXACTLY — never drop or "
+        "override them. Treat appearance DESCRIPTIONS as reference for how a subject "
+        "looks IF visible, NOT as instructions for pose, framing, or whether the "
+        "face/body shows — those come only from MUST-HAVE. Fill any unspecified "
+        "scene elements yourself (framing, camera, lighting, energy, action, "
+        "posture, expression, gaze, attire, location, objects, mood, medium, style) "
+        "so the picture is complete and beautiful. Output only the prompt."
+    )
+
+    def compose(self, brief: dict, *,
+                compose_model: str | None = None,
+                max_tokens: int = 320) -> dict:
+        """brief → {prompt, loras, dims}. The headless front pass.
+
+        brief (subset of SPEC.md, spike shape):
+            must_have   : list[str] | str   — binding; what WILL be in the image
+            descriptions: str               — appearance reference (NOT gospel)
+            conversation: str               — current-moment context (conv source)
+            chevron     : str | None        — the steering >>...<< body, if any
+            soft_priors : str               — previous-scene / resonance nudge
+            loras       : list[str]         — UI-armed tray (direct mode); passthrough
+            dims        : [w, h]            — NeoForge dims; defaults to portrait
+
+        compose_model overrides which LLM writes the scene (the experiment); None →
+        the resident text model (Qwen3-8B). Returns the render request; loras/dims
+        pass through (Composer owns them but the spike doesn't pick them yet)."""
+        mh = brief.get("must_have")
+        if isinstance(mh, (list, tuple)):
+            mh = ", ".join(str(x) for x in mh)
+        parts = [self._COMPOSE_SYSTEM, ""]
+        if mh:
+            parts.append(f"MUST-HAVE (binding, never drop): {mh}")
+        if brief.get("chevron"):
+            parts.append(f"MUST-HAVE intent (from the author): {brief['chevron']}")
+        if brief.get("descriptions"):
+            parts.append(f"APPEARANCE REFERENCE (looks only, not pose/framing): "
+                         f"{brief['descriptions']}")
+        if brief.get("conversation"):
+            parts.append(f"CURRENT MOMENT (what's happening now): "
+                         f"{brief['conversation']}")
+        if brief.get("soft_priors"):
+            parts.append(f"SOFT PRIORS (lean only where silent): "
+                         f"{brief['soft_priors']}")
+        parts.append("\nThe image prompt:")
+        compose_prompt = "\n".join(parts)
+
+        # the experiment seam: a different model id → load+generate with it.
+        if compose_model and compose_model != self.text_model:
+            from mlx_lm import load as _lm_load, generate as _lm_generate
+            print(f"  openiris.compose: experimental model {compose_model}",
+                  file=sys.stderr)
+            model, tok = _lm_load(compose_model)
+            prompt = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
+                                  max_tokens=max_tokens, verbose=False)
+        else:
+            prompt = self.generate_text(compose_prompt, max_tokens=max_tokens)
+
+        prompt = _strip_think(prompt)
+        dims = brief.get("dims") or [832, 1216]   # NeoForge native portrait
+        loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
+        return {"prompt": prompt, "loras": loras, "dims": list(dims),
+                "compose_model": compose_model or self.text_model}
 
     def text_hidden_states(self, text: str):
         """STUB — the 4096-d last-layer hidden states (the conditioning HY-Motion's

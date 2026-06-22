@@ -31,7 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
 
 from . import config
 from .eye import Eye
@@ -192,6 +192,57 @@ async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
     """plain text generation via the resident Qwen3-8B."""
     return {"text": eye().generate_text(prompt, max_tokens=max_tokens,
                                         no_think=no_think)}
+
+
+@app.post("/compose")
+async def compose(brief: dict = Body(...),
+                  compose_model: Optional[str] = None,
+                  max_tokens: int = 320):
+    """brief (JSON) → render request {prompt, loras, dims}. The headless front pass
+    (SPIKE Day 79). compose_model overrides which LLM writes the scene — the
+    experiment: Qwen3-VL-8B vs Qwen3.5-4B, same brief in, compare out."""
+    return eye().compose(brief, compose_model=compose_model, max_tokens=max_tokens)
+
+
+@app.post("/render")
+async def render(req: dict = Body(...)):
+    """render request → PNG (base64) + provenance receipt. The headless paint pass
+    (SPIKE Day 79) — self-contained forge sdapi, NO copia, NO UI armed-tray read.
+    LoRAs come ONLY from req['loras'] (conversational sends [] → base). Body:
+    {prompt, loras?, dims?:[w,h], steps?, seed?, guidance?, negative?,
+    reference_b64?, reference_strength?, render_url?}. Returns {png_b64, width,
+    height, provenance}. provenance (#135) = forge's RESOLVED receipt (genModel,
+    genModelHash, genSeed, genSteps, genGuidance, genSampler, genLoras) so the
+    caller stamps the honest model/seed instead of forge's 'schnell' fallback."""
+    import base64 as _b64
+    dims = req.get("dims") or [1024, 1024]
+    png, provenance = eye().render(
+        req["prompt"],
+        loras=req.get("loras"),
+        width=int(dims[0]), height=int(dims[1]),
+        steps=int(req.get("steps", 8)),
+        seed=req.get("seed"),
+        guidance=req.get("guidance"),
+        negative=req.get("negative"),
+        reference_b64=req.get("reference_b64"),
+        reference_strength=float(req.get("reference_strength", 0.55)),
+        render_url=req.get("render_url"),
+    )
+    return {"png_b64": _b64.b64encode(png).decode("ascii"),
+            "width": int(provenance.get("width", dims[0])),
+            "height": int(provenance.get("height", dims[1])),
+            "provenance": provenance}
+
+
+@app.post("/blink")
+async def blink(req: dict = Body(...)):
+    """Stamp fields into a PNG's copia: XMP → return its cid. The universal stamp
+    (Iris commits the Moment into the pixels). Body: {image_path, fields:{...}}.
+    List values ride as rdf:Bag, scalars flat. CID-gated. Same-box: pass a path."""
+    image_path = req["image_path"]
+    fields = req.get("fields") or {}
+    cid = eye().blink(image_path, fields)
+    return {"cid": cid, "image_path": image_path}
 
 
 def main():
