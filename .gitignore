@@ -8,3 +8,4 @@ build/
 motion_out/
 *.npz
 openiris.yml
+scratch/

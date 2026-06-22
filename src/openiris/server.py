@@ -236,6 +236,17 @@ async def compose(brief: dict = Body(...),
     return eye().compose(brief, compose_model=compose_model, max_tokens=max_tokens)
 
 
+@app.post("/compose2")
+async def compose2(brief: dict = Body(...),
+                   compose_model: str = "mlx-community/Qwen3-8B-8bit",
+                   max_tokens: int = 320):
+    """EXPERIMENT bench (Day 81) — the SEPARATE compose path for A/B-ing prompt
+    writers, off the live /compose. Same brief, swappable mlx_lm model, returns
+    metrics (tok_per_s, gen_tokens, load_s, gen_s) for the {model × speed × quality}
+    table. Models are cached across calls so the bench loops over briefs cheaply."""
+    return eye().compose2(brief, compose_model=compose_model, max_tokens=max_tokens)
+
+
 @app.post("/render")
 async def render(req: dict = Body(...)):
     """render request → PNG (base64) + provenance receipt. The headless paint pass

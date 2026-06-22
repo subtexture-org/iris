@@ -1037,6 +1037,38 @@ class Eye:
         compose_model overrides which LLM writes the scene (the experiment); None →
         the resident text model (Qwen3-8B). Returns the render request; loras/dims
         pass through (Composer owns them but the spike doesn't pick them yet)."""
+        compose_prompt = self._build_compose_prompt(brief)
+
+        # the experiment seam: a different model id → load+generate with it.
+        if compose_model and compose_model != self.text_model:
+            from mlx_lm import load as _lm_load, generate as _lm_generate
+            print(f"  openiris.compose: experimental model {compose_model}",
+                  file=sys.stderr)
+            model, tok = _lm_load(compose_model)
+            prompt = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
+                                  max_tokens=max_tokens, verbose=False)
+        else:
+            prompt = self.generate_text(compose_prompt, max_tokens=max_tokens)
+
+        prompt = _strip_think(prompt)
+        dims = brief.get("dims") or [832, 1216]   # NeoForge native portrait
+        loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
+        return {"prompt": prompt, "loras": loras, "dims": list(dims),
+                "compose_model": compose_model or self.text_model}
+
+    # ── compose2: the EXPERIMENT bench (Day 81) ───────────────────────────────
+    #
+    # A SEPARATE compose path for A/B-ing which LLM writes the best scene prompt,
+    # kept off the live compose() so the headless loop is never at risk. Same brief
+    # assembly (the only variable is the MODEL), always loads via mlx_lm (plain text
+    # LLMs — Qwen3-8B baseline, Qwen3.5-4B upgrade probe). Experimental models are
+    # CACHED in _compose_cache so the bench doesn't reload gigabytes per call, and
+    # it returns the metrics the bench table wants: tok/s + the loaded prompt.
+    _compose_cache: dict = {}
+
+    def _build_compose_prompt(self, brief: dict) -> str:
+        """The shared brief→system+sections assembly, factored so compose() and
+        compose2() build the IDENTICAL composer prompt (only the model varies)."""
         mh = brief.get("must_have")
         if isinstance(mh, (list, tuple)):
             mh = ", ".join(str(x) for x in mh)
@@ -1055,24 +1087,48 @@ class Eye:
             parts.append(f"SOFT PRIORS (lean only where silent): "
                          f"{brief['soft_priors']}")
         parts.append("\nThe image prompt:")
-        compose_prompt = "\n".join(parts)
+        return "\n".join(parts)
 
-        # the experiment seam: a different model id → load+generate with it.
-        if compose_model and compose_model != self.text_model:
-            from mlx_lm import load as _lm_load, generate as _lm_generate
-            print(f"  openiris.compose: experimental model {compose_model}",
+    def compose2(self, brief: dict, *, compose_model: str,
+                 max_tokens: int = 320) -> dict:
+        """EXPERIMENT bench compose — same brief, swappable mlx_lm model, with
+        metrics. compose_model is REQUIRED (the whole point is to name the model).
+        Returns {prompt, loras, dims, compose_model, tok_per_s, gen_tokens,
+        load_s, gen_s} so the bench can fill the {model × speed × quality} table.
+        Loaded models are cached across calls (bench loops over briefs, not loads)."""
+        import time
+        from mlx_lm import load as _lm_load, generate as _lm_generate
+
+        compose_prompt = self._build_compose_prompt(brief)
+
+        load_s = 0.0
+        if compose_model not in self._compose_cache:
+            print(f"  openiris.compose2: loading {compose_model} ...",
                   file=sys.stderr)
-            model, tok = _lm_load(compose_model)
-            prompt = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
-                                  max_tokens=max_tokens, verbose=False)
-        else:
-            prompt = self.generate_text(compose_prompt, max_tokens=max_tokens)
+            t0 = time.perf_counter()
+            self._compose_cache[compose_model] = _lm_load(compose_model)
+            load_s = time.perf_counter() - t0
+        model, tok = self._compose_cache[compose_model]
 
-        prompt = _strip_think(prompt)
-        dims = brief.get("dims") or [832, 1216]   # NeoForge native portrait
-        loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
+        t1 = time.perf_counter()
+        raw = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
+                           max_tokens=max_tokens, verbose=False)
+        gen_s = time.perf_counter() - t1
+
+        prompt = _strip_think(raw)
+        # token count via the model's own tokenizer (the honest generated length)
+        try:
+            gen_tokens = len(tok.encode(raw))
+        except Exception:
+            gen_tokens = len(raw.split())
+        tok_per_s = round(gen_tokens / gen_s, 2) if gen_s > 0 else 0.0
+
+        dims = brief.get("dims") or [832, 1216]
+        loras = brief.get("loras") or []
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
-                "compose_model": compose_model or self.text_model}
+                "compose_model": compose_model,
+                "tok_per_s": tok_per_s, "gen_tokens": gen_tokens,
+                "load_s": round(load_s, 2), "gen_s": round(gen_s, 2)}
 
     def text_hidden_states(self, text: str):
         """STUB — the 4096-d last-layer hidden states (the conditioning HY-Motion's
