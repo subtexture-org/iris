@@ -252,7 +252,7 @@ async def render(req: dict = Body(...)):
     """render request → PNG (base64) + provenance receipt. The headless paint pass
     (SPIKE Day 79) — self-contained forge sdapi, NO copia, NO UI armed-tray read.
     LoRAs come ONLY from req['loras'] (conversational sends [] → base). Body:
-    {prompt, loras?, dims?:[w,h], steps?, seed?, guidance?, negative?,
+    {prompt, loras?, dims?:[w,h], steps?, seed?, guidance?, negative?, sampler?,
     reference_b64?, reference_strength?, render_url?}. Returns {png_b64, width,
     height, provenance}. provenance (#135) = forge's RESOLVED receipt (genModel,
     genModelHash, genSeed, genSteps, genGuidance, genSampler, genLoras) so the
@@ -267,6 +267,7 @@ async def render(req: dict = Body(...)):
         seed=req.get("seed"),
         guidance=req.get("guidance"),
         negative=req.get("negative"),
+        sampler=req.get("sampler", "Euler a"),
         reference_b64=req.get("reference_b64"),
         reference_strength=float(req.get("reference_strength", 0.55)),
         render_url=req.get("render_url"),

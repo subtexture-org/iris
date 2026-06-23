@@ -389,14 +389,32 @@ class Eye:
 
     @staticmethod
     def _strip_footer(text: str) -> str:
-        """Strip mlx_vlm's trailing stats footer ('==========\\nPrompt: ...') if
-        present. (In CoPIA this lived in qwen_scene.strip_qwen_footer; inlined here
-        to keep OpenIris self-contained.)"""
+        """Strip mlx_vlm's banner WRAPPER off the generated text. Newer mlx_vlm
+        prints to STDOUT both a LEADING header ('==========\\nFiles: [...]\\n\\n
+        Prompt: <echoed chat-template ending in <|im_start|>assistant>\\n\\n') AND a
+        TRAILING stats footer ('\\n==========\\nPrompt: <n> tokens ...'). The real
+        model output is BETWEEN them. (Day 83 fix: only the trailing footer was
+        stripped before, so the leading 'Files:/Prompt:' banner survived into raw →
+        _is_degenerate flagged it → see() silently returned {}. Caught when every
+        conv see-pass derived zero nouns.) Handles old output (no banner) unchanged.
+        (In CoPIA this lived in qwen_scene.strip_qwen_footer; inlined here.)"""
         if not text:
             return text
-        # mlx_vlm prints a line of '=' then stats; cut at the first such divider.
-        m = _re.search(r"\n={3,}\n", text)
-        return text[:m.start()] if m else text
+        # 1. trailing footer: cut at the LAST '===' divider (stats live after it).
+        fm = None
+        for fm in _re.finditer(r"\n={3,}\n", text):
+            pass
+        if fm is not None:
+            text = text[:fm.start()]
+        # 2. leading banner: mlx_vlm echoes the templated prompt; the real assistant
+        # turn begins right after '<|im_start|>assistant'. Keep only what follows the
+        # LAST such marker (robust to the prompt itself mentioning the token).
+        am = None
+        for am in _re.finditer(r"<\|im_start\|>assistant\s*", text):
+            pass
+        if am is not None:
+            text = text[am.end():]
+        return text
 
     @staticmethod
     def _split_seen_and_objects(raw: str) -> tuple[str, list]:
@@ -783,7 +801,7 @@ class Eye:
                loras: list | None = None,
                width: int = 1024, height: int = 1024, steps: int = 8,
                seed: int | None = None, guidance: float | None = None,
-               negative: str | None = None,
+               negative: str | None = None, sampler: str = "Euler a",
                reference_b64: str | None = None, reference_strength: float = 0.55,
                render_url: str | None = None, timeout: int = 300) -> tuple[bytes, dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
@@ -832,7 +850,7 @@ class Eye:
             "steps": int(steps),
             "cfg_scale": 1,                                   # Klein distilled
             "distilled_cfg_scale": float(guidance) if guidance else 3.5,
-            "sampler_name": "Euler",
+            "sampler_name": sampler,                          # default "Euler a" (Rob, Day 83)
             "batch_size": 1,
         }
         if negative:
