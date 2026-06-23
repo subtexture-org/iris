@@ -3,9 +3,9 @@
 # OpenIris reads ONLY this file family — never copia.config.json.
 
 # --- models (mlx-first, on-device) ---
-model:        "mlx-community/Qwen3-VL-8B-Instruct-8bit"     # see / caption VL
-embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"    # embed recall vector
-text_model:   "mlx-community/Qwen3-8B-8bit"                 # generate_text
+model:        "mlx-community/Qwen3-VL-4B-Instruct-8bit"     # see / caption VL — DAY 81: 8B→4B to free ~4.8GB GPU (Day-80 bench: VL-4B = equal caption quality, 1.7× faster). Frees room for the LOCAL 4b forge to co-reside (conv→4b). Safe: the hidden-dim contract pins only the TEXT model to 8B (motion/TE), NOT this see-VL.
+embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"    # embed recall vector (2B, stays — small)
+text_model:   "mlx-community/Qwen3-8B-8bit"                 # generate_text + hidden-states — STAYS 8B (hidden-dim contract: 4096-wide for HY-Motion/FLUX TE; 4B=2560 breaks it)
 
 # 1x1 placeholder image (mlx_vlm wants an --image even for text-continuation use).
 # Resolved on first use; if missing, the server writes one here at startup.
