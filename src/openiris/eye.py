@@ -742,14 +742,27 @@ class Eye:
             self._text_llm = _lm_load(self.text_model)
         return self._text_llm
 
-    def generate_text(self, prompt: str, *, max_tokens: int = 256,
-                      no_think: bool = True) -> str:
+    def generate_text(self, prompt: str, *, system: str | None = None,
+                      max_tokens: int = 256, no_think: bool = True) -> str:
         """Plain text generation via the resident Qwen3-8B. (Qwen3 is a thinking
         model — no_think prepends /no_think so it doesn't spend the budget in
-        <think> and return empty.)"""
+        <think> and return empty.)
+
+        `system` set → apply the model's CHAT TEMPLATE with a system+user split, so
+        an instruction-heavy prompt (the composer) is understood as a role, not
+        continued as text. Without this the model echoes 'output only the prompt,
+        no lists…' back instead of writing the scene (the Day-82 compose regression).
+        Falls back to the raw-string path if the tokenizer has no chat template."""
         from mlx_lm import generate as _lm_generate
         model, tok = self._load_text_llm()
-        text = ("/no_think\n" + prompt) if no_think else prompt
+        if system is not None and getattr(tok, "chat_template", None):
+            messages = [{"role": "system", "content": system},
+                        {"role": "user", "content": prompt}]
+            text = tok.apply_chat_template(
+                messages, add_generation_prompt=True, tokenize=False,
+                enable_thinking=not no_think)
+        else:
+            text = ("/no_think\n" + prompt) if no_think else prompt
         return _lm_generate(model, tok, prompt=text, max_tokens=max_tokens,
                             verbose=False)
 
@@ -1056,16 +1069,31 @@ class Eye:
     # The 15-element scene taxonomy is OpenIris-owned now (was copia's
     # SCENE_SYSTEM_PROMPT). For the spike it's text-in→text-out via generate_text;
     # the VL path (i2i continuity, #123) is a later swap on the same seam.
+    # The COMPOSER instruction (copia/docs/composer/SPEC.md, revised Day 82). Qwen's
+    # whole job: take the cast/place/things + what MUST be in the shot + the
+    # conversation and write ONE beautiful FLUX prompt. The fifteen elements are a
+    # COMPLETENESS CHECKLIST (the forcing function that stops flat renders), NOT a tag
+    # output — Qwen emits only the prompt; SEE tags the rendered image afterward.
+    # Reads right with almost every block empty (AUGMENT: a bare line → full scene).
     _COMPOSE_SYSTEM = (
-        "You are a scene composer for an image renderer. Given a brief, write ONE "
-        "vivid, concrete image prompt (a single paragraph, no preamble, no lists, "
-        "no explanation). Honor the MUST-HAVE elements EXACTLY — never drop or "
-        "override them. Treat appearance DESCRIPTIONS as reference for how a subject "
-        "looks IF visible, NOT as instructions for pose, framing, or whether the "
-        "face/body shows — those come only from MUST-HAVE. Fill any unspecified "
-        "scene elements yourself (framing, camera, lighting, energy, action, "
-        "posture, expression, gaze, attire, location, objects, mood, medium, style) "
-        "so the picture is complete and beautiful. Output only the prompt."
+        "You are a scene composer for an image renderer. Your whole job: take the "
+        "cast, the place, the things, what MUST be in the shot, and the conversation "
+        "— and write ONE vivid, concrete image prompt (a single flowing paragraph: "
+        "no preamble, no lists, no labels, no explanation).\n\n"
+        "Honor MUST-HAVE EXACTLY — never drop or override it; it is the human's "
+        "steer, the thing the picture is about. Treat APPEARANCE REFERENCE "
+        "(the cast/place/things descriptions) as how a subject LOOKS if visible, NOT "
+        "as instructions for pose, framing, or whether the face/body shows — those "
+        "come only from MUST-HAVE (a back-view stays a back-view even if the face is "
+        "described).\n\n"
+        "A complete scene has these fifteen elements: framing, camera, lighting, "
+        "energy, characters, action, posture, expression, gaze, attire, location, "
+        "objects, mood, medium, style. Where a block specifies one, use it as given. "
+        "Where the brief is silent, DECIDE it yourself — whatever fits this scene — "
+        "so the picture is complete and beautiful. (If the brief is only a bare line "
+        "with no cast or canon, this is your cue to AUGMENT: supply the style, mood, "
+        "light, and framing that turn it into art.)\n\n"
+        "Output ONLY the image prompt."
     )
 
     def compose(self, brief: dict, *,
@@ -1087,16 +1115,26 @@ class Eye:
         pass through (Composer owns them but the spike doesn't pick them yet)."""
         compose_prompt = self._build_compose_prompt(brief)
 
-        # the experiment seam: a different model id → load+generate with it.
+        # the experiment seam: a different model id → load+generate with it. Apply the
+        # chat template (system+user) here too so the experimental model gets the
+        # SYSTEM-role instruction, not a concatenated blob it would echo back.
         if compose_model and compose_model != self.text_model:
             from mlx_lm import load as _lm_load, generate as _lm_generate
             print(f"  openiris.compose: experimental model {compose_model}",
                   file=sys.stderr)
             model, tok = _lm_load(compose_model)
-            prompt = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
+            if getattr(tok, "chat_template", None):
+                text = tok.apply_chat_template(
+                    [{"role": "system", "content": self._COMPOSE_SYSTEM},
+                     {"role": "user", "content": compose_prompt}],
+                    add_generation_prompt=True, tokenize=False, enable_thinking=False)
+            else:
+                text = "/no_think\n" + self._COMPOSE_SYSTEM + "\n\n" + compose_prompt
+            prompt = _lm_generate(model, tok, prompt=text,
                                   max_tokens=max_tokens, verbose=False)
         else:
-            prompt = self.generate_text(compose_prompt, max_tokens=max_tokens)
+            prompt = self.generate_text(compose_prompt, system=self._COMPOSE_SYSTEM,
+                                        max_tokens=max_tokens)
 
         prompt = _strip_think(prompt)
         dims = brief.get("dims") or [832, 1216]   # NeoForge native portrait
@@ -1116,25 +1154,45 @@ class Eye:
 
     def _build_compose_prompt(self, brief: dict) -> str:
         """The shared brief→system+sections assembly, factored so compose() and
-        compose2() build the IDENTICAL composer prompt (only the model varies)."""
+        compose2() build the IDENTICAL composer prompt (only the model varies).
+
+        Blocks in SPEC.md precedence order, each OMITTED when empty (so AUGMENT — a
+        bare must_have line, everything else empty — reads right). DESCRIPTIONS is the
+        graph-expanded cast/place/things canon, framed looks-only so it never fights
+        MUST-HAVE pose/framing."""
         mh = brief.get("must_have")
         if isinstance(mh, (list, tuple)):
-            mh = ", ".join(str(x) for x in mh)
-        parts = [self._COMPOSE_SYSTEM, ""]
+            mh = "\n".join(str(x) for x in mh if str(x).strip())
+        # The blocks ONLY (user content). _COMPOSE_SYSTEM is passed as the chat
+        # template's SYSTEM role by compose()/compose2() — NOT concatenated here, or
+        # the model echoes the instruction instead of writing the scene (Day-82 fix).
+        parts: list[str] = []
         if mh:
-            parts.append(f"MUST-HAVE (binding, never drop): {mh}")
+            parts.append(f"MUST-HAVE (binding, never drop):\n{mh}")
         if brief.get("chevron"):
             parts.append(f"MUST-HAVE intent (from the author): {brief['chevron']}")
         if brief.get("descriptions"):
-            parts.append(f"APPEARANCE REFERENCE (looks only, not pose/framing): "
-                         f"{brief['descriptions']}")
+            parts.append(
+                "CAST / PLACE / THINGS — APPEARANCE REFERENCE (how they LOOK if "
+                "visible; NOT pose, framing, or whether they show — that's MUST-HAVE):"
+                f"\n{brief['descriptions']}")
+        if brief.get("graph_other"):
+            parts.append(f"GRAPH (honored, below MUST-HAVE): {brief['graph_other']}")
         if brief.get("conversation"):
             parts.append(f"CURRENT MOMENT (what's happening now): "
                          f"{brief['conversation']}")
+        if brief.get("previous_scene"):
+            parts.append(f"PREVIOUS SCENE (light continuity nudge, lean only where "
+                         f"silent): {brief['previous_scene']}")
         if brief.get("soft_priors"):
             parts.append(f"SOFT PRIORS (lean only where silent): "
                          f"{brief['soft_priors']}")
-        parts.append("\nThe image prompt:")
+        # No "The image prompt:" trailer — the chat template's add_generation_prompt
+        # is the generate cue now. If somehow EVERY block is empty, give the model a
+        # minimal nudge so it still composes (shouldn't happen — must_have is always
+        # set by the worker — but degrade gracefully rather than send an empty user).
+        if not parts:
+            parts.append("Compose a complete, beautiful scene.")
         return "\n".join(parts)
 
     def compose2(self, brief: dict, *, compose_model: str,
@@ -1158,8 +1216,17 @@ class Eye:
             load_s = time.perf_counter() - t0
         model, tok = self._compose_cache[compose_model]
 
+        # chat template (system+user) so the bench model gets the SYSTEM-role
+        # instruction — matches compose()'s live path (Day-82 fix).
+        if getattr(tok, "chat_template", None):
+            bench_text = tok.apply_chat_template(
+                [{"role": "system", "content": self._COMPOSE_SYSTEM},
+                 {"role": "user", "content": compose_prompt}],
+                add_generation_prompt=True, tokenize=False, enable_thinking=False)
+        else:
+            bench_text = "/no_think\n" + self._COMPOSE_SYSTEM + "\n\n" + compose_prompt
         t1 = time.perf_counter()
-        raw = _lm_generate(model, tok, prompt="/no_think\n" + compose_prompt,
+        raw = _lm_generate(model, tok, prompt=bench_text,
                            max_tokens=max_tokens, verbose=False)
         gen_s = time.perf_counter() - t1
 
