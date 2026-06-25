@@ -14,6 +14,7 @@ Run:
 Routes:
     GET  /health                  -> {ok, config_source, models}
     POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
+    POST /see_embed  (image)      -> {<see fields>, vector:[...], dim}  (atomic see+embed)
     POST /embed      (image|text) -> {vector:[...], dim}
     POST /segment    (image,prompts) -> {regions:[...]}
     POST /move       (text,frames)-> {npz, frames_dir, n_frames, seconds}
@@ -165,11 +166,41 @@ async def see(image: Optional[UploadFile] = File(None),
         return fn(p, max_tokens=max_tokens)
 
 
+@app.post("/see_embed")
+async def see_embed(image: Optional[UploadFile] = File(None),
+                    image_path: Optional[str] = Form(None),
+                    max_tokens: int = Form(320),
+                    resident: bool = Form(False)):
+    """image → caption + segmentable objects AND the recall vector, in ONE image
+    load (the see-pass + embed fused). The contract for #111 (the embed gap): a
+    landed render needs a blob+vector PAIR or the Pool walker skips it. Folding
+    embed into see makes the perception ATOMIC at the call boundary — the caller
+    (the Rust pool worker) writes BOTH the see XMP and the .npy sidecar, or
+    NEITHER. Two separate /see + /embed calls re-open the partial-failure window
+    (see ok, embed dies → an orphan caption-but-no-vector Moment, the exact #111
+    shape). One call, one image open, both perceptions returned together.
+
+    Still the "eye returns, caller writes" contract: this route does NOT touch
+    disk — it returns {caption, …see fields…, vector, dim}; the worker derives
+    the vector sidecar path (pool/vectors/<index-id>/<rel>.npy) and writes it.
+    The vector is 1-D float32, unit-norm (the embed model normalizes — verified
+    ‖v‖≈1.0; np.save it straight, no reshape/normalize). See vector_path_for in
+    the Pool walker for the sidecar derivation."""
+    async with _TempImage(image, image_path) as p:
+        e = eye()
+        fn = e.see_resident if resident else e.see
+        result = dict(fn(p, max_tokens=max_tokens))   # copy: don't mutate eye state
+        vec = e.embed(str(p))                          # same open image, fused pass
+        result["vector"] = vec.tolist()
+        result["dim"] = int(vec.shape[0])
+        return result
+
+
 @app.post("/embed")
 async def embed(image: Optional[UploadFile] = File(None),
                 image_path: Optional[str] = Form(None),
                 text: Optional[str] = Form(None)):
-    """image OR text → recall vector (2048-d, L2-normalized)."""
+    """image OR text → recall vector (2048-d, L2-normalized by the embed model)."""
     if text:
         vec = eye().embed(text)
         return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
