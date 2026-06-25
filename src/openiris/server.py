@@ -202,13 +202,14 @@ def warmup():
 async def see(image: Optional[UploadFile] = File(None),
               image_path: Optional[str] = Form(None),
               max_tokens: int = Form(320),
-              resident: bool = Form(True)):
+              resident: bool = Form(False)):
     """image → honest caption + segmentable objects.
 
-    `resident` defaults TRUE: the VL is loaded once at daemon boot and stays hot
-    (see_resident, in-process). This is a dedicated perception daemon — it holds
-    its models. Pass resident=false to force the subprocess path (a fresh process
-    per call, state-creep-immune) only for one-off debugging."""
+    `resident` defaults FALSE: each see runs in a FRESH subprocess (state-creep-
+    immune). The resident in-process VL slides into a degenerate '!!!!' state
+    across calls and silently strands renders (no caption → no embed → no .npy →
+    invisible to the gallery). The subprocess path is a hair slower per call but
+    never corrupts. Pass resident=true to opt into the hot in-process path."""
     async with _TempImage(image, image_path) as p:
         fn = eye().see_resident if resident else eye().see
         return fn(p, max_tokens=max_tokens)
@@ -218,7 +219,7 @@ async def see(image: Optional[UploadFile] = File(None),
 async def see_embed(image: Optional[UploadFile] = File(None),
                     image_path: Optional[str] = Form(None),
                     max_tokens: int = Form(320),
-                    resident: bool = Form(True)):
+                    resident: bool = Form(False)):
     """image → caption + segmentable objects AND the recall vector, in ONE image
     load (the see-pass + embed fused). The contract for #111 (the embed gap): a
     landed render needs a blob+vector PAIR or the Pool walker skips it. Folding
