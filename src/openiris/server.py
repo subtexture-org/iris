@@ -104,6 +104,17 @@ class _TempImage:
             p = Path(self.image_path).expanduser()
             if not p.exists():
                 raise HTTPException(404, f"image_path not found: {p}")
+            # NOTE(lUX-walk, Day 88, candidate #98): LFI surface — this accepts ANY
+            # existing local path and hands it to the model subprocess. Verified live:
+            # image_path=/etc/hosts → 200 {} (the VL fails to decode + see() returns {});
+            # a real PNG anywhere on disk would be SEEN. It does NOT read+return file
+            # CONTENTS to the caller (the classic LFI), so the risk is NARROWER than
+            # "file read": it's arbitrary-path existence-probing (404-vs-{} leaks
+            # exists/not) + feeding the model bytes from outside the pool. Mitigated
+            # today ONLY by loopback-bind + no-CORS (browser-blocked); a local process
+            # can still probe. FIX (#98): allowlist image_path to configured roots
+            # (pool blob tree + upload tmp) — reject paths outside with 403. This is
+            # the eye's ONE open door; everything else is clean-by-design.
             return p
         raise HTTPException(400, "provide an `image` upload or an `image_path`")
 
@@ -190,6 +201,18 @@ async def see_embed(image: Optional[UploadFile] = File(None),
         e = eye()
         fn = e.see_resident if resident else e.see
         result = dict(fn(p, max_tokens=max_tokens))   # copy: don't mutate eye state
+        # QUESTION(lUX-walk, Day 88, candidate): embed runs UNCONDITIONALLY even when
+        # the see-pass returned {} (a degenerate/failed see — e.g. a non-image, a cold
+        # VL, a timeout). So /see_embed silently degrades to {dim, vector} with NO
+        # caption/sceneObjects, still 200. This is EXACTLY the {dim,vector}-only result
+        # W4R3Z saw Day 87 (I wrongly guessed "his client read 2 keys" — the bytes say
+        # it was a caption-less see here). Consequence: the worker's contract-guard
+        # checks dim==len(vector) but NOT "did the see half succeed", so a caption-less
+        # Moment can land (PNG + vector, no scene description) — a quiet quality degrade,
+        # the eye-cousin of a strangler-drop. DESIGN CALL: should /see_embed signal the
+        # degenerate-see (e.g. include "see_ok": False, or skip the embed when see=={}
+        # so the worker writes NEITHER, matching the atomic intent)? VERIFY: POST a
+        # non-image path → returns {dim,vector}, no caption, 200. Worker still writes .npy.
         vec = e.embed(str(p))                          # same open image, fused pass
         result["vector"] = vec.tolist()
         result["dim"] = int(vec.shape[0])
