@@ -87,8 +87,17 @@ split candidate.
 - **#98** is a known limitation until the allowlist lands — the README/AGENTS should state
   plainly: *OpenIris is loopback + no-CORS by design; `image_path` currently accepts any
   existing local path (the one open door), so do not expose the port off-host.*
-- **`/see_embed` partial result** (B3) is worth a one-line note in the route docstring once
-  the design call is made.
+- **`/see_embed` partial result** (B3) — FIXED Day 88 (#116, openiris 9f51407): see=={}
+  → 422, worker writes NEITHER. Verified both branches.
+- **422 = un-seeable (permanent), NOT not-ready-yet (transient)** — the boundary W4R3Z
+  surfaced reading his worker (worker.rs:525): the see-pass is one-shot best-effort AFTER
+  the render+CID is terminal, so a 422'd Moment NEVER gets caption/vector retroactively,
+  even if the eye later warms. Correct for #116's real trigger (non-image → no retry is
+  right). LATER refinement (#117): today `see()=={}` conflates degenerate-parse with
+  timeout/cold-VL; if a 422 ever fires on a TRANSIENT cause against a REAL image, that
+  image is permanently see-less. `see()` already logs timeout-vs-degenerate on distinct
+  stderr paths, so the discriminator exists — a transient could 503/Retry-After instead.
+  Not a bug; a recorded boundary.
 
 ---
 

@@ -209,6 +209,16 @@ async def see_embed(image: Optional[UploadFile] = File(None),
         # (the docstring's own promise) instead of leaking a see_ok flag to N callers who
         # might ignore it. Found by /openiris-codewalk; the {dim,vector}-only result W4R3Z
         # saw Day 87 was THIS branch, not a client artifact (verify before you reassure).
+        # NOTE(lUX+W4R3Z, Day 88): the worker treats this 422 as TERMINAL — the see-pass
+        # is one-shot best-effort AFTER the render+CID is final (worker.rs:525), so a 422'd
+        # Moment NEVER gets caption/vector retroactively, even if the eye later warms. So
+        # 422 must mean "UN-SEEABLE" (permanent: non-image), NOT "not-ready-yet" (transient:
+        # cold-VL race / timeout). Today `result=={}` conflates them — see() returns {} for
+        # BOTH the degenerate-parse and the timeout/nonzero-exit paths. For #116's real
+        # trigger (non-image) terminal-no-retry is correct. LATER refinement (not now): if
+        # see() surfaced WHY it failed (it already logs timeout vs degenerate to stderr on
+        # distinct paths), a transient cause could 503/Retry-After instead of 422 so a real
+        # image isn't permanently see-less from one cold-VL race. Boundary recorded, not a bug.
         if not result:
             raise HTTPException(422, "see-pass returned no caption (degenerate/non-image); "
                                      "embed skipped — write NEITHER (see+embed are atomic)")
