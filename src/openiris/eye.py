@@ -405,6 +405,34 @@ class Eye:
         "segmentable things visible — concrete nouns a segmentation model could "
         "outline (person, hand, eye, hair, harp, rock, doorway, sky). EXCLUDE "
         "abstract/style words like lighting, mood, medium, composition, style.>"
+        # SCENE TAGS (Day 88, #119): the see-stage twin of the compose checklist —
+        # tag the rendered image with the same scene* fields the UI shows. Short
+        # values (a phrase each), one per line, blank if not applicable. The parser
+        # is forgiving (missing/extra lines are fine); these enrich the Moment so the
+        # gallery's scene* fields come from PERCEPTION (what's actually in the pixels),
+        # not only the compose-stage prompt narrative.
+        "\nThen, after OBJECTS, output a SCENE block — each on its own line, "
+        "'key: value', value a short phrase (omit a line if truly N/A):\n"
+        "SCENE:\n"
+        "sceneCamera: <camera angle — e.g. low angle, eye level, overhead>\n"
+        "sceneFraming: <shot framing — e.g. close-up, full body, wide>\n"
+        "scenePosture: <body posture — e.g. standing, hunched, seated>\n"
+        "sceneGaze: <where the subject looks — e.g. at viewer, away, down>\n"
+        "sceneExpression: <facial expression — e.g. calm, alert, sad>\n"
+        "sceneAction: <what is happening — e.g. reading, reaching, still>\n"
+        "sceneEnergy: <energy level — e.g. quiet, tense, dynamic>\n"
+        "sceneMood: <overall mood — e.g. serene, ominous, playful>\n"
+        "sceneLighting: <lighting — e.g. soft dusk, harsh, backlit>\n"
+        "sceneStyle: <visual style — e.g. painterly, photoreal, surreal>\n"
+        "sceneMedium: <medium — e.g. photo, oil, charcoal, 3D render>\n"
+        "sceneLocation: <where — e.g. studio, cliffside, server room>"
+    )
+
+    # the scene* tags the SEE prompt emits, parsed into Moment fields (Day 88, #119).
+    _SCENE_TAG_KEYS = (
+        "sceneCamera", "sceneFraming", "scenePosture", "sceneGaze",
+        "sceneExpression", "sceneAction", "sceneEnergy", "sceneMood",
+        "sceneLighting", "sceneStyle", "sceneMedium", "sceneLocation",
     )
 
     @staticmethod
@@ -440,11 +468,16 @@ class Eye:
     def _split_seen_and_objects(raw: str) -> tuple[str, list]:
         """Split the see() response into (description, objects). The description is
         everything before the final 'OBJECTS:' line; objects is the comma-split
-        tail. If no OBJECTS: line, returns (raw, []) — caption path never breaks."""
-        m = _re.search(r"(?im)^\s*OBJECTS:\s*(.+?)\s*$", raw)
+        tail (stopping at the SCENE: block if present). If no OBJECTS: line, returns
+        (raw-minus-SCENE, []) — caption path never breaks."""
+        # the SCENE: block (if any) is parsed separately; never let it bleed into
+        # desc or the objects list.
+        sm = _re.search(r"(?im)^\s*SCENE:\s*$", raw)
+        head = raw[:sm.start()] if sm else raw
+        m = _re.search(r"(?im)^\s*OBJECTS:\s*(.+?)\s*$", head)
         if not m:
-            return raw.strip(), []
-        desc = raw[:m.start()].strip()
+            return head.strip(), []
+        desc = head[:m.start()].strip()
         objs = [o.strip().lower() for o in m.group(1).split(",")]
         seen_set, objects = set(), []
         for o in objs:
@@ -454,8 +487,25 @@ class Eye:
                 objects.append(o)
         return desc, objects
 
+    @classmethod
+    def _parse_scene_tags(cls, raw: str) -> dict:
+        """Pull the SCENE block's 'sceneX: value' lines into a {sceneX: value} dict
+        (Day 88, #119). Forgiving: only known _SCENE_TAG_KEYS are kept, blank/N/A
+        values dropped, values trimmed + length-capped. Missing block → {}."""
+        out = {}
+        for key in cls._SCENE_TAG_KEYS:
+            mm = _re.search(rf"(?im)^\s*{key}\s*:\s*(.+?)\s*$", raw)
+            if not mm:
+                continue
+            val = mm.group(1).strip().rstrip(".").strip()
+            # drop empty / explicit not-applicable values
+            if not val or val.lower() in ("n/a", "na", "none", "unknown", "-"):
+                continue
+            out[key] = val[:120]
+        return out
+
     # ── gaze: SEE (image → honest caption + segmentable objects) ──────────────
-    def see(self, image_path: Path | str, max_tokens: int = 320) -> dict:
+    def see(self, image_path: Path | str, max_tokens: int = 460) -> dict:
         """A Qwen-VL pass describing what is ACTUALLY in the image — the honest
         mirror. ONE pass yields TWO things: the anti-flattery DESCRIPTION (the
         embedding source) AND a clean list of segmentable OBJECTS (the segment()
@@ -510,9 +560,10 @@ class Eye:
         fields = _caption_fields(seen, self.model)
         if objects:
             fields["sceneObjects"] = objects
+        fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
         return fields
 
-    def see_resident(self, image_path: "Path | str", max_tokens: int = 320) -> dict:
+    def see_resident(self, image_path: "Path | str", max_tokens: int = 460) -> dict:
         """Resident-model twin of see() — same output, but the model stays loaded
         between calls (the backfill / high-volume fast-path). In-process state-creep
         guard drops+reloads weights every reload_every calls; degenerate output
@@ -558,6 +609,7 @@ class Eye:
         fields = _caption_fields(seen, self.model)
         if objects:
             fields["sceneObjects"] = objects
+        fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
         return fields
 
     # ── gaze: EMBED (image|text → recall vector) ──────────────────────────────
