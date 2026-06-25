@@ -28,6 +28,7 @@ signatures unchanged (copy-and-prove: zero engine rewrite).
 """
 from __future__ import annotations
 
+import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -66,7 +67,11 @@ def _ensure_dummy_image(path: Path) -> Path:
 
 
 def eye() -> Eye:
-    """Lazy singleton. Built from openiris config; models load on first gaze."""
+    """Singleton. Built from openiris config; ALL models loaded eagerly at daemon
+    boot (see _boot_load_models below) and kept resident — this is a dedicated
+    perception daemon, it holds its models hot. The lazy `_load_*` guards remain as
+    a safety net (first-gaze fallback if a model wasn't pre-loaded, e.g. a debug
+    run that skipped startup)."""
     global _EYE
     if _EYE is None:
         model = config.get("model") or "mlx-community/Qwen3-VL-8B-Instruct-8bit"
@@ -79,6 +84,31 @@ def eye() -> Eye:
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
                    timeout=timeout, embed_model=embed_model, text_model=text_model)
     return _EYE
+
+
+@app.on_event("startup")
+def _boot_load_models():
+    """Load every heavy model into memory at daemon start and KEEP them resident.
+
+    This is the whole point of the eye being a long-lived daemon: it holds its
+    models hot so no request EVER eats a cold-load. All four are loaded — the two
+    that fire on every render (VL caption + embed vector, the atomic see+embed
+    pair from #111/#116), plus segment (SAM3) and compose (text LLM). Best-effort
+    per model: a load failure logs loud but does NOT abort the daemon (the lazy
+    `_load_*` guard will retry on first use), so a missing/slow model never wedges
+    boot. After this, /health `ready.*` is all-true and W4R3Z's warmup probe has
+    something real to read. (Eager-load decided Day 89 — Rob: "just load them and
+    keep them loaded." The first-ever SAM3 cold-DOWNLOAD is still a one-time disk
+    fetch; this only governs loading the on-disk checkpoint into MLX memory.)"""
+    e = eye()
+    for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
+                       ("sam3", e._load_sam3), ("text", e._load_text_llm)):
+        try:
+            load()
+            print(f"  openiris.boot: {name} resident", file=sys.stderr)
+        except Exception as ex:
+            print(f"  openiris.boot: {name} load FAILED (lazy fallback on first "
+                  f"use): {type(ex).__name__}: {str(ex)[:160]}", file=sys.stderr)
 
 
 # ── helper: resolve image input (upload OR server path) to a readable path ─────
@@ -148,19 +178,21 @@ def health():
 
 @app.post("/warmup")
 def warmup():
-    """Load the heavy lazy models into memory NOW (a daemon calls this once on
-    start so request #1 doesn't eat the cold-load). Best-effort per model; returns
-    the post-warmup readiness so the supervisor knows what's hot. SAM3 is the one
-    that matters (4m42s on first-ever cold-download, ~0.5s once cached)."""
+    """Load ALL heavy models into memory NOW and keep them resident. Boot already
+    does this (_boot_load_models); /warmup is the manual/idempotent re-trigger a
+    supervisor can call to re-assert hot state (e.g. after a state-creep reload, or
+    if a model's boot-load failed and the dep is now available). Best-effort per
+    model; returns post-warmup readiness. Loading an already-resident model is a
+    no-op (the _load_* guards short-circuit)."""
     e = eye()
     warmed = {}
-    # SAM3 — the slow one. Load the model into MLX memory (checkpoint already cached
-    # on disk after first download). This is the request-#1 stall a daemon avoids.
-    try:
-        e._load_sam3()
-        warmed["sam3"] = True
-    except Exception as ex:
-        warmed["sam3"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+    for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
+                       ("sam3", e._load_sam3), ("text", e._load_text_llm)):
+        try:
+            load()
+            warmed[name] = True
+        except Exception as ex:
+            warmed[name] = f"{type(ex).__name__}: {str(ex)[:120]}"
     return {"warmed": warmed,
             "ready": {"sam3": e._sam3 is not None, "vl": e._resident is not None,
                       "embed": e._embed is not None, "text": e._text_llm is not None}}
@@ -170,8 +202,13 @@ def warmup():
 async def see(image: Optional[UploadFile] = File(None),
               image_path: Optional[str] = Form(None),
               max_tokens: int = Form(320),
-              resident: bool = Form(False)):
-    """image → honest caption + segmentable objects."""
+              resident: bool = Form(True)):
+    """image → honest caption + segmentable objects.
+
+    `resident` defaults TRUE: the VL is loaded once at daemon boot and stays hot
+    (see_resident, in-process). This is a dedicated perception daemon — it holds
+    its models. Pass resident=false to force the subprocess path (a fresh process
+    per call, state-creep-immune) only for one-off debugging."""
     async with _TempImage(image, image_path) as p:
         fn = eye().see_resident if resident else eye().see
         return fn(p, max_tokens=max_tokens)
@@ -181,7 +218,7 @@ async def see(image: Optional[UploadFile] = File(None),
 async def see_embed(image: Optional[UploadFile] = File(None),
                     image_path: Optional[str] = Form(None),
                     max_tokens: int = Form(320),
-                    resident: bool = Form(False)):
+                    resident: bool = Form(True)):
     """image → caption + segmentable objects AND the recall vector, in ONE image
     load (the see-pass + embed fused). The contract for #111 (the embed gap): a
     landed render needs a blob+vector PAIR or the Pool walker skips it. Folding
