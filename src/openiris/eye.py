@@ -395,6 +395,10 @@ class Eye:
 
     # ── the describe prompt (literal, anti-flattery) ──────────────────────────
     _SEE_PROMPT = (
+        # /no_think: Qwen3/3.5 is a thinking model — without this it prefixes the
+        # caption with a <think>...</think> block (Day 89, after the VL swap to
+        # Qwen3.5-9B). The directive turns thinking OFF so the caption is clean prose.
+        "/no_think\n"
         "Describe ONLY what you actually see in this image — do not guess intent "
         "or backstory. In 2-3 sentences cover: framing, camera angle, lighting, "
         "who/what is depicted, posture, expression, attire, location, mood, and "
@@ -550,7 +554,7 @@ class Eye:
             print(f"openiris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
                   f"{result.stderr[-500:]}", file=sys.stderr)
             return {}
-        raw = self._strip_footer(result.stdout).strip()
+        raw = _strip_think(self._strip_footer(result.stdout)).strip()
         if not raw:
             return {}
         seen, objects = self._split_seen_and_objects(raw)
@@ -585,7 +589,7 @@ class Eye:
                              image=str(image_path), max_tokens=max_tokens,
                              temperature=0.3, verbose=False)
             raw = (r.text if hasattr(r, "text") else str(r))
-            raw = self._strip_footer(raw).strip()
+            raw = _strip_think(self._strip_footer(raw)).strip()
         except Exception as e:
             # #117: a generate() exception here is AMBIGUOUS (a non-image raises, so would
             # a crash) — same call as see()'s nonzero-exit: do NOT raise (would retry a
@@ -1287,9 +1291,9 @@ class Eye:
         if brief.get("conversation"):
             parts.append(f"CURRENT MOMENT (what's happening now): "
                          f"{brief['conversation']}")
-        if brief.get("previous_scene"):
+        if brief.get("prev_seen"):
             parts.append(f"PREVIOUS SCENE (light continuity nudge, lean only where "
-                         f"silent): {brief['previous_scene']}")
+                         f"silent): {brief['prev_seen']}")
         if brief.get("soft_priors"):
             parts.append(f"SOFT PRIORS (lean only where silent): "
                          f"{brief['soft_priors']}")
