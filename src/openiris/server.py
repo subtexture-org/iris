@@ -201,18 +201,17 @@ async def see_embed(image: Optional[UploadFile] = File(None),
         e = eye()
         fn = e.see_resident if resident else e.see
         result = dict(fn(p, max_tokens=max_tokens))   # copy: don't mutate eye state
-        # QUESTION(lUX-walk, Day 88, candidate): embed runs UNCONDITIONALLY even when
-        # the see-pass returned {} (a degenerate/failed see — e.g. a non-image, a cold
-        # VL, a timeout). So /see_embed silently degrades to {dim, vector} with NO
-        # caption/sceneObjects, still 200. This is EXACTLY the {dim,vector}-only result
-        # W4R3Z saw Day 87 (I wrongly guessed "his client read 2 keys" — the bytes say
-        # it was a caption-less see here). Consequence: the worker's contract-guard
-        # checks dim==len(vector) but NOT "did the see half succeed", so a caption-less
-        # Moment can land (PNG + vector, no scene description) — a quiet quality degrade,
-        # the eye-cousin of a strangler-drop. DESIGN CALL: should /see_embed signal the
-        # degenerate-see (e.g. include "see_ok": False, or skip the embed when see=={}
-        # so the worker writes NEITHER, matching the atomic intent)? VERIFY: POST a
-        # non-image path → returns {dim,vector}, no caption, 200. Worker still writes .npy.
+        # ATOMIC GATE (#116, Day 88): if the see-pass failed/was degenerate it returns {}
+        # (a non-image, a cold VL, a timeout — and historically the 9532fee banner window
+        # where EVERY see returned {}). Skip the embed and 422 — so the worker writes
+        # NEITHER the XMP nor the .npy, never a caption-less Moment (PNG+vector, no scene
+        # description). This keeps "writes BOTH or NEITHER" SELF-ENFORCING at the boundary
+        # (the docstring's own promise) instead of leaking a see_ok flag to N callers who
+        # might ignore it. Found by /openiris-codewalk; the {dim,vector}-only result W4R3Z
+        # saw Day 87 was THIS branch, not a client artifact (verify before you reassure).
+        if not result:
+            raise HTTPException(422, "see-pass returned no caption (degenerate/non-image); "
+                                     "embed skipped — write NEITHER (see+embed are atomic)")
         vec = e.embed(str(p))                          # same open image, fused pass
         result["vector"] = vec.tolist()
         result["dim"] = int(vec.shape[0])
