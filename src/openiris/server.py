@@ -35,7 +35,7 @@ from typing import Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
 
 from . import config
-from .eye import Eye
+from .eye import Eye, SeePassError
 
 app = FastAPI(
     title="OpenIris",
@@ -200,25 +200,23 @@ async def see_embed(image: Optional[UploadFile] = File(None),
     async with _TempImage(image, image_path) as p:
         e = eye()
         fn = e.see_resident if resident else e.see
-        result = dict(fn(p, max_tokens=max_tokens))   # copy: don't mutate eye state
-        # ATOMIC GATE (#116, Day 88): if the see-pass failed/was degenerate it returns {}
-        # (a non-image, a cold VL, a timeout — and historically the 9532fee banner window
-        # where EVERY see returned {}). Skip the embed and 422 — so the worker writes
-        # NEITHER the XMP nor the .npy, never a caption-less Moment (PNG+vector, no scene
-        # description). This keeps "writes BOTH or NEITHER" SELF-ENFORCING at the boundary
-        # (the docstring's own promise) instead of leaking a see_ok flag to N callers who
-        # might ignore it. Found by /openiris-codewalk; the {dim,vector}-only result W4R3Z
-        # saw Day 87 was THIS branch, not a client artifact (verify before you reassure).
-        # NOTE(lUX+W4R3Z, Day 88): the worker treats this 422 as TERMINAL — the see-pass
-        # is one-shot best-effort AFTER the render+CID is final (worker.rs:525), so a 422'd
-        # Moment NEVER gets caption/vector retroactively, even if the eye later warms. So
-        # 422 must mean "UN-SEEABLE" (permanent: non-image), NOT "not-ready-yet" (transient:
-        # cold-VL race / timeout). Today `result=={}` conflates them — see() returns {} for
-        # BOTH the degenerate-parse and the timeout/nonzero-exit paths. For #116's real
-        # trigger (non-image) terminal-no-retry is correct. LATER refinement (not now): if
-        # see() surfaced WHY it failed (it already logs timeout vs degenerate to stderr on
-        # distinct paths), a transient cause could 503/Retry-After instead of 422 so a real
-        # image isn't permanently see-less from one cold-VL race. Boundary recorded, not a bug.
+        # ATOMIC GATE (#116/#117, Day 88). The see-pass has THREE outcomes, and the
+        # worker treats this route's response as TERMINAL for the see-pass (it's
+        # one-shot best-effort AFTER render+CID is final, worker.rs:525), so we MUST
+        # distinguish them — conflating them stranded 2,664 renders (the cold-VL bug):
+        #   1. INFRA FAILURE (timeout / nonzero-exit / model crash) → see() RAISES
+        #      SeePassError → 503 Retry-After → the worker RETRIES (same image sees
+        #      fine once the VL is warm). This is the #117 fix: a cold-VL race is
+        #      TRANSIENT, never a silent skip.
+        #   2. GENUINELY UN-SEEABLE (non-image, truly degenerate) → see() returns {}
+        #      → 422 → the worker SKIPS (re-seeing a non-image is pointless). #116.
+        #   3. OK → caption + objects + the fused embed vector. Writes BOTH or NEITHER.
+        try:
+            result = dict(fn(p, max_tokens=max_tokens))  # copy: don't mutate eye state
+        except SeePassError as ex:
+            # transient — tell the caller to retry, don't strand the render.
+            raise HTTPException(503, f"see-pass transient failure (retry): {ex}",
+                                headers={"Retry-After": "5"})
         if not result:
             raise HTTPException(422, "see-pass returned no caption (degenerate/non-image); "
                                      "embed skipped — write NEITHER (see+embed are atomic)")

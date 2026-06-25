@@ -33,6 +33,26 @@ from pathlib import Path
 from . import config
 
 
+class SeePassError(RuntimeError):
+    """A see-pass FAILED for an INFRA reason (timeout / nonzero exit / cold model),
+    NOT because the image was un-seeable. The distinction is load-bearing (#117):
+
+      - INFRA failure  → raise THIS → /see_embed maps to 503 Retry-After → the worker
+        RETRIES (the eye was cold/busy; the same image will see fine warm).
+      - genuinely empty (non-image, truly degenerate) → return {} → /see_embed 422 →
+        the worker SKIPS (re-seeing a non-image is pointless).
+
+    THE BUG THIS FIXES (Day 88, the cold-VL strand): see() used to return {} on a
+    timeout too, indistinguishable from a real empty. Combined with #116's 422-on-{},
+    a render that landed while the VL was cold (e.g. right after an eye restart) got
+    PERMANENTLY stranded — PNG on disk, no vector, never in the gallery (2,664 such
+    blobs found Day 88). A timeout is a FAILURE, not a result; it must be loud +
+    retryable, never a silent empty. See also: the worker should warmup-gate the
+    see-pass so a cold call never happens (W4R3Z's half), and there is NO central
+    error log yet — these failures only land in scattered per-daemon stderr, which is
+    why this went unnoticed until the gallery gap (TODO: a shared failure sink)."""
+
+
 # ── BLINK: the universal PNG stamp (Iris writes into the pixels after render) ──
 #
 # SPIKE (Day 79): blink USED to live on copia's Moment object — but conceptually it
@@ -462,13 +482,23 @@ class Eye:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            print("openiris.see: pass timed out", file=sys.stderr)
-            return {}
+            # #117: a TIMEOUT is UNAMBIGUOUSLY transient (cold/busy model) — the image
+            # would see fine warm. Raise loud + retryable, never a silent {} that strands
+            # the render. (This is THE cold-VL strand bug; timeout is the only see-failure
+            # that's always transient.)
+            print("openiris.see: pass TIMED OUT (transient)", file=sys.stderr)
+            raise SeePassError(f"see timed out after {self.timeout}s (cold/busy VL)")
         finally:
             self._call_count += 1
         if result.returncode != 0:
-            print(f"openiris.see: qwen failed:\n{result.stderr[-500:]}",
-                  file=sys.stderr)
+            # NONZERO EXIT is AMBIGUOUS (verified Day 88 by running it): a non-image makes
+            # mlx_vlm exit 1 with a ValueError (PERMANENT — skip is right), and so would a
+            # rare model crash (transient). We do NOT raise here: treating nonzero as
+            # transient would make the worker RETRY a non-image forever. Return {} → 422 →
+            # skip, the safe default. (A genuine crash recovers on the NEXT render anyway;
+            # only a timeout is worth the retry, and that's handled above.)
+            print(f"openiris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
+                  f"{result.stderr[-500:]}", file=sys.stderr)
             return {}
         raw = self._strip_footer(result.stdout).strip()
         if not raw:
@@ -506,8 +536,14 @@ class Eye:
             raw = (r.text if hasattr(r, "text") else str(r))
             raw = self._strip_footer(raw).strip()
         except Exception as e:
-            print(f"openiris.see_resident: qwen failed ({type(e).__name__}: "
-                  f"{str(e)[:160]})", file=sys.stderr)
+            # #117: a generate() exception here is AMBIGUOUS (a non-image raises, so would
+            # a crash) — same call as see()'s nonzero-exit: do NOT raise (would retry a
+            # non-image forever). Return {} → 422 → skip. The resident path is the
+            # high-volume backfill; a real crash recovers on the next item. (The one
+            # unambiguously-transient failure — a hard timeout — isn't reachable here:
+            # in-process generate() has no subprocess timeout; that's see()'s territory.)
+            print(f"openiris.see_resident: qwen FAILED ({type(e).__name__}: "
+                  f"{str(e)[:160]}) — treating as un-seeable", file=sys.stderr)
             return {}
         finally:
             self._call_count += 1
