@@ -677,6 +677,17 @@ def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
     bundle_meta, sidecars, moment_id, _final = _see_and_stamp(
         e, png, {}, {}, stage_status, do_seg=do_seg, do_pose=do_pose)
 
+    # DEGENERATE-SEE for a PURE-SEE kind → 422 terminal (the §6 seam, w4r3z's ruling):
+    # there is NO render to keep, so a degenerate see means the operation produced
+    # NOTHING — surface it like standalone /see_embed (the #116/#117 contract: worker
+    # writes neither, skips, no retry). (Render kinds differ: they carry the miss in the
+    # bundle + keep the un-captioned pixels — that's handled in _see_and_stamp/the render
+    # bundlers, NOT here.) A SeePassError (transient) already propagates from _see_and_stamp
+    # → /run 503; this only catches the degenerate {} → "miss:degenerate".
+    if stage_status.get("see", "").startswith("miss:"):
+        raise HTTPException(422, f"{kind}: see-pass degenerate/non-image — nothing to keep "
+                                 f"(no render to fall back on); terminal skip")
+
     # CONTRACT NOTE (recaption_embed, flagged to Selkie/w4r3z): "refresh-in-place, no new
     # cid" CANNOT mean file-byte cid equality. _see_and_stamp re-writes the XMP (new
     # caption) → the FILE bytes change → sha256(file bytes) != the input cid by design of
@@ -790,17 +801,24 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
         # complete), then record_* for regions/pose. blink()'s pixel-cid return is the
         # INTEGRITY gate (IDAT-untouched proof) — we keep that gate but do NOT use its
         # value as moment_id. See the §6.1 cid note below.
-        flat = dict(stamp_fields)
-        flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
-        if stamped_meta.get("caption"):
-            flat["caption"] = stamped_meta["caption"]
-        if stamped_meta.get("sceneObjects"):
-            flat["sceneObjects"] = stamped_meta["sceneObjects"]
-        e.blink(str(ptmp), flat)                       # stamps + runs the pixel-cid gate
-        if stamped_meta.get("regions"):
-            e.record_regions(str(ptmp), stamped_meta["regions"])
-        if stamped_meta.get("pose", {}).get("keypoints"):
-            e.record_pose(str(ptmp), {"keypoints": stamped_meta["pose"]["keypoints"]})
+        #
+        # GUARD: only stamp on a SUCCESSFUL see. If the see degenerated (non-image or VL
+        # garbage), there's nothing to stamp — and a non-image would crash blink's
+        # Image.open. Render kinds still return their real pixels un-stamped + the
+        # see:"miss" in stage_status (land-with-miss); pure-see kinds turn the miss into a
+        # 422 at their caller (_run_see_pixels). Either way, never blink a non-image.
+        if stage_status.get("see") == "ok" or stamped_meta.get("caption"):
+            flat = dict(stamp_fields)
+            flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
+            if stamped_meta.get("caption"):
+                flat["caption"] = stamped_meta["caption"]
+            if stamped_meta.get("sceneObjects"):
+                flat["sceneObjects"] = stamped_meta["sceneObjects"]
+            e.blink(str(ptmp), flat)                   # stamps + runs the pixel-cid gate
+            if stamped_meta.get("regions"):
+                e.record_regions(str(ptmp), stamped_meta["regions"])
+            if stamped_meta.get("pose", {}).get("keypoints"):
+                e.record_pose(str(ptmp), {"keypoints": stamped_meta["pose"]["keypoints"]})
 
         # §6.1 cid-agreement seam (TWO hashes, TWO jobs — confirmed w4r3z + Selkie):
         #   • blink's pixel-array hash stays the INTERNAL integrity gate (proves the XMP
