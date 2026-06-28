@@ -404,6 +404,15 @@ class Eye:
         "who/what is depicted, posture, expression, attire, location, mood, and "
         "especially the MEDIUM (photo / oil / charcoal / 3D-render) and visual "
         "STYLE. Be literal. If the subject looks hunched, sad, or distorted, SAY SO."
+        # POSITIVE NOUN STEER (Day 92, #figure): deleting "figure" from THIS prompt
+        # didn't stop Qwen3.5 from reaching for it in free generation — "a figure" /
+        # "a humanoid figure" is the model's default word for an unnamed person, so
+        # it surfaced ~half the time post-fix (moments 1590 "woman" ✅ vs 1591/Rob's
+        # "figure" ❌ — a coin-flip, not a fix). The cure is a POSITIVE redirect of
+        # the default noun, not a deletion. Keep the fork general — share/ingest
+        # captions arbitrary people, so woman/man/person all matter.
+        " When a person is the main subject, name them naturally as 'the woman', "
+        "'the man', or 'the person' — NEVER 'a figure' or 'a humanoid figure'."
         "\n\nThen, on a final line by itself, output:\n"
         "OBJECTS: <comma-separated list of ONLY the distinct, physically-"
         "segmentable things visible — concrete nouns a segmentation model could "
