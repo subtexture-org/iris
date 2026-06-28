@@ -403,7 +403,7 @@ class Eye:
         "or backstory. In 2-3 sentences cover: framing, camera angle, lighting, "
         "who/what is depicted, posture, expression, attire, location, mood, and "
         "especially the MEDIUM (photo / oil / charcoal / 3D-render) and visual "
-        "STYLE. Be literal. If the figure looks hunched, sad, or distorted, SAY SO."
+        "STYLE. Be literal. If the subject looks hunched, sad, or distorted, SAY SO."
         "\n\nThen, on a final line by itself, output:\n"
         "OBJECTS: <comma-separated list of ONLY the distinct, physically-"
         "segmentable things visible — concrete nouns a segmentation model could "
