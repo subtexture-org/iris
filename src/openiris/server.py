@@ -626,15 +626,17 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         reference_b64=src_b64,
         reference_strength=float(pkg.get("strength", 0.55)),
     )
-    # pixel_source_cid → provenance → Pool writes copia:pixelSource (lineage edge).
+    # pixel_source_cid lives in PROVENANCE only (Selkie's ruling, Day 92): it IS
+    # provenance — a fact about HOW this render was made, exactly like genSeed/genModel.
+    # Pool reads stamped_meta.provenance.pixel_source_cid → writes the copia:pixelSource
+    # lineage edge (kit-copia v0.15). A top-level copy would split provenance across two
+    # homes (the §4 doc example at line 260 contradicts its own line 215 — Selkie's
+    # fixing the doc to provenance-only).
     if src.get("cid"):
         provenance = dict(provenance)
         provenance["pixel_source_cid"] = src["cid"]
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
-    bundle = _assemble_render_bundle(e, "img2img", png, provenance, stamp_fields, dims, {})
-    if src.get("cid"):
-        bundle["stamped_meta"]["pixel_source_cid"] = src["cid"]
-    return bundle
+    return _assemble_render_bundle(e, "img2img", png, provenance, stamp_fields, dims, {})
 
 
 def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
