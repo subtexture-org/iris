@@ -236,21 +236,15 @@ async def see_embed(image: Optional[UploadFile] = File(None),
     ‖v‖≈1.0; np.save it straight, no reshape/normalize). See vector_path_for in
     the Pool walker for the sidecar derivation."""
     async with _TempImage(image, image_path) as p:
-        e = eye()
-        fn = e.see_resident if resident else e.see
-        # ATOMIC GATE (#116/#117, Day 88). The see-pass has THREE outcomes, and the
-        # worker treats this route's response as TERMINAL for the see-pass (it's
-        # one-shot best-effort AFTER render+CID is final, worker.rs:525), so we MUST
-        # distinguish them — conflating them stranded 2,664 renders (the cold-VL bug):
-        #   1. INFRA FAILURE (timeout / nonzero-exit / model crash) → see() RAISES
-        #      SeePassError → 503 Retry-After → the worker RETRIES (same image sees
-        #      fine once the VL is warm). This is the #117 fix: a cold-VL race is
-        #      TRANSIENT, never a silent skip.
-        #   2. GENUINELY UN-SEEABLE (non-image, truly degenerate) → see() returns {}
-        #      → 422 → the worker SKIPS (re-seeing a non-image is pointless). #116.
-        #   3. OK → caption + objects + the fused embed vector. Writes BOTH or NEITHER.
+        # The atomic see+embed gate + its THREE-outcome contract (#116/#117) now lives
+        # in Eye.see_embed() — the single Python source so /see_embed AND /run classify
+        # identically (no dual-builder drift). This route only TRANSLATES the three
+        # outcomes to HTTP (transport stays at the edge; the Eye object is web-free):
+        #   SeePassError → 503 Retry-After  (transient cold-VL — worker retries)
+        #   {}           → 422              (degenerate/non-image — worker skips)
+        #   fused dict   → 200              (caption + objects + vector; both or neither)
         try:
-            result = dict(fn(p, max_tokens=max_tokens))  # copy: don't mutate eye state
+            result = eye().see_embed(p, max_tokens=max_tokens, resident=resident)
         except SeePassError as ex:
             # transient — tell the caller to retry, don't strand the render.
             raise HTTPException(503, f"see-pass transient failure (retry): {ex}",
@@ -258,9 +252,6 @@ async def see_embed(image: Optional[UploadFile] = File(None),
         if not result:
             raise HTTPException(422, "see-pass returned no caption (degenerate/non-image); "
                                      "embed skipped — write NEITHER (see+embed are atomic)")
-        vec = e.embed(str(p))                          # same open image, fused pass
-        result["vector"] = vec.tolist()
-        result["dim"] = int(vec.shape[0])
         return result
 
 

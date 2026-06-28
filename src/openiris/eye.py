@@ -657,6 +657,39 @@ class Eye:
             self._embed_dim = int(vec.shape[0])
         return vec
 
+    def see_embed(self, image_path: "Path | str", max_tokens: int = 320,
+                  resident: bool = False) -> dict:
+        """The ATOMIC see+embed — one image, both perceptions, returned together (or
+        neither). This is the SINGLE SOURCE OF the see-pass classification contract
+        (#116/#117): the see-pass has THREE outcomes and a downstream caller treats
+        this result as TERMINAL, so they MUST be distinguished (conflating them
+        stranded 2,664 renders — the cold-VL bug):
+
+          1. INFRA FAILURE (timeout / model crash) → RAISES SeePassError. Transient:
+             the same image sees fine once the VL is warm. Caller retries (the route
+             maps this → 503 Retry-After). The #117 fix — a cold-VL race is never a
+             silent skip.
+          2. GENUINELY UN-SEEABLE (non-image, truly degenerate) → returns {}. The
+             caller skips (route maps → 422); re-seeing a non-image is pointless. #116.
+          3. OK → returns {caption, …see fields…, "vector": [...], "dim": N}. Embed
+             runs ONLY after the see-gate passes, so the caller writes BOTH the caption
+             and the .npy or NEITHER (the #111 atomicity: no orphan caption-no-vector).
+
+        The HTTP mapping of these three outcomes lives at the ROUTE edge (both
+        /see_embed and /run translate them identically) — this method stays
+        web-layer-free so the contract is one tested Python unit, not duplicated route
+        prose. `resident` picks the in-process VL (backfill) vs the subprocess see()
+        (state-creep-immune, the default).
+        """
+        fn = self.see_resident if resident else self.see
+        result = dict(fn(image_path, max_tokens=max_tokens))  # may raise SeePassError
+        if not result:
+            return {}                                         # degenerate / non-image
+        vec = self.embed(str(image_path))                     # only after the see-gate
+        result["vector"] = vec.tolist()
+        result["dim"] = int(vec.shape[0])
+        return result
+
     # ── gaze: SEGMENT (image + prompts → grounded regions) ────────────────────
     def _load_sam3(self):
         if self._sam3 is None:
