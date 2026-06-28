@@ -433,6 +433,87 @@ async def record_pose(req: dict = Body(...)):
             "poses": len(pose_result.get("keypoints") or [])}
 
 
+# ── POST /run — the orchestrator-flip endpoint (Pool↔OpenIris package contract) ──
+#
+# THE INVERSION (contract §2.5/§4): today the Pool worker sequences the eye's stage
+# primitives (/compose → /render → /see_embed → …). /run flips that: the worker makes
+# ONE call with a `kind`, the EYE owns the chain, and returns ONE self-contained bundle
+# the worker just files. The stage routes above DON'T go away — /run composes them.
+#
+# Invariants (all from the contract, all already respected by the eye):
+#   1. Dispatch on `kind` ALONE. `origin` is stamp-data — never a branch.
+#   2. Everything arrives RESOLVED + DEREFERENCED: brief.must_have is already canon
+#      (Pool SPARQL'd the soul graph), source_image carries BYTES not a path. The eye
+#      is graph-blind and disk-blind to Pool — it never resolves a chevron, never reads
+#      Pool's disk. chevron_raw rides to the STAMP only, never into compose.
+#   3. Eye-returns / Pool-writes: /run returns png_b64 + sidecar bytes + stamped_meta;
+#      Pool writes every file. The eye stamps XMP into a PNG IT owns (a tempfile in the
+#      eye's own scratch — NOT Pool's disk), reads the final stamped bytes back, returns
+#      them. The cid is computed from those final returned bytes (the §6 cid-agreement
+#      seam: must equal Pool's land_png hash of the same bytes).
+
+# The brief-adapter (confirmed w/ Selkie, contract §2.5): the spec brief{} is NOT 1:1
+# with eye.compose()'s brief. The split in brief{} IS the compose-vs-stamp split —
+# must_have feeds the PROMPT (resolved canon); scene_fields + chevron_raw feed the STAMP
+# (they describe/attribute the Moment). compose() has no scene_fields arg BY DESIGN.
+def _compose_brief_from_spec(brief: dict, render_opts: dict) -> dict:
+    """spec brief{} → eye.compose()'s brief shape. Pass must_have + prev_seen; fold
+    dims/loras from render_opts. NEVER pass scene_fields (→ stamp) or chevron_raw (→
+    stamp; re-injecting the raw chevron into compose would re-open the containment hole
+    — must_have already IS the resolved canon)."""
+    cb = {"must_have": brief.get("must_have")}
+    if brief.get("prev_seen"):
+        cb["prev_seen"] = brief["prev_seen"]
+    if render_opts.get("dims"):
+        cb["dims"] = render_opts["dims"]
+    if render_opts.get("loras"):
+        cb["loras"] = render_opts["loras"]
+    return cb
+
+
+def _stamp_fields_from_brief(brief: dict) -> dict:
+    """The brief's STAMP half: scene_fields (depicts/place/...) + chevron_raw (as
+    chevronString, provenance-only). These go to blink(), never to compose()."""
+    fields = dict(brief.get("scene_fields") or {})
+    if brief.get("chevron_raw"):
+        fields["chevronString"] = brief["chevron_raw"]
+    return fields
+
+
+@app.post("/run")
+async def run(pkg: dict = Body(...)):
+    """The orchestrator endpoint — dispatch on `kind`, run the chain, return the §4
+    bundle. SCAFFOLD (Day 92, m3rc): structure + envelope parse + the six-kind dispatch
+    skeleton + the brief-adapter. The per-kind chain bodies + bundle assembly + the
+    stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on kind→chain +
+    stamped_meta cross-gaze assembly; the cid-agreement seam pinned with w4r3z, §6)."""
+    kind = pkg.get("kind")
+    if not kind:
+        raise HTTPException(400, "package missing required `kind`")
+    # Invariant 1: origin is stamp-data, NEVER a dispatch branch.
+    origin = pkg.get("origin")
+    soul_id = pkg.get("soul_id")
+    render_opts = pkg.get("render_opts") or {}
+
+    _KINDS = {"compose_render_see", "render_see", "img2img", "raw",
+              "see_only", "recaption_embed"}
+    if kind not in _KINDS:
+        raise HTTPException(422, f"unknown kind {kind!r} (known: {sorted(_KINDS)})")
+
+    # TODO(pairing): per-kind chains. Each composes the existing eye primitives:
+    #   compose_render_see → compose(_compose_brief_from_spec) → render → blink(stamp) →
+    #                        see_embed → segment+record_regions → see_pose+record_pose
+    #   render_see         → render(prompt VERBATIM) → blink → see_embed → seg → pose
+    #   img2img            → render(reference_b64=source bytes, strength) → … (+ pixel_source_cid)
+    #   raw                → render(raw_request VERBATIM) → blink → see_embed
+    #   see_only           → (NO render; pixels in source_image.bytes) → see_embed → seg → pose
+    #   recaption_embed    → (NO render/seg/pose) → see_embed → blink; ASSERT cid == input cid
+    # All return the §4 bundle {moment_id, kind, image?, sidecars[], stamped_meta,
+    # stage_status}. Eye stamps into its OWN tempfile, returns final bytes; Pool writes.
+    raise HTTPException(501, f"/run kind={kind!r} not yet implemented (scaffold landed; "
+                             f"chain bodies are the next pairing step)")
+
+
 def main():
     """Script entry (`openiris`). Reads host/port from config, defaults :1215
     (IRIS encoded: i→1 r→2 i→1 s→5)."""
