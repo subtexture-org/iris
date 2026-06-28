@@ -1059,7 +1059,7 @@ class Eye:
 
     # ── UPSCALE: the forge sits idle between 3s renders — fill it (Day 81) ──────
     #
-    # A landed render is 832×1216 native. ESRGAN 2× → 1664×2432 in ~4s, fits in the
+    # A landed render is 1024×1536 native. ESRGAN 2× → 2048×3072 in ~4s, fits in the
     # idle GPU window the PoolRenderQueue freed up. This is NOT a re-render: the
     # forge's Extras pass (extra-single-image) feeds the PNG through the learned
     # upscaler with no diffusion. The eye owns all forge contact — the worker never
@@ -1301,7 +1301,7 @@ class Eye:
                                         max_tokens=max_tokens)
 
         prompt = _strip_think(prompt)
-        dims = brief.get("dims") or [832, 1216]   # NeoForge native portrait
+        dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
         loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": compose_model or self.text_model}
@@ -1402,7 +1402,7 @@ class Eye:
             gen_tokens = len(raw.split())
         tok_per_s = round(gen_tokens / gen_s, 2) if gen_s > 0 else 0.0
 
-        dims = brief.get("dims") or [832, 1216]
+        dims = brief.get("dims") or [1024, 1536]
         loras = brief.get("loras") or []
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": compose_model,

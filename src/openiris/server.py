@@ -579,7 +579,7 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
                               "loras": render_opts.get("loras")})
     prompt = composed["prompt"]
     loras = composed.get("loras") or render_opts.get("loras") or []
-    dims = composed.get("dims") or render_opts.get("dims") or [832, 1216]
+    dims = composed.get("dims") or render_opts.get("dims") or [1024, 1536]
 
     png, provenance = _render(e, prompt, loras, dims, render_opts)
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
@@ -593,7 +593,7 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     prompt = pkg.get("prompt")
     if not prompt:
         raise HTTPException(422, "render_see needs `prompt`")
-    dims = render_opts.get("dims") or [832, 1216]
+    dims = render_opts.get("dims") or [1024, 1536]
     png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims, render_opts)
     return _assemble_render_bundle(e, "render_see", png, provenance, {}, dims, {})
 
@@ -617,7 +617,7 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         prompt = pkg["prompt"]
     else:
         raise HTTPException(422, "img2img needs one of brief / composeText / prompt")
-    dims = render_opts.get("dims") or [832, 1216]
+    dims = render_opts.get("dims") or [1024, 1536]
     png, provenance = e.render(
         prompt, loras=render_opts.get("loras") or [],
         width=int(dims[0]), height=int(dims[1]),
