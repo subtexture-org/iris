@@ -581,8 +581,20 @@ class Eye:
         model, processor = self._load_vl()
         if self._see_template is None:
             from mlx_vlm.prompt_utils import apply_chat_template
+            # enable_thinking=False: Qwen3.5 is a thinking model. WITHOUT this the
+            # template primes the turn with an OPEN `<think>` block, so the model
+            # dumps its full chain-of-thought ("The user wants...", "1. **Analyze**")
+            # as the caption AND runs out of max_tokens before it ever emits the
+            # OBJECTS / SCENE block (so scene* tags came back empty). The text /no_think
+            # in _SEE_PROMPT does NOT control the template and was being ignored (Day 90).
+            # enable_thinking=False emits a pre-closed empty think block → the model goes
+            # straight to clean prose + the full structured block. The subprocess see()
+            # path already gets this for free (mlx_vlm.generate CLI defaults thinking OFF);
+            # only this resident path — the LIVE conversational see — was leaking. This
+            # mirrors compose()/compose2() which already pass enable_thinking=False.
             self._see_template = apply_chat_template(
-                processor, model.config, self._SEE_PROMPT, num_images=1)
+                processor, model.config, self._SEE_PROMPT, num_images=1,
+                enable_thinking=False)
         try:
             from mlx_vlm import generate as _vl_generate
             r = _vl_generate(model, processor, prompt=self._see_template,
