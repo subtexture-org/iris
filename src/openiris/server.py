@@ -153,6 +153,31 @@ class _TempImage:
             self._tmp.unlink(missing_ok=True)
 
 
+import contextlib as _contextlib
+
+
+@_contextlib.contextmanager
+def _eye_owned_tempfile(data: bytes, suffix: str = ".png"):
+    """Yield a path to a PRIVATE, eye-owned tempfile holding `data`, unlinked on exit.
+    The output-side twin of _TempImage: /run's stamp step (blink/record_*) is file-based
+    (XMP into a PNG on disk), but the eye RETURNS bytes — Pool never reads this file. So
+    we write the render bytes to an openiris_-prefixed temp, let blink stamp XMP in place
+    (it only touches the XMP chunk, can't move the pixel cid), read the FINAL stamped
+    bytes back, return them, unlink. Private + never-a-handoff + read-back-then-unlink =
+    inside containment (same logic that's made _TempImage safe since day one; confirmed
+    Selkie Day 92). The openiris_ prefix lets an orphan-temp sweep find a crash-skipped
+    file by name."""
+    import os
+    fd, name = tempfile.mkstemp(suffix=suffix, prefix="openiris_")
+    p = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        yield p
+    finally:
+        p.unlink(missing_ok=True)
+
+
 # ── routes ────────────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
@@ -500,18 +525,167 @@ async def run(pkg: dict = Body(...)):
     if kind not in _KINDS:
         raise HTTPException(422, f"unknown kind {kind!r} (known: {sorted(_KINDS)})")
 
-    # TODO(pairing): per-kind chains. Each composes the existing eye primitives:
-    #   compose_render_see → compose(_compose_brief_from_spec) → render → blink(stamp) →
-    #                        see_embed → segment+record_regions → see_pose+record_pose
-    #   render_see         → render(prompt VERBATIM) → blink → see_embed → seg → pose
-    #   img2img            → render(reference_b64=source bytes, strength) → … (+ pixel_source_cid)
-    #   raw                → render(raw_request VERBATIM) → blink → see_embed
-    #   see_only           → (NO render; pixels in source_image.bytes) → see_embed → seg → pose
-    #   recaption_embed    → (NO render/seg/pose) → see_embed → blink; ASSERT cid == input cid
-    # All return the §4 bundle {moment_id, kind, image?, sidecars[], stamped_meta,
-    # stage_status}. Eye stamps into its OWN tempfile, returns final bytes; Pool writes.
-    raise HTTPException(501, f"/run kind={kind!r} not yet implemented (scaffold landed; "
-                             f"chain bodies are the next pairing step)")
+    e = eye()
+    if kind == "compose_render_see":
+        return await _run_compose_render_see(e, pkg, render_opts)
+
+    # TODO(pairing, next): render_see (render prompt VERBATIM, no compose) is a subset of
+    # the above (skip the compose step, take pkg['prompt']). img2img adds reference bytes +
+    # pixel_source_cid. raw pushes raw_request to render. see_only/recaption_embed skip
+    # render entirely (pixels arrive in source_image.bytes); recaption_embed asserts
+    # returned_cid == input cid. All reuse the same _see_and_stamp tail below.
+    raise HTTPException(501, f"/run kind={kind!r} not yet implemented (compose_render_see "
+                             f"landed; remaining kinds are the next pairing step)")
+
+
+async def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
+    """The richest chain: compose → render → stamp → see+embed → segment → pose.
+    Returns the §4 bundle. The eye stamps into its OWN tempfile and returns bytes;
+    Pool writes everything (containment). stage_status reports every stage so a
+    best-effort miss is legible, never a silent drop."""
+    import base64 as _b64
+
+    brief = pkg.get("brief")
+    compose_text = pkg.get("composeText")
+    if not brief and not compose_text:
+        raise HTTPException(422, "compose_render_see needs `brief` or `composeText`")
+
+    stage_status: dict = {}
+
+    # 1. COMPOSE — write the prompt. brief.must_have is RESOLVED canon (the prompt);
+    #    scene_fields + chevron_raw are STAMP data (never compose) — see the adapter.
+    if brief:
+        compose_brief = _compose_brief_from_spec(brief, render_opts)
+        composed = e.compose(compose_brief)
+        prompt = composed["prompt"]
+        loras = composed.get("loras") or render_opts.get("loras") or []
+        dims = composed.get("dims") or render_opts.get("dims") or [832, 1216]
+    else:
+        composed = e.compose({"conversation": compose_text, "dims": render_opts.get("dims"),
+                              "loras": render_opts.get("loras")})
+        prompt = composed["prompt"]
+        loras = composed.get("loras") or []
+        dims = composed.get("dims") or [832, 1216]
+
+    # 2. RENDER — prompt → PNG bytes + forge's resolved provenance receipt.
+    png, provenance = e.render(
+        prompt, loras=loras, width=int(dims[0]), height=int(dims[1]),
+        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
+        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+    )
+    stage_status["render"] = "ok"
+
+    # 3..n. STAMP + perceive, all against an eye-owned tempfile holding the render bytes.
+    #    blink only touches the XMP chunk → can't move the pixel cid → cid(final) ==
+    #    cid(render) == what Pool recomputes (the §6.1 seam, pinned by construction).
+    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
+    bundle_meta, sidecars, moment_id, final_png = _see_and_stamp(
+        e, png, stamp_fields, provenance, stage_status, do_seg=True, do_pose=True)
+
+    return {
+        "moment_id": moment_id,
+        "kind": "compose_render_see",
+        "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
+                  "width": int(provenance.get("width", dims[0])),
+                  "height": int(provenance.get("height", dims[1]))},
+        "sidecars": sidecars,
+        "stamped_meta": bundle_meta,
+        "stage_status": stage_status,
+    }
+
+
+def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
+                   stage_status: dict, *, do_seg: bool, do_pose: bool):
+    """The shared perception+stamp tail for every render-producing kind (and, with
+    png = the source bytes, for see_only). Against an EYE-OWNED tempfile holding `png`:
+    see+embed → (segment) → (pose) → blink ALL fields in one stamp → read final bytes.
+    Returns (stamped_meta, sidecars, moment_id, final_png_bytes).
+
+    Best-effort stages (segment, pose) NEVER fail the bundle — a miss is recorded in
+    stage_status (ok | skipped | miss:<reason>), never a silent drop. see+embed IS
+    load-bearing: a SeePassError propagates (→ /run maps 503), a degenerate {} is
+    recorded but still produces a (caption-less) Moment so the render isn't stranded."""
+    import base64 as _b64
+
+    stamped_meta: dict = {"provenance": provenance}
+    sidecars: list = []
+
+    with _eye_owned_tempfile(png) as ptmp:
+        # SEE + EMBED (atomic, the single-sourced contract). NOT wrapped in try/except:
+        # a SeePassError MUST propagate (→ /run maps the transient 503); a degenerate {}
+        # is returned (not raised), legible in stage_status, never fatal to the bundle.
+        seen = e.see_embed(ptmp, resident=True)
+        if seen:
+            vec = seen.pop("vector", None)
+            dim = seen.pop("dim", None)
+            stamped_meta["caption"] = seen.get("caption")
+            if seen.get("sceneObjects"):
+                stamped_meta["sceneObjects"] = seen["sceneObjects"]
+            stamped_meta["scene_fields"] = {k: v for k, v in seen.items()
+                                            if k.startswith("scene") and k != "sceneObjects"}
+            if vec is not None:
+                import numpy as _np
+                npy = _np.asarray(vec, dtype=_np.float32).tobytes()
+                sidecars.append({"tag": "embedding", "kind": "f32_1d",
+                                 "dim": int(dim or len(vec)),
+                                 "data_b64": _b64.b64encode(npy).decode("ascii")})
+                stage_status["see"] = stage_status["embed"] = "ok"
+            else:
+                stage_status["see"] = "ok"; stage_status["embed"] = "miss:no-vector"
+        else:
+            stage_status["see"] = "miss:degenerate"; stage_status["embed"] = "skipped"
+
+        # SEGMENT (best-effort): nouns from the caption drive the segment prompts.
+        if do_seg:
+            nouns = stamped_meta.get("sceneObjects") or []
+            if not nouns:
+                stage_status["segment"] = "miss:no-nouns"
+            else:
+                try:
+                    regions = e.segment(str(ptmp), nouns)
+                    stamped_meta["regions"] = regions
+                    stage_status["segment"] = "ok" if regions else "miss:no-regions"
+                except Exception as ex:
+                    stage_status["segment"] = f"miss:{type(ex).__name__}"
+        else:
+            stage_status["segment"] = "skipped"
+
+        # POSE (best-effort): forge DWPose. Skeleton PNG → a sidecar; keypoints → stamp.
+        if do_pose:
+            try:
+                pose = e.see_pose(str(ptmp))
+                if pose and pose.get("keypoints"):
+                    stamped_meta["pose"] = {"keypoints": pose["keypoints"]}
+                    if pose.get("skeleton_png_b64"):
+                        sidecars.append({"tag": "pose/dw_openpose_full", "kind": "png",
+                                         "data_b64": pose["skeleton_png_b64"]})
+                    stage_status["pose"] = "ok"
+                else:
+                    stage_status["pose"] = "miss:no-pose"
+            except Exception as ex:
+                stage_status["pose"] = f"miss:{type(ex).__name__}"
+        else:
+            stage_status["pose"] = "skipped"
+
+        # STAMP — blink ALL collected fields into the XMP in ONE pass (the Moment born
+        # complete). blink only touches the XMP chunk → can't move the pixel cid, so the
+        # returned cid == cid(render bytes) == Pool's recompute (the §6.1 seam). regions
+        # and pose keypoints are stamped via their own record_* writers, same tempfile.
+        flat = dict(stamp_fields)
+        flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
+        if stamped_meta.get("caption"):
+            flat["caption"] = stamped_meta["caption"]
+        if stamped_meta.get("sceneObjects"):
+            flat["sceneObjects"] = stamped_meta["sceneObjects"]
+        moment_id = e.blink(str(ptmp), flat)
+        if stamped_meta.get("regions"):
+            e.record_regions(str(ptmp), stamped_meta["regions"])
+        if stamped_meta.get("pose", {}).get("keypoints"):
+            e.record_pose(str(ptmp), {"keypoints": stamped_meta["pose"]["keypoints"]})
+
+        final_png = ptmp.read_bytes()   # the FINAL stamped bytes — what Pool writes + hashes
+
+    return stamped_meta, sidecars, moment_id, final_png
 
 
 def main():
