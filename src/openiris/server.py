@@ -668,22 +668,31 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
             stage_status["pose"] = "skipped"
 
         # STAMP — blink ALL collected fields into the XMP in ONE pass (the Moment born
-        # complete). blink only touches the XMP chunk → can't move the pixel cid, so the
-        # returned cid == cid(render bytes) == Pool's recompute (the §6.1 seam). regions
-        # and pose keypoints are stamped via their own record_* writers, same tempfile.
+        # complete), then record_* for regions/pose. blink()'s pixel-cid return is the
+        # INTEGRITY gate (IDAT-untouched proof) — we keep that gate but do NOT use its
+        # value as moment_id. See the §6.1 cid note below.
         flat = dict(stamp_fields)
         flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
         if stamped_meta.get("caption"):
             flat["caption"] = stamped_meta["caption"]
         if stamped_meta.get("sceneObjects"):
             flat["sceneObjects"] = stamped_meta["sceneObjects"]
-        moment_id = e.blink(str(ptmp), flat)
+        e.blink(str(ptmp), flat)                       # stamps + runs the pixel-cid gate
         if stamped_meta.get("regions"):
             e.record_regions(str(ptmp), stamped_meta["regions"])
         if stamped_meta.get("pose", {}).get("keypoints"):
             e.record_pose(str(ptmp), {"keypoints": stamped_meta["pose"]["keypoints"]})
 
-        final_png = ptmp.read_bytes()   # the FINAL stamped bytes — what Pool writes + hashes
+        # §6.1 cid-agreement seam (TWO hashes, TWO jobs — confirmed w4r3z + Selkie):
+        #   • blink's pixel-array hash stays the INTERNAL integrity gate (proves the XMP
+        #     write never moved IDAT). Untouched.
+        #   • moment_id is the CONTENT ADDRESS = sha256 of the FINAL PNG FILE bytes —
+        #     the exact bytes we base64 into image.png_b64, AFTER all stamping. This is
+        #     Pool's compute_cid domain (sha256 of the bytes on disk, re-verifiable), so
+        #     compute_cid(decode(png_b64)) == moment_id by construction (same byte slice).
+        final_png = ptmp.read_bytes()   # FINAL stamped bytes — Pool writes + hashes these
+        import hashlib as _hashlib
+        moment_id = "sha256:" + _hashlib.sha256(final_png).hexdigest()
 
     return stamped_meta, sidecars, moment_id, final_png
 
