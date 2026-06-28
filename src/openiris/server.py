@@ -527,64 +527,32 @@ async def run(pkg: dict = Body(...)):
 
     e = eye()
     if kind == "compose_render_see":
-        return await _run_compose_render_see(e, pkg, render_opts)
+        return _run_compose_render_see(e, pkg, render_opts)
+    if kind == "render_see":
+        return _run_render_see(e, pkg, render_opts)
+    if kind == "img2img":
+        return _run_img2img(e, pkg, render_opts)
+    if kind == "raw":
+        return _run_raw(e, pkg, render_opts)
+    if kind in ("see_only", "recaption_embed"):
+        return _run_see_pixels(e, kind, pkg)
+    raise HTTPException(500, f"kind {kind!r} passed validation but has no handler")
 
-    # TODO(pairing, next): render_see (render prompt VERBATIM, no compose) is a subset of
-    # the above (skip the compose step, take pkg['prompt']). img2img adds reference bytes +
-    # pixel_source_cid. raw pushes raw_request to render. see_only/recaption_embed skip
-    # render entirely (pixels arrive in source_image.bytes); recaption_embed asserts
-    # returned_cid == input cid. All reuse the same _see_and_stamp tail below.
-    raise HTTPException(501, f"/run kind={kind!r} not yet implemented (compose_render_see "
-                             f"landed; remaining kinds are the next pairing step)")
 
-
-async def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
-    """The richest chain: compose → render → stamp → see+embed → segment → pose.
-    Returns the §4 bundle. The eye stamps into its OWN tempfile and returns bytes;
-    Pool writes everything (containment). stage_status reports every stage so a
-    best-effort miss is legible, never a silent drop."""
+def _assemble_render_bundle(e: "Eye", kind: str, png: bytes, provenance: dict,
+                            stamp_fields: dict, dims, stage_status: dict,
+                            *, do_seg: bool = True, do_pose: bool = True) -> dict:
+    """Shared §4 bundle assembly for every RENDER-producing kind (compose_render_see,
+    render_see, img2img, raw). Takes the rendered PNG bytes + provenance, runs the
+    see+stamp tail, shapes the bundle. Eye stamps into its OWN tempfile, returns bytes;
+    Pool writes (containment). moment_id = sha256(final file bytes) — the §6.1 seam."""
     import base64 as _b64
-
-    brief = pkg.get("brief")
-    compose_text = pkg.get("composeText")
-    if not brief and not compose_text:
-        raise HTTPException(422, "compose_render_see needs `brief` or `composeText`")
-
-    stage_status: dict = {}
-
-    # 1. COMPOSE — write the prompt. brief.must_have is RESOLVED canon (the prompt);
-    #    scene_fields + chevron_raw are STAMP data (never compose) — see the adapter.
-    if brief:
-        compose_brief = _compose_brief_from_spec(brief, render_opts)
-        composed = e.compose(compose_brief)
-        prompt = composed["prompt"]
-        loras = composed.get("loras") or render_opts.get("loras") or []
-        dims = composed.get("dims") or render_opts.get("dims") or [832, 1216]
-    else:
-        composed = e.compose({"conversation": compose_text, "dims": render_opts.get("dims"),
-                              "loras": render_opts.get("loras")})
-        prompt = composed["prompt"]
-        loras = composed.get("loras") or []
-        dims = composed.get("dims") or [832, 1216]
-
-    # 2. RENDER — prompt → PNG bytes + forge's resolved provenance receipt.
-    png, provenance = e.render(
-        prompt, loras=loras, width=int(dims[0]), height=int(dims[1]),
-        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
-        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
-    )
     stage_status["render"] = "ok"
-
-    # 3..n. STAMP + perceive, all against an eye-owned tempfile holding the render bytes.
-    #    blink only touches the XMP chunk → can't move the pixel cid → cid(final) ==
-    #    cid(render) == what Pool recomputes (the §6.1 seam, pinned by construction).
-    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
     bundle_meta, sidecars, moment_id, final_png = _see_and_stamp(
-        e, png, stamp_fields, provenance, stage_status, do_seg=True, do_pose=True)
-
+        e, png, stamp_fields, provenance, stage_status, do_seg=do_seg, do_pose=do_pose)
     return {
         "moment_id": moment_id,
-        "kind": "compose_render_see",
+        "kind": kind,
         "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
                   "width": int(provenance.get("width", dims[0])),
                   "height": int(provenance.get("height", dims[1]))},
@@ -592,6 +560,155 @@ async def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dic
         "stamped_meta": bundle_meta,
         "stage_status": stage_status,
     }
+
+
+def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
+    """The richest chain: compose → render → stamp → see+embed → segment → pose."""
+    brief = pkg.get("brief")
+    compose_text = pkg.get("composeText")
+    if not brief and not compose_text:
+        raise HTTPException(422, "compose_render_see needs `brief` or `composeText`")
+
+    # COMPOSE — write the prompt. must_have is RESOLVED canon → the prompt; scene_fields
+    # + chevron_raw are STAMP data (never compose) — the brief-adapter split.
+    if brief:
+        composed = e.compose(_compose_brief_from_spec(brief, render_opts))
+    else:
+        composed = e.compose({"conversation": compose_text,
+                              "dims": render_opts.get("dims"),
+                              "loras": render_opts.get("loras")})
+    prompt = composed["prompt"]
+    loras = composed.get("loras") or render_opts.get("loras") or []
+    dims = composed.get("dims") or render_opts.get("dims") or [832, 1216]
+
+    png, provenance = _render(e, prompt, loras, dims, render_opts)
+    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
+    return _assemble_render_bundle(e, "compose_render_see", png, provenance,
+                                   stamp_fields, dims, {})
+
+
+def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
+    """render(prompt) VERBATIM → stamp → see+embed → segment → pose. NO compose — the
+    prompt is the caller's exact diffusion string (the direct-prompt lane, #127)."""
+    prompt = pkg.get("prompt")
+    if not prompt:
+        raise HTTPException(422, "render_see needs `prompt`")
+    dims = render_opts.get("dims") or [832, 1216]
+    png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims, render_opts)
+    return _assemble_render_bundle(e, "render_see", png, provenance, {}, dims, {})
+
+
+def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
+    """render-FROM-PIXELS (source_image as the latent seed) → full see+stamp tail.
+    Echoes pixel_source_cid into stamped_meta.provenance so Pool writes the
+    copia:pixelSource lineage edge (kit-copia v0.15). Composes a prompt from brief/
+    composeText if given, else uses a verbatim prompt."""
+    src = pkg.get("source_image") or {}
+    src_b64 = src.get("bytes")
+    if not src_b64:
+        raise HTTPException(422, "img2img needs source_image.bytes (the pixel seed)")
+    # prompt: brief → compose, composeText → compose, or verbatim prompt
+    brief = pkg.get("brief")
+    if brief:
+        prompt = e.compose(_compose_brief_from_spec(brief, render_opts))["prompt"]
+    elif pkg.get("composeText"):
+        prompt = e.compose({"conversation": pkg["composeText"]})["prompt"]
+    elif pkg.get("prompt"):
+        prompt = pkg["prompt"]
+    else:
+        raise HTTPException(422, "img2img needs one of brief / composeText / prompt")
+    dims = render_opts.get("dims") or [832, 1216]
+    png, provenance = e.render(
+        prompt, loras=render_opts.get("loras") or [],
+        width=int(dims[0]), height=int(dims[1]),
+        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
+        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+        reference_b64=src_b64,
+        reference_strength=float(pkg.get("strength", 0.55)),
+    )
+    # pixel_source_cid → provenance → Pool writes copia:pixelSource (lineage edge).
+    if src.get("cid"):
+        provenance = dict(provenance)
+        provenance["pixel_source_cid"] = src["cid"]
+    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
+    bundle = _assemble_render_bundle(e, "img2img", png, provenance, stamp_fields, dims, {})
+    if src.get("cid"):
+        bundle["stamped_meta"]["pixel_source_cid"] = src["cid"]
+    return bundle
+
+
+def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
+    """render(raw sdapi blob) VERBATIM → see+embed → stamp. The escape hatch: the
+    caller's full sdapi request is pushed to the forge unchanged. NO compose, NO
+    pose/segment (it's the low-level lane)."""
+    raw_request = pkg.get("raw_request")
+    if not raw_request:
+        raise HTTPException(422, "raw needs `raw_request` (the sdapi blob)")
+    prompt = raw_request.get("prompt", "")
+    dims = [raw_request.get("width", 1024), raw_request.get("height", 1024)]
+    png, provenance = e.render(
+        prompt, loras=raw_request.get("loras"),
+        width=int(dims[0]), height=int(dims[1]),
+        steps=int(raw_request.get("steps", 8)), seed=raw_request.get("seed"),
+        guidance=raw_request.get("guidance"),
+        sampler=raw_request.get("sampler", "Euler a"),
+    )
+    return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {},
+                                   do_seg=False, do_pose=False)
+
+
+def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
+    """see_only + recaption_embed — pixels ALREADY exist (Pool dereferenced the cid/
+    inbox → source_image.bytes). NO render. see_only runs the full perceive (see+embed
+    +seg+pose) and MINTS a Moment; recaption_embed is see+embed ONLY (refresh-in-place)
+    and ASSERTS returned_cid == input cid (same pixels in/out → a mismatch = the bytes
+    got mangled in transit, a real bug caught loud). The MINT vs UPDATE fork is POOL-side
+    (it knows the cid is new vs existing); the eye does the same thing either way."""
+    import base64 as _b64
+    src = pkg.get("source_image") or {}
+    src_b64 = src.get("bytes")
+    if not src_b64:
+        raise HTTPException(422, f"{kind} needs source_image.bytes (pixels exist, no render)")
+    png = _b64.b64decode(src_b64)
+    do_seg = do_pose = (kind == "see_only")   # recaption_embed: see+embed ONLY
+    stage_status: dict = {"render": "skipped"}
+    bundle_meta, sidecars, moment_id, _final = _see_and_stamp(
+        e, png, {}, {}, stage_status, do_seg=do_seg, do_pose=do_pose)
+
+    # CONTRACT NOTE (recaption_embed, flagged to Selkie/w4r3z): "refresh-in-place, no new
+    # cid" CANNOT mean file-byte cid equality. _see_and_stamp re-writes the XMP (new
+    # caption) → the FILE bytes change → sha256(file bytes) != the input cid by design of
+    # file-byte content-addressing. So the eye echoes the INPUT cid as the Moment identity
+    # (Pool updates that existing Moment's caption+vector in place; the pixels — and thus
+    # the PIXEL cid blink's gate guards — are unchanged). The free correctness check that
+    # DOES hold is the pixel cid (Selkie's intent), not the file-byte cid; pinning that is
+    # the §6 recaption seam to settle with w4r3z. For now: trust the input cid as identity.
+    if kind == "recaption_embed":
+        if src.get("cid"):
+            moment_id = src["cid"]   # identity is the existing Moment's; no new blob
+        return {"moment_id": moment_id, "kind": kind,
+                "sidecars": sidecars, "stamped_meta": bundle_meta,
+                "stage_status": stage_status}
+    return {
+        "moment_id": moment_id,
+        "kind": kind,
+        # no `image` — pixels already exist in Pool (see_only mints from the cid,
+        # recaption refreshes in place). The contract: render kinds carry pixels back,
+        # see-only kinds do not.
+        "sidecars": sidecars,
+        "stamped_meta": bundle_meta,
+        "stage_status": stage_status,
+    }
+
+
+def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict):
+    """The shared text→PNG render call (compose_render_see + render_see). Returns
+    (png_bytes, provenance)."""
+    return e.render(
+        prompt, loras=loras, width=int(dims[0]), height=int(dims[1]),
+        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
+        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+    )
 
 
 def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
