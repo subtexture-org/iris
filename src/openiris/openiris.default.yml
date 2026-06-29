@@ -27,12 +27,13 @@ paths:
 
 render:
   # forge sdapi base url (render, upscale, see_pose → /controlnet/detect, dw_openpose_full).
-  # DIRECT to crunch — no SSH tunnel (one forge, default port, accessed directly).
-  # Moved off clxbox.local → crunch.local (Day 9 / 2026-06-29, Rob).
-  # crunch's LAN IP is DHCP and moves (seen 192.168.2.4 and 192.168.1.156 same day),
-  # so we resolve by mDNS hostname; if mDNS flakes, look up crunch's CURRENT IP
-  # (don't hardcode a stale one) — `ping crunch.local`.
-  url: "http://crunch.local:7860"
+  # DIRECT to clxbox — no SSH tunnel (one forge, default port, accessed directly).
+  # Moved crunch.local → clxbox.local (Day 9 / 2026-06-29, Rob: crunch was
+  # crash-looping — FLUX-bf16 offloading to CPU, CUDA/CPU type mismatch). clxbox
+  # serves anatomyFlux2Klein Turbo-fp8 (lighter), verified render-accept 200 in <1s.
+  # Resolve by mDNS hostname (clxbox.local → 192.168.1.151 at switch-time, but IPs
+  # can move on DHCP — `ping clxbox.local` for the current one if mDNS flakes).
+  url: "http://clxbox.local:7860"
 
   # ── render-timeout ORDERING contract (Day 9, the wedged-forge bug) ──────────
   # A WEDGED forge (accepts TCP, never answers — vs cleanly-down, which 503s on
