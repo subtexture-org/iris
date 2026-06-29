@@ -908,9 +908,14 @@ class Eye:
 
     def generate_text(self, prompt: str, *, system: str | None = None,
                       max_tokens: int = 256, no_think: bool = True) -> str:
-        """Plain text generation via the resident Qwen3-8B. (Qwen3 is a thinking
-        model — no_think prepends /no_think so it doesn't spend the budget in
-        <think> and return empty.)
+        """Plain text generation via the resident text LLM (Qwen3.5-9B).
+
+        SAMPLING (Day 9): Qwen3.5 needs its OWN params or it degenerates — with bare
+        mlx_lm defaults (presence_penalty=0) it runs away into looping tag-soup, and it
+        does NOT honor Qwen3's /no_think soft-switch token (that's a Qwen3-only convention
+        Qwen3.5 ignores). So: instruct-mode general-task sampling (temp=0.7, top_p=0.8,
+        top_k=20) + presence_penalty=1.5 to stop the loops, and thinking is suppressed via
+        the TEMPLATE flag (enable_thinking=False), never the dead /no_think prepend.
 
         `system` set → apply the model's CHAT TEMPLATE with a system+user split, so
         an instruction-heavy prompt (the composer) is understood as a role, not
@@ -918,6 +923,7 @@ class Eye:
         no lists…' back instead of writing the scene (the Day-82 compose regression).
         Falls back to the raw-string path if the tokenizer has no chat template."""
         from mlx_lm import generate as _lm_generate
+        from mlx_lm.sample_utils import make_sampler, make_logits_processors
         model, tok = self._load_text_llm()
         if system is not None and getattr(tok, "chat_template", None):
             messages = [{"role": "system", "content": system},
@@ -926,9 +932,14 @@ class Eye:
                 messages, add_generation_prompt=True, tokenize=False,
                 enable_thinking=not no_think)
         else:
+            # no chat template: best-effort raw path. /no_think is INERT on Qwen3.5
+            # (kept only for a non-3.5 fallback model); thinking is template-gated above.
             text = ("/no_think\n" + prompt) if no_think else prompt
+        sampler = make_sampler(temp=0.7, top_p=0.8, top_k=20, min_p=0.0)
+        logits_processors = make_logits_processors(presence_penalty=1.5)
         return _lm_generate(model, tok, prompt=text, max_tokens=max_tokens,
-                            verbose=False)
+                            verbose=False, sampler=sampler,
+                            logits_processors=logits_processors)
 
     # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
     #
@@ -1284,6 +1295,7 @@ class Eye:
         # SYSTEM-role instruction, not a concatenated blob it would echo back.
         if compose_model and compose_model != self.text_model:
             from mlx_lm import load as _lm_load, generate as _lm_generate
+            from mlx_lm.sample_utils import make_sampler, make_logits_processors
             print(f"  openiris.compose: experimental model {compose_model}",
                   file=sys.stderr)
             model, tok = _lm_load(compose_model)
@@ -1294,8 +1306,13 @@ class Eye:
                     add_generation_prompt=True, tokenize=False, enable_thinking=False)
             else:
                 text = "/no_think\n" + self._COMPOSE_SYSTEM + "\n\n" + compose_prompt
+            # same Qwen3.5-friendly sampling as generate_text (presence_penalty
+            # stops the runaway loop; bare defaults degenerate on 3.5-class models).
+            sampler = make_sampler(temp=0.7, top_p=0.8, top_k=20, min_p=0.0)
+            logits_processors = make_logits_processors(presence_penalty=1.5)
             prompt = _lm_generate(model, tok, prompt=text,
-                                  max_tokens=max_tokens, verbose=False)
+                                  max_tokens=max_tokens, verbose=False,
+                                  sampler=sampler, logits_processors=logits_processors)
         else:
             prompt = self.generate_text(compose_prompt, system=self._COMPOSE_SYSTEM,
                                         max_tokens=max_tokens)
