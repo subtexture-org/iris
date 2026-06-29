@@ -33,16 +33,46 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Request
+from fastapi.responses import JSONResponse
 
 from . import config
-from .eye import Eye, SeePassError
+from .eye import Eye, SeePassError, RenderUnavailableError
 
 app = FastAPI(
     title="OpenIris",
     version="0.1.0",
     description="On-device, MLX-first perception service for Apple Silicon.",
 )
+
+
+# ── transient-unavailability → 503 Retry-After (the bounce contract) ────────────
+# App-level so EVERY route is covered uniformly — /render, all six /run kinds, and
+# any future caller — with no per-route try/except to forget. down ≠ bad: a backend
+# that's unreachable/warming is a 503 ("come back later", worker requeues NO attempt
+# burn); a wrong request is a 4xx ("this is wrong", worker fails it). See
+# pool/docs/2026_06_29_RENDER_UNAVAILABLE_BOUNCE_CONTRACT.md (with @w4r3z).
+@app.exception_handler(RenderUnavailableError)
+async def _render_unavailable_handler(request: Request, exc: RenderUnavailableError):
+    """Forge/render backend unreachable or 5xx → 503. The worker keys on the STATUS
+    CODE; the body names what's down for its last_error breadcrumb."""
+    return JSONResponse(
+        status_code=503,
+        content={"unavailable": "render_server", "detail": str(exc)},
+        headers={"Retry-After": "10"},
+    )
+
+
+@app.exception_handler(SeePassError)
+async def _see_pass_handler(request: Request, exc: SeePassError):
+    """Cold/busy VL (timeout / model crash) → 503. Same transient contract as render:
+    the worker requeues with no attempt burn; the same image sees fine once warm.
+    (Previously only /see_embed mapped this per-route; now /run honors it too.)"""
+    return JSONResponse(
+        status_code=503,
+        content={"unavailable": "see_model", "detail": str(exc)},
+        headers={"Retry-After": "5"},
+    )
 
 # ── the one Eye per process ───────────────────────────────────────────────────
 _EYE: Optional[Eye] = None
@@ -373,9 +403,15 @@ async def render(req: dict = Body(...)):
     genModelHash, genSeed, genSteps, genGuidance, genSampler, genLoras) so the
     caller stamps the honest model/seed instead of forge's 'schnell' fallback."""
     import base64 as _b64
+    # required-field validation → 422 TERMINAL (the request is wrong, not the
+    # backend). A KeyError here would surface as a 500, which the worker reads as
+    # TRANSIENT and would requeue forever — a malformed ticket must FAIL, not wait.
+    prompt = req.get("prompt")
+    if not prompt or not str(prompt).strip():
+        raise HTTPException(422, "render needs a non-empty `prompt`")
     dims = req.get("dims") or [1024, 1024]
     png, provenance = eye().render(
-        req["prompt"],
+        prompt,
         loras=req.get("loras"),
         width=int(dims[0]), height=int(dims[1]),
         steps=int(req.get("steps", 8)),

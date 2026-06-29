@@ -33,6 +33,23 @@ from pathlib import Path
 from . import config
 
 
+class RenderUnavailableError(RuntimeError):
+    """The RENDER backend (forge) or a required model is UNAVAILABLE — transient,
+    NOT a bad request. The render-side twin of SeePassError; same load-bearing split
+    (the Day-93 render-unavailable bounce contract with @w4r3z):
+
+      - backend UNREACHABLE (connection refused / DNS / timeout) or forge 5xx →
+        raise THIS → /render and /run map it to 503 Retry-After → the Pool worker
+        REQUEUES with NO attempt burn (the render server is bounced/swapped/OOM;
+        the same ticket renders fine once the operator brings it back).
+      - the REQUEST is wrong (forge 4xx — bad prompt, unknown model) → a plain
+        RuntimeError → 4xx → the worker FAILS it toward `dead`.
+
+    The one rule (W4R3Z's spec): down ≠ bad. Backend's the problem → 503; request's
+    the problem → 4xx. Detection keys off config.render.url (the sole forge talker),
+    never a hardcoded host."""
+
+
 class SeePassError(RuntimeError):
     """A see-pass FAILED for an INFRA reason (timeout / nonzero exit / cold model),
     NOT because the image was un-seeable. The distinction is load-bearing (#117):
@@ -1027,10 +1044,18 @@ class Eye:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = _json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"forge render HTTP {e.code}: "
-                               f"{e.read().decode()[:300]}") from e
+            # forge answered but errored. 5xx = forge itself is unhealthy
+            # (loading/OOM/crash) → transient. 4xx = our request is wrong → terminal.
+            detail = e.read().decode()[:300]
+            if e.code >= 500:
+                raise RenderUnavailableError(
+                    f"forge render backend 5xx ({e.code}) at {render_url}: {detail}") from e
+            raise RuntimeError(f"forge render HTTP {e.code}: {detail}") from e
         except (urllib.error.URLError, TimeoutError) as e:
-            raise RuntimeError(f"forge render failed: {e}") from e
+            # connection refused / DNS / timeout → forge is down or unreachable →
+            # transient (the operator is bouncing/swapping the render server).
+            raise RenderUnavailableError(
+                f"forge render backend unreachable at {render_url}: {e}") from e
 
         images = body.get("images") or []
         if not images:
@@ -1103,10 +1128,14 @@ class Eye:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = _json.loads(resp.read())
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"forge upscale HTTP {e.code}: "
-                               f"{e.read().decode()[:300]}") from e
+            detail = e.read().decode()[:300]
+            if e.code >= 500:
+                raise RenderUnavailableError(
+                    f"forge upscale backend 5xx ({e.code}) at {render_url}: {detail}") from e
+            raise RuntimeError(f"forge upscale HTTP {e.code}: {detail}") from e
         except (urllib.error.URLError, TimeoutError) as e:
-            raise RuntimeError(f"forge upscale failed: {e}") from e
+            raise RenderUnavailableError(
+                f"forge upscale backend unreachable at {render_url}: {e}") from e
 
         img = body.get("image")
         if not img:
