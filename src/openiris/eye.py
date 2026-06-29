@@ -977,7 +977,7 @@ class Eye:
                seed: int | None = None, guidance: float | None = None,
                negative: str | None = None, sampler: str = "Euler a",
                reference_b64: str | None = None, reference_strength: float = 0.55,
-               render_url: str | None = None, timeout: int = 300) -> tuple[bytes, dict]:
+               render_url: str | None = None, timeout: int | None = None) -> tuple[bytes, dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
 
         loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
@@ -1001,6 +1001,11 @@ class Eye:
 
         if render_url is None:
             render_url = config.get("render", "url") or "http://127.0.0.1:7860"
+        if timeout is None:
+            # ordering contract: MUST stay < the worker's reqwest timeout, else a WEDGED
+            # forge stacks zombie renders (see openiris.yml render.timeout_secs). Asserted
+            # at server startup; this is just the per-call resolve.
+            timeout = int(config.get("render", "timeout_secs") or 90)
 
         # normalize loras → {"name","strength"} (accept strings too)
         norm = []
@@ -1102,7 +1107,7 @@ class Eye:
     # learns the forge URL — so upscale lives next to render(), same URL resolution.
     def upscale(self, png_bytes: bytes, *,
                 scale: float = 2.0, upscaler: str = "ESRGAN",
-                render_url: str | None = None, timeout: int = 120) -> bytes:
+                render_url: str | None = None, timeout: int | None = None) -> bytes:
         """PNG bytes → upscaled PNG bytes via NeoForge sdapi extra-single-image.
         Learned upscale (no diffusion), so it fits the idle window between renders.
         render_url None → config render.url (the active forge). Raises on failure —
@@ -1114,6 +1119,8 @@ class Eye:
 
         if render_url is None:
             render_url = config.get("render", "url") or "http://127.0.0.1:7860"
+        if timeout is None:
+            timeout = int(config.get("render", "timeout_secs") or 90)  # same ordering contract
 
         payload = {
             "resize_mode": 0,                      # 0 = upscale by multiplier

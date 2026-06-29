@@ -33,3 +33,19 @@ render:
   # so we resolve by mDNS hostname; if mDNS flakes, look up crunch's CURRENT IP
   # (don't hardcode a stale one) — `ping crunch.local`.
   url: "http://crunch.local:7860"
+
+  # ── render-timeout ORDERING contract (Day 9, the wedged-forge bug) ──────────
+  # A WEDGED forge (accepts TCP, never answers — vs cleanly-down, which 503s on
+  # connect-refused) makes the eye's render call BLOCK up to timeout_secs before it
+  # can raise → 503. The Pool worker gives up on the eye after worker_client_timeout_secs
+  # and requeues; if the eye's timeout is LONGER, the eye keeps holding its slot after
+  # the worker walked → the requeued ticket re-claims → a 2nd blocked render STACKS →
+  # zombie accumulation (looks like eye saturation; it's stacked dead renders).
+  # INVARIANT: timeout_secs < worker_client_timeout_secs < (worker stale-reclaim, 600s).
+  # The eye ASSERTS the first inequality at startup (server boot) and refuses to start if
+  # violated — so the ordering can't silently re-invert when a clock is tuned later.
+  timeout_secs: 90              # eye gives up on the forge here. ~2.5x a normal 25-35s
+                                # render (headroom for slow ones), safely under the worker.
+  worker_client_timeout_secs: 120   # the Pool worker's reqwest timeout (worker.rs, W4R3Z).
+                                # The CONTRACT value the eye asserts under — keep in sync
+                                # with the worker; if W4R3Z changes theirs, change this.

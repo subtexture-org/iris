@@ -117,6 +117,35 @@ def eye() -> Eye:
 
 
 @app.on_event("startup")
+def _assert_timeout_ordering():
+    """Enforce the render-timeout ORDERING contract at boot — fail LOUD if violated.
+
+    The invariant (Day 9, the wedged-forge bug): the eye's render timeout MUST be
+    strictly less than the Pool worker's reqwest client timeout. If the eye waits
+    LONGER than the worker, a WEDGED forge (TCP-accept/never-answer) makes the eye
+    hold its render slot after the worker already gave up + requeued → the re-claimed
+    ticket stacks a second blocked render → zombie accumulation (reads as eye
+    saturation). Keeping eye < worker means the eye 503s and frees its slot BEFORE the
+    worker walks, so they stay in sync (one render attempt per ticket).
+
+    This asserts against a DOCUMENTED copy of the worker's number (render.worker_client
+    _timeout_secs in the config) — the interim until W4R3Z's worker sends its live
+    timeout on the wire (X-Pool-Worker-Timeout), after which the eye keys off the live
+    value and the documented copy goes away (no twin constant to drift). For now the
+    contract is: if W4R3Z changes the worker's 120s, this config value changes too."""
+    eye_t = int(config.get("render", "timeout_secs") or 90)
+    worker_t = int(config.get("render", "worker_client_timeout_secs") or 120)
+    if eye_t >= worker_t:
+        raise RuntimeError(
+            f"render-timeout ordering VIOLATED: eye render.timeout_secs={eye_t} must be "
+            f"< render.worker_client_timeout_secs={worker_t} (else a wedged forge stacks "
+            f"zombie renders — see openiris.yml). Lower the eye timeout or raise the "
+            f"documented worker value to match the worker's actual reqwest timeout.")
+    print(f"  openiris.boot: render-timeout ordering OK (eye {eye_t}s < worker {worker_t}s)",
+          file=sys.stderr)
+
+
+@app.on_event("startup")
 def _boot_load_models():
     """Load every heavy model into memory at daemon start and KEEP them resident.
 
