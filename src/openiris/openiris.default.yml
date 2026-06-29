@@ -27,7 +27,9 @@ paths:
 
 render:
   # forge sdapi base url (render, upscale, see_pose → /controlnet/detect, dw_openpose_full).
-  # DIRECT to cruch — no SSH tunnel (one forge, default port, accessed directly).
+  # DIRECT to crunch — no SSH tunnel (one forge, default port, accessed directly).
   # Moved off clxbox.local → crunch.local (Day 9 / 2026-06-29, Rob).
-  # If mDNS flakes post-reboot, swap to the LAN IP (192.168.2.4).
+  # crunch's LAN IP is DHCP and moves (seen 192.168.2.4 and 192.168.1.156 same day),
+  # so we resolve by mDNS hostname; if mDNS flakes, look up crunch's CURRENT IP
+  # (don't hardcode a stale one) — `ping crunch.local`.
   url: "http://crunch.local:7860"
