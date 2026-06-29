@@ -1042,6 +1042,8 @@ class Eye:
             payload["denoising_strength"] = float(reference_strength)
             endpoint = "/sdapi/v1/img2img"
 
+        import http.client as _http_client
+
         url = render_url.rstrip("/") + endpoint
         req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -1056,11 +1058,17 @@ class Eye:
                 raise RenderUnavailableError(
                     f"forge render backend 5xx ({e.code}) at {render_url}: {detail}") from e
             raise RuntimeError(f"forge render HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError) as e:
-            # connection refused / DNS / timeout → forge is down or unreachable →
-            # transient (the operator is bouncing/swapping the render server).
+        except (urllib.error.URLError, TimeoutError,
+                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
+                ConnectionError) as e:
+            # connection refused / DNS / timeout → forge unreachable. OR the forge
+            # CRASHED/dropped the connection mid-render → RemoteDisconnected /
+            # IncompleteRead / ConnectionReset (a render killed the forge process;
+            # it reloads + the next one races — the FLUX CPU-offload disease). ALL
+            # transient: the backend is the problem, not the request → 503 → requeue.
             raise RenderUnavailableError(
-                f"forge render backend unreachable at {render_url}: {e}") from e
+                f"forge render backend unreachable/crashed at {render_url}: "
+                f"{type(e).__name__}: {e}") from e
 
         images = body.get("images") or []
         if not images:
@@ -1128,6 +1136,8 @@ class Eye:
             "upscaler_1": upscaler,
             "image": base64.b64encode(png_bytes).decode(),
         }
+        import http.client as _http_client
+
         url = render_url.rstrip("/") + "/sdapi/v1/extra-single-image"
         req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -1140,9 +1150,13 @@ class Eye:
                 raise RenderUnavailableError(
                     f"forge upscale backend 5xx ({e.code}) at {render_url}: {detail}") from e
             raise RuntimeError(f"forge upscale HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (urllib.error.URLError, TimeoutError,
+                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
+                ConnectionError) as e:
+            # unreachable OR forge crashed/dropped mid-request → transient (same as render)
             raise RenderUnavailableError(
-                f"forge upscale backend unreachable at {render_url}: {e}") from e
+                f"forge upscale backend unreachable/crashed at {render_url}: "
+                f"{type(e).__name__}: {e}") from e
 
         img = body.get("image")
         if not img:
