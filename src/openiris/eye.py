@@ -328,6 +328,12 @@ _MODEL_CAPTION_FIELD = {
     "Qwen3-VL-8B": "qwenvl8bCaption",
     "Qwen3-VL-8B-Instruct-8bit": "qwenvl8bCaption",
     "Qwen3-VL-8B-Instruct": "qwenvl8bCaption",
+    # Qwen3.5-9B (the Day-7 centralized rig). Explicit entry → a STABLE slug decoupled
+    # from the config string: the bare sanitizer would yield "qwen359bmlx8bit" (carries the
+    # quant suffix, brittle to a reconfig). Rob homed copia:qwen35vl9bCaption in v0.18
+    # (1523f68); this map makes the eye emit that exact predicate name (kit-copia walk,
+    # 2026-06-30). copia:caption stays canonical; this is the model-keyed RAW copy.
+    "Qwen3.5-9B-MLX-8bit": "qwen35vl9bCaption",
 }
 
 
@@ -995,6 +1001,7 @@ class Eye:
         name:strength). genModelHash/genGuidance/genSampler are extra honesty (no
         dedicated copia: property — they ride as-is for the headless receipt)."""
         import base64
+        import datetime as _dt
         import json as _json
         import urllib.error
         import urllib.request
@@ -1041,6 +1048,24 @@ class Eye:
             payload["init_images"] = [reference_b64]
             payload["denoising_strength"] = float(reference_strength)
             endpoint = "/sdapi/v1/img2img"
+            # i2i DIMS = the SOURCE image's NATIVE size (Day 93 fix, the i2i-path wedge):
+            # if the requested width/height differ from the init_image's actual dims, forge
+            # must resize + RE-ENCODE the latent on top of the denoise — a heavy path that
+            # times out the quant-encoder-constrained forge (3-for-3 i2i timeouts while
+            # txt2img conv sailed through). Measuring the source + rendering AT its native
+            # dims removes the resize entirely. (Eye reads the bytes it already holds — no
+            # forge contact.) Falls back to the requested w/h if the source can't be read.
+            try:
+                from PIL import Image as _Image
+                import io as _io
+                with _Image.open(_io.BytesIO(base64.b64decode(reference_b64))) as _src:
+                    sw, sh = _src.size
+                if sw and sh:
+                    payload["width"] = int(sw)
+                    payload["height"] = int(sh)
+            except Exception as _e:
+                print(f"openiris.render: i2i source-dims read failed ({type(_e).__name__}); "
+                      f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
         import http.client as _http_client
 
@@ -1101,6 +1126,18 @@ class Eye:
             "genLoras": ["%s:%s" % (l["name"], l["strength"]) for l in norm],
             "width": info.get("width", int(width)),
             "height": info.get("height", int(height)),
+            # ── v0.17 render-side facts the eye owns (copia.ttl homes these) ──
+            # renderPrompt = the FULL assembled diffusion string actually sent (prompt +
+            # the inline lora tags) — distinct from copia:promptFragment (the UI append
+            # channel) and copia:sceneNarrative (the pre-render wish-prose). This is the
+            # realized prompt, the audit-truth of what the forge actually saw.
+            "renderPrompt": payload["prompt"],
+            # renderRequest = the full sdapi request blob, verbatim. The eye knows exactly
+            # what it sent; stamping it makes a render re-creatable from its own Moment.
+            "renderRequest": _json.dumps(payload),
+            # renderTimestamp = when this render landed (single-valued). The eye is the
+            # only place that knows the real render time.
+            "renderTimestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         }
         # drop None so a sparse forge response never stamps blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
@@ -1194,9 +1231,10 @@ class Eye:
     # from copia (its own object writer, no Moment, no ontology lookup). An object
     # stored in a Moment IS an RDF object (png-is-database): each region becomes its
     # own <rdf:Description rdf:about="Sam3Region:<descriptor>/<NN>"> with rdf:type +
-    # the 4 region props, and its id rides copia:depicts (a region is a Depictable).
-    # Caller passes /segment output; the eye stamps. Identity-binding (woman→sylkie)
-    # is a later GRAPH join, never SAM3's job.
+    # the 4 region props, and its id rides copia:hasRegion (v0.16: the pixel-evidence
+    # channel — regions are NO LONGER Depictable, so NOT copia:depicts which is now the
+    # canon-cast-only channel). Caller passes /segment output; the eye stamps. Identity-
+    # binding (woman→sylkie) is a later GRAPH join, never SAM3's job.
     _REGION_TYPE = "https://repolex.ai/ontology/kit/copia/Sam3Region"
 
     @staticmethod
@@ -1204,14 +1242,22 @@ class Eye:
         """Stamp `regions` (iris.segment() output: dicts with prompt|descriptor,
         bbox:[x0,y0,x1,y1], score, polygon) into the PNG as Sam3Region RDF objects.
         Mints `Sam3Region:<descriptor>/<NN>` (descriptor SINGULAR, NN per-descriptor),
-        adds each id to copia:depicts, writes each region as its own rdf:Description.
+        adds each id to copia:hasRegion, writes each region as its own rdf:Description.
         Idempotent per id (re-segment overwrites). CID-gated. Returns the cid.
-        No-op (returns cid) on empty regions."""
+        No-op (returns cid) on empty regions.
+
+        CHANNEL (copia.ttl v0.16, Day 93): regions ride copia:hasRegion, NOT copia:depicts.
+        v0.16 removed Sam3Region from copia:Depictable and split pixel-evidence onto its
+        own predicate — depicts narrowed to the canon cast (Being/Item/Outfit/Place).
+        A depicts→Sam3Region edge is now an ontology violation (it was the pre-v0.16
+        channel — 36k legacy edges in the live graph; a coordinated re-walk re-stamps
+        them onto hasRegion). The sub-subject region Descriptions are unchanged — only
+        the presence-link channel moved."""
         def _transform(xmp: str, cid: str) -> str:
             if not regions:
                 return xmp
-            # existing depicts (parse the Bag/flat we may have written earlier)
-            depicts_ids = _xmp_read_field_list(xmp, "depicts")
+            # existing hasRegion (parse the Bag/flat we may have written earlier)
+            region_ids = _xmp_read_field_list(xmp, "hasRegion")
             counters: dict = {}
             objects: list = []
             for r in regions:
@@ -1221,8 +1267,8 @@ class Eye:
                     continue
                 counters[descriptor] = counters.get(descriptor, 0) + 1
                 region_id = f"Sam3Region:{descriptor}/{counters[descriptor]:02d}"
-                if region_id not in depicts_ids:
-                    depicts_ids.append(region_id)
+                if region_id not in region_ids:
+                    region_ids.append(region_id)
                 bbox = r.get("bbox")
                 props = {
                     "regionDescriptor": descriptor,
@@ -1231,8 +1277,9 @@ class Eye:
                     "regionScore": r.get("score"),
                 }
                 objects.append((region_id, props))
-            # 1) region ids ride copia:depicts (the existing presence relation)
-            xmp = _xmp_set_field(xmp, "depicts", depicts_ids)
+            # 1) region ids ride copia:hasRegion (the v0.16 pixel-evidence channel,
+            #    distinct from copia:depicts = the canon cast)
+            xmp = _xmp_set_field(xmp, "hasRegion", region_ids)
             # 2) each region as its own RDF object node in the same packet
             xmp = _xmp_set_objects(xmp, Eye._REGION_TYPE, objects)
             return xmp

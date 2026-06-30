@@ -496,9 +496,10 @@ async def blink(req: dict = Body(...)):
 async def record_regions(req: dict = Body(...)):
     """Stamp SAM3 regions into a PNG as Sam3Region RDF objects (the segment
     see-pass WRITE side). Body: {image_path, regions:[{prompt|descriptor, bbox,
-    score, polygon}, ...]}. Mints Sam3Region:<descriptor>/<NN>, rides copia:depicts,
-    each region its own rdf:Description. CID-gated. Returns {cid, image_path,
-    regions: <count>}. Decoupled from copia — the eye records what it segments."""
+    score, polygon}, ...]}. Mints Sam3Region:<descriptor>/<NN>, rides copia:hasRegion
+    (v0.16 — the pixel-evidence channel, NOT copia:depicts), each region its own
+    rdf:Description. CID-gated. Returns {cid, image_path, regions: <count>}. Decoupled
+    from copia — the eye records what it segments."""
     image_path = req["image_path"]
     regions = req.get("regions") or []
     cid = eye().record_regions(image_path, regions)
@@ -577,18 +578,25 @@ async def run(pkg: dict = Body(...)):
     skeleton + the brief-adapter. The per-kind chain bodies + bundle assembly + the
     stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on kind→chain +
     stamped_meta cross-gaze assembly; the cid-agreement seam pinned with w4r3z, §6)."""
-    kind = pkg.get("kind")
+    # WIRE FIELD = `mode` (the RFC-settled canonical field, 2026-06-30 w/ Rob+w4r3z:
+    # the Door reads `mode`; "kind" was spec-vocab drift, retired). The dispatch verb
+    # arrives as pkg["mode"]; accept legacy "kind" as a fallback so an older producer
+    # never silently bounces to the granular path. Both name the SAME verb enum.
+    kind = pkg.get("mode") or pkg.get("kind")
     if not kind:
-        raise HTTPException(400, "package missing required `kind`")
+        raise HTTPException(400, "package missing required `mode` (the dispatch verb)")
     # Invariant 1: origin is stamp-data, NEVER a dispatch branch.
     origin = pkg.get("origin")
     soul_id = pkg.get("soul_id")
     render_opts = pkg.get("render_opts") or {}
 
+    # NOTE: update_meta is deliberately NOT here — it's the origin-less maintenance mode
+    # where Pool writes XMP directly and the eye is NEVER called. Accepting it would mean
+    # a handler-less 500. It lives only on the Pool/Door mode enum (contract doc §4).
     _KINDS = {"compose_render_see", "render_see", "img2img", "raw",
               "see_only", "recaption_embed"}
     if kind not in _KINDS:
-        raise HTTPException(422, f"unknown kind {kind!r} (known: {sorted(_KINDS)})")
+        raise HTTPException(422, f"unknown mode {kind!r} (known: {sorted(_KINDS)})")
 
     e = eye()
     if kind == "compose_render_see":
@@ -646,7 +654,18 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     loras = composed.get("loras") or render_opts.get("loras") or []
     dims = composed.get("dims") or render_opts.get("dims") or [1024, 1536]
 
-    png, provenance = _render(e, prompt, loras, dims, render_opts)
+    # i2i-as-field (§1): Pool derefs the optional i2i_source_img cid → source_image.bytes.
+    # Present → render-from-pixels; absent → from scratch. _render owns the branch + the
+    # pixelSource provenance stamp (keyed off field-present, never mode==img2img).
+    source_image = pkg.get("source_image")
+    png, provenance = _render(e, prompt, loras, dims, render_opts,
+                              source_image, pkg.get("strength"))
+    # promptModel (v0.9.2, copia: home, scalar): the model that COMPOSED the prompt —
+    # a fact only the compose lanes know (render lanes use a verbatim prompt, no composer).
+    # Distinct from genModel (the diffusion backend). composed carries it (eye.py:1393).
+    if composed.get("compose_model"):
+        provenance = dict(provenance)
+        provenance["promptModel"] = composed["compose_model"]
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
     return _assemble_render_bundle(e, "compose_render_see", png, provenance,
                                    stamp_fields, dims, {})
@@ -654,12 +673,17 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
 
 def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     """render(prompt) VERBATIM → stamp → see+embed → segment → pose. NO compose — the
-    prompt is the caller's exact diffusion string (the direct-prompt lane, #127)."""
+    prompt is the caller's exact diffusion string (the direct-prompt lane, #127).
+
+    i2i-as-field (§1): an optional i2i_source_img (Pool deref'd → source_image.bytes)
+    turns this into render-from-pixels with the verbatim prompt — no separate mode."""
     prompt = pkg.get("prompt")
     if not prompt:
         raise HTTPException(422, "render_see needs `prompt`")
     dims = render_opts.get("dims") or [1024, 1536]
-    png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims, render_opts)
+    source_image = pkg.get("source_image")
+    png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims,
+                              render_opts, source_image, pkg.get("strength"))
     return _assemble_render_bundle(e, "render_see", png, provenance, {}, dims, {})
 
 
@@ -705,9 +729,13 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
 
 
 def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
-    """render(raw sdapi blob) VERBATIM → see+embed → stamp. The escape hatch: the
-    caller's full sdapi request is pushed to the forge unchanged. NO compose, NO
-    pose/segment (it's the low-level lane)."""
+    """render(raw sdapi blob) VERBATIM → FULL see+stamp tail (see+embed+segment+pose).
+    The escape hatch is on the INPUT only: the caller's full sdapi request is pushed to
+    the forge unchanged (NO compose). The OUTPUT is still a first-class Moment, so it gets
+    the same perception tail as every other render-producing mode — a raw render is a
+    Moment like any other (2026-06-30, Rob: the earlier seg/pose skip was an oversight, not
+    design). Path is unchanged: CoPIA → Pool Door → worker → here; `raw` is the prompt/
+    settings SHAPE, never a direct-to-forge bypass — Pool still owns the write."""
     raw_request = pkg.get("raw_request")
     if not raw_request:
         raise HTTPException(422, "raw needs `raw_request` (the sdapi blob)")
@@ -720,8 +748,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         guidance=raw_request.get("guidance"),
         sampler=raw_request.get("sampler", "Euler a"),
     )
-    return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {},
-                                   do_seg=False, do_pose=False)
+    return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {})
 
 
 def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
@@ -779,14 +806,34 @@ def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
     }
 
 
-def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict):
+def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
+            source_image: dict | None = None, strength: float | None = None):
     """The shared text→PNG render call (compose_render_see + render_see). Returns
-    (png_bytes, provenance)."""
-    return e.render(
+    (png_bytes, provenance).
+
+    i2i-AS-FIELD (§1, 2026-06-30): if `source_image` carries bytes, this renders
+    FROM-PIXELS (the source is the latent seed) instead of from scratch — the branch
+    keys off FIELD-PRESENT, not a separate `img2img` mode (the img2img mode is being
+    retired; this is the present-or-not branch lifted out of the old _run_img2img).
+    `strength` is the i2i modifier (top-level payload field per the spec, 0=match source /
+    1=ignore), valid only with a source. When a source cid is present, pixel_source_cid is
+    folded into PROVENANCE only (Selkie's Day-92 ruling) → Pool writes the copia:pixelSource
+    edge. The stamp logic NEVER checks the mode — only whether the field was set."""
+    src = source_image or {}
+    src_b64 = src.get("bytes")
+    png, provenance = e.render(
         prompt, loras=loras, width=int(dims[0]), height=int(dims[1]),
         steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
         guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+        # i2i branch: present → render-from-pixels; absent → from scratch (e.render
+        # ignores reference_b64=None). strength only meaningful when a source is set.
+        reference_b64=src_b64,
+        reference_strength=float(strength) if (src_b64 and strength is not None) else 0.55,
     )
+    if src_b64 and src.get("cid"):
+        provenance = dict(provenance)
+        provenance["pixel_source_cid"] = src["cid"]   # → copia:pixelSource (Pool writes)
+    return png, provenance
 
 
 def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
@@ -840,6 +887,14 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
                     regions = e.segment(str(ptmp), nouns)
                     stamped_meta["regions"] = regions
                     stage_status["segment"] = "ok" if regions else "miss:no-regions"
+                    # sam3ExtractedAt (v0.9.4, copia: home, scalar): the "we RAN SAM3,
+                    # found N regions" marker — set whenever a segment pass completed,
+                    # REGARDLESS of N (N=0 is "ran, found nothing", distinct from "never
+                    # ran"). Lets re-extraction queries skip already-processed Moments
+                    # and distinguish zero-region renders. Only set on a real pass (not on
+                    # a no-nouns skip or an exception — those didn't run SAM3).
+                    import datetime as _dt
+                    stamped_meta["sam3ExtractedAt"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
                 except Exception as ex:
                     stage_status["segment"] = f"miss:{type(ex).__name__}"
         else:
@@ -874,11 +929,22 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
         # 422 at their caller (_run_see_pixels). Either way, never blink a non-image.
         if stage_status.get("see") == "ok" or stamped_meta.get("caption"):
             flat = dict(stamp_fields)
+            # RENDER-PROVENANCE into the XMP too (not just the bundle): the PNG is
+            # self-describing (png-is-database) and the gate principle reads the graph
+            # FROM the XMP — so a render-side fact with an ontology home (genModel, seed,
+            # width, height, renderPrompt, renderRequest, renderTimestamp, …) must be in
+            # the XMP to reach the moments-graph. provenance keys are already copia: field
+            # names (eye.py:1094); blink writes each verbatim. Non-homed extras (genModelHash,
+            # genGuidance, genSampler) ride inert per the gate — harmless. scene_fields/
+            # caption below win on key-collision (the see-pass is the fresher read).
+            flat.update({k: v for k, v in (provenance or {}).items() if v not in (None, [], "")})
             flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
             if stamped_meta.get("caption"):
                 flat["caption"] = stamped_meta["caption"]
             if stamped_meta.get("sceneObjects"):
                 flat["sceneObjects"] = stamped_meta["sceneObjects"]
+            if stamped_meta.get("sam3ExtractedAt"):    # the "SAM3 ran, found N" marker
+                flat["sam3ExtractedAt"] = stamped_meta["sam3ExtractedAt"]
             e.blink(str(ptmp), flat)                   # stamps + runs the pixel-cid gate
             if stamped_meta.get("regions"):
                 e.record_regions(str(ptmp), stamped_meta["regions"])
