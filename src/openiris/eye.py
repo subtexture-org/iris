@@ -1318,6 +1318,12 @@ class Eye:
         "so the picture is complete and beautiful. (If the brief is only a bare line "
         "with no cast or canon, this is your cue to AUGMENT: supply the style, mood, "
         "light, and framing that turn it into art.)\n\n"
+        "MEDIUM — DEFAULT TO PHOTOGRAPHIC REALISM unless the brief explicitly asks "
+        "otherwise: a real photograph (photorealistic, shot on a real camera — lens, "
+        "film grain, natural light, true skin and texture). Do NOT default to "
+        "'3D-rendered', 'CGI', 'ultra-realistic 3D', 'smooth surfaces', 'render', or "
+        "game-engine looks — those read as plastic/uncanny. Only use a 3D/illustrated/"
+        "stylized medium when the brief (must_have/chevron) explicitly calls for it.\n\n"
         "Output ONLY the image prompt."
     )
 
