@@ -27,13 +27,14 @@ paths:
 
 render:
   # forge sdapi base url (render, upscale, see_pose → /controlnet/detect, dw_openpose_full).
-  # DIRECT to crunch — no SSH tunnel (one forge, default port, accessed directly).
-  # Back to crunch.local (Day 9 / 2026-06-29, Rob) after a clxbox detour during a
-  # crunch incident: the apparent crash-loop was an ENCODER SWAP loading cold on the
-  # mac (slow to load → renders hung while the web layer answered GETs), NOT the
-  # FLUX-bf16 CPU-offload disease as first read. crunch serves x3n0FluxX-bf16 (Rob's
-  # daily-driver). Resolve by mDNS; crunch's IP is DHCP (`ping crunch.local` if it flakes).
-  url: "http://crunch.local:7860"
+  # DIRECT to clxbox — no SSH tunnel (one forge, default port, accessed directly).
+  # Back to clxbox.local (Day 8 / 2026-06-30, Rob): crunch can't carry the i2i path
+  # (the dims-fix removes the resize-wedge, but crunch's FLUX-bf16 / encoder setup still
+  # can't complete i2i renders for the e2e test — it doesn't have the stuff for it).
+  # clxbox is idle + serves x3n0FluxX-FP8 (Rob's daily-driver LOOK, fp8 variant — fits
+  # GPU, render-accept fast). Resolve by mDNS; clxbox IP is DHCP (`ping clxbox.local` if
+  # it flakes). (crunch.local:7860 is the alternate when clxbox is busy.)
+  url: "http://clxbox.local:7860"
 
   # ── render-timeout ORDERING contract (Day 9, the wedged-forge bug) ──────────
   # A WEDGED forge (accepts TCP, never answers — vs cleanly-down, which 503s on
