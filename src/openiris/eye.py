@@ -15,10 +15,11 @@ Config-driven (no env vars), via OpenIris's OWN config (openiris.config), NOT
 copia.config.json. The two paths it needs — the HY-Motion spike root and the forge
 render url — read from there.
 
-BACKEND POLICY: mlx-FIRST, on-device, Apple-Silicon-opinionated. Qwen3-VL-8B
-(mlx-vlm) drives see/watch-class captioning; embed is Qwen3-VL-Embedding-2B (the
+BACKEND POLICY: mlx-FIRST, on-device, Apple-Silicon-opinionated. Qwen3.5-9B
+(mlx-vlm) drives see/watch-class captioning AND generate_text/compose (the Day-9
+centralized rig — one model for see + text); embed is Qwen3-VL-Embedding-2B (the
 embedding-head sibling); SAM3 (mlx) grounds segment; HY-Motion (own venv,
-subprocess) drives move; plain Qwen3-8B (mlx_lm) drives generate_text.
+subprocess) drives move.
 
 The four gazes are the *seeing*. In CoPIA there was a fifth verb (blink) that
 *recorded* — that lives in the consumer now, because recording is application-shaped.
@@ -379,7 +380,6 @@ class Eye:
         self._call_count = 0  # since last (re)load — drives the state-creep guard
         self.embed_model = embed_model
         self._embed = None        # (model, processor) tuple once loaded
-        self._embed_dim = None    # cached output dimensionality
         self._sam3 = None         # the built SAM3 image model once loaded
         self._spike_root_cached = None  # resolved hy-motion-spike/HY-Motion-1.0 path
         self.text_model = text_model
@@ -685,8 +685,6 @@ class Eye:
         model, processor = self._load_embed()
         out = model.embed([item], processor)
         vec = np.asarray(out, dtype=np.float32).ravel()
-        if self._embed_dim is None:
-            self._embed_dim = int(vec.shape[0])
         return vec
 
     def see_embed(self, image_path: "Path | str", max_tokens: int = 320,
@@ -921,7 +919,7 @@ class Eye:
         return {"npz": str(npz), "frames_dir": str(frames_dir),
                 "n_frames": n, "seconds": round(n / 30, 2)}
 
-    # ── text LLM (plain MLX Qwen3-8B) ─────────────────────────────────────────
+    # ── text LLM (MLX Qwen3.5-9B — the centralized rig) ───────────────────────
     def _load_text_llm(self):
         if self._text_llm is None:
             from mlx_lm import load as _lm_load  # lazy: heavy import
@@ -964,6 +962,64 @@ class Eye:
                             verbose=False, sampler=sampler,
                             logits_processors=logits_processors)
 
+    # ── forge sdapi POST: the ONE talker + the load-bearing error taxonomy ─────
+    #
+    # Every forge call (render/img2img, upscale) goes through here so the
+    # transient-vs-terminal split — the render-unavailable BOUNCE CONTRACT with
+    # @w4r3z — lives in exactly ONE place and can't drift between callers. The rule
+    # (down ≠ bad): backend is the problem → RenderUnavailableError → 503 → worker
+    # requeues NO attempt burn; the request is the problem (forge 4xx) → RuntimeError
+    # → 4xx → worker fails it. `what` names the caller for the error breadcrumb.
+    # (see_pose does NOT use this — its swallow-to-{} best-effort contract is different
+    # on purpose; only the raise-on-failure forge calls share this taxonomy.)
+    def _forge_post(self, endpoint: str, payload: dict, *,
+                    render_url: str | None = None, timeout: int | None = None,
+                    what: str = "render") -> dict:
+        """POST `payload` to forge sdapi `endpoint`, return the parsed JSON body.
+        Resolves render_url/timeout from config when unset (the ordering contract:
+        timeout MUST stay < the worker's reqwest timeout, asserted at boot). Raises
+        RenderUnavailableError (transient → 503) on backend 5xx / unreachable / crash-
+        mid-request; RuntimeError (terminal → 4xx) on a forge 4xx. Response PARSING is
+        the caller's job (each forge verb returns a different shape)."""
+        import json as _json
+        import urllib.error
+        import urllib.request
+        import http.client as _http_client
+
+        if render_url is None:
+            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
+        if timeout is None:
+            # ordering contract: MUST stay < the worker's reqwest timeout, else a WEDGED
+            # forge stacks zombie renders (see openiris.yml render.timeout_secs). Asserted
+            # at server startup; this is just the per-call resolve.
+            timeout = int(config.get("render", "timeout_secs") or 90)
+
+        url = render_url.rstrip("/") + endpoint
+        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return _json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            # forge answered but errored. 5xx = forge itself is unhealthy
+            # (loading/OOM/crash) → transient. 4xx = our request is wrong → terminal.
+            detail = e.read().decode()[:300]
+            if e.code >= 500:
+                raise RenderUnavailableError(
+                    f"forge {what} backend 5xx ({e.code}) at {render_url}: {detail}") from e
+            raise RuntimeError(f"forge {what} HTTP {e.code}: {detail}") from e
+        except (urllib.error.URLError, TimeoutError,
+                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
+                ConnectionError) as e:
+            # connection refused / DNS / timeout → forge unreachable. OR the forge
+            # CRASHED/dropped the connection mid-request → RemoteDisconnected /
+            # IncompleteRead / ConnectionReset (a render killed the forge process;
+            # it reloads + the next one races — the FLUX CPU-offload disease). ALL
+            # transient: the backend is the problem, not the request → 503 → requeue.
+            raise RenderUnavailableError(
+                f"forge {what} backend unreachable/crashed at {render_url}: "
+                f"{type(e).__name__}: {e}") from e
+
     # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
     #
     # SPIKE (Day 79): the render that used to live in copia (MomentPipeline._render
@@ -1002,9 +1058,7 @@ class Eye:
         dedicated copia: property — they ride as-is for the headless receipt)."""
         import base64
         import datetime as _dt
-        import json as _json
-        import urllib.error
-        import urllib.request
+        import json as _json          # info-blob parsing (the POST itself is _forge_post)
 
         if render_url is None:
             render_url = config.get("render", "url") or "http://127.0.0.1:7860"
@@ -1067,33 +1121,10 @@ class Eye:
                 print(f"openiris.render: i2i source-dims read failed ({type(_e).__name__}); "
                       f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
-        import http.client as _http_client
-
-        url = render_url.rstrip("/") + endpoint
-        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = _json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            # forge answered but errored. 5xx = forge itself is unhealthy
-            # (loading/OOM/crash) → transient. 4xx = our request is wrong → terminal.
-            detail = e.read().decode()[:300]
-            if e.code >= 500:
-                raise RenderUnavailableError(
-                    f"forge render backend 5xx ({e.code}) at {render_url}: {detail}") from e
-            raise RuntimeError(f"forge render HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError,
-                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
-                ConnectionError) as e:
-            # connection refused / DNS / timeout → forge unreachable. OR the forge
-            # CRASHED/dropped the connection mid-render → RemoteDisconnected /
-            # IncompleteRead / ConnectionReset (a render killed the forge process;
-            # it reloads + the next one races — the FLUX CPU-offload disease). ALL
-            # transient: the backend is the problem, not the request → 503 → requeue.
-            raise RenderUnavailableError(
-                f"forge render backend unreachable/crashed at {render_url}: "
-                f"{type(e).__name__}: {e}") from e
+        # POST via the shared forge client (the transient/terminal error taxonomy —
+        # the 503-bounce contract — lives in _forge_post, one place for every caller).
+        body = self._forge_post(endpoint, payload, render_url=render_url,
+                                timeout=timeout, what="render")
 
         images = body.get("images") or []
         if not images:
@@ -1157,10 +1188,7 @@ class Eye:
         Learned upscale (no diffusion), so it fits the idle window between renders.
         render_url None → config render.url (the active forge). Raises on failure —
         the worker treats a miss as best-effort (a landed render is never lost)."""
-        import base64
-        import json as _json
-        import urllib.error
-        import urllib.request
+        import base64            # image encode/decode (the POST itself is _forge_post)
 
         if render_url is None:
             render_url = config.get("render", "url") or "http://127.0.0.1:7860"
@@ -1173,27 +1201,9 @@ class Eye:
             "upscaler_1": upscaler,
             "image": base64.b64encode(png_bytes).decode(),
         }
-        import http.client as _http_client
-
-        url = render_url.rstrip("/") + "/sdapi/v1/extra-single-image"
-        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = _json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode()[:300]
-            if e.code >= 500:
-                raise RenderUnavailableError(
-                    f"forge upscale backend 5xx ({e.code}) at {render_url}: {detail}") from e
-            raise RuntimeError(f"forge upscale HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError,
-                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
-                ConnectionError) as e:
-            # unreachable OR forge crashed/dropped mid-request → transient (same as render)
-            raise RenderUnavailableError(
-                f"forge upscale backend unreachable/crashed at {render_url}: "
-                f"{type(e).__name__}: {e}") from e
+        # POST via the shared forge client (same transient/terminal taxonomy as render)
+        body = self._forge_post("/sdapi/v1/extra-single-image", payload,
+                                render_url=render_url, timeout=timeout, what="upscale")
 
         img = body.get("image")
         if not img:
@@ -1389,7 +1399,7 @@ class Eye:
             dims        : [w, h]            — NeoForge dims; defaults to portrait
 
         compose_model overrides which LLM writes the scene (the experiment); None →
-        the resident text model (Qwen3-8B). Returns the render request; loras/dims
+        the resident text model (Qwen3.5-9B). Returns the render request; loras/dims
         pass through (Composer owns them but the spike doesn't pick them yet)."""
         compose_prompt = self._build_compose_prompt(brief)
 

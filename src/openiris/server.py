@@ -12,7 +12,9 @@ Run:
     uvicorn openiris.server:app    # explicit ASGI
 
 Routes:
-    GET  /health                  -> {ok, config_source, models}
+  perception (generic, application-agnostic):
+    GET  /health                  -> {ok, config_source, models, ready:{sam3,vl,embed,text}}
+    POST /warmup                  -> {warmed, ready}  (load all models resident now)
     POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
     POST /see_embed  (image)      -> {<see fields>, vector:[...], dim}  (atomic see+embed)
     POST /embed      (image|text) -> {vector:[...], dim}
@@ -20,6 +22,17 @@ Routes:
     POST /move       (text,frames)-> {npz, frames_dir, n_frames, seconds}
     POST /see_pose   (image)      -> {skeleton_png_b64, keypoints?}
     POST /generate_text (prompt)  -> {text}
+  render (forge sdapi client, the paint pass):
+    POST /compose    (brief)      -> {prompt, loras, dims}
+    POST /compose2   (brief)      -> {prompt, ..., tok_per_s, ...}  (A/B experiment bench)
+    POST /render     (req)        -> {png_b64, width, height, provenance}
+    POST /upscale    (req)        -> {png_b64, width, height}
+  stamp (CID-gated XMP write side; app-vocabulary, see the stamping contract):
+    POST /blink          (req)    -> {cid, image_path}
+    POST /record_regions (req)    -> {cid, image_path, regions}
+    POST /record_pose    (req)    -> {cid, image_path, poses}
+  orchestrator (the Pool↔eye package contract):
+    POST /run        (pkg)        -> the §4 bundle (dispatch on `mode`, run the chain)
 
 Image input convention (all image routes): EITHER an uploaded file (multipart
 field `image`) OR a server-readable `image_path` (form/JSON field). Upload is saved
@@ -104,9 +117,13 @@ def eye() -> Eye:
     run that skipped startup)."""
     global _EYE
     if _EYE is None:
-        model = config.get("model") or "mlx-community/Qwen3-VL-8B-Instruct-8bit"
+        # Fallbacks match the packaged openiris.default.yml (the centralized Qwen3.5-9B
+        # rig). Only hit on a TOTAL config-read failure — but if config ever goes missing
+        # these must boot the RIGHT rig, not a stale pre-consolidation one (else a config
+        # miss silently swaps the see/caption model + drifts the caption-slug keying).
+        model = config.get("model") or "mlx-community/Qwen3.5-9B-MLX-8bit"
         embed_model = config.get("embed_model") or "mlx-community/Qwen3-VL-Embedding-2B-8bit"
-        text_model = config.get("text_model") or "mlx-community/Qwen3-8B-8bit"
+        text_model = config.get("text_model") or "mlx-community/Qwen3.5-9B-MLX-8bit"
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/openiris/dummy.png"))
         reload_every = int(config.get("reload_every", default=40) or 40)
@@ -395,7 +412,7 @@ async def see_pose(image: Optional[UploadFile] = File(None),
 @app.post("/generate_text")
 async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
                         no_think: bool = Form(True)):
-    """plain text generation via the resident Qwen3-8B."""
+    """plain text generation via the resident Qwen3.5-9B."""
     return {"text": eye().generate_text(prompt, max_tokens=max_tokens,
                                         no_think=no_think)}
 

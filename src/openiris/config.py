@@ -13,9 +13,9 @@ both unconfigured AND not at its default location. That's the engine's call, not
 config's: config stays a quiet reader; the gaze decides what's fatal.
 
 Shape (openiris.yml):
-    model:   "mlx-community/Qwen3-VL-8B-Instruct-8bit"   # the see/caption VL
+    model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # the see/caption VL
     embed_model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
-    text_model:  "mlx-community/Qwen3-8B-8bit"
+    text_model:  "mlx-community/Qwen3.5-9B-MLX-8bit"      # compose/generate_text (centralized rig)
     dummy_image: "~/.config/openiris/dummy.png"           # 1x1 for text-continuation
     reload_every: 40
     timeout: 180

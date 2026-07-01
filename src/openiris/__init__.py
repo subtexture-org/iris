@@ -6,7 +6,7 @@ bytes/paths/text and returns generic, application-agnostic data. Built to be cal
 over HTTP (FastAPI) so any agent can perceive without running a full application.
 
     from openiris import Eye
-    eye = Eye(model="mlx-community/Qwen3-VL-8B-Instruct-8bit", dummy_image=...)
+    eye = Eye(model="mlx-community/Qwen3.5-9B-MLX-8bit", dummy_image=...)
     eye.see(png)            -> {caption, <model>Caption, sceneObjects?}
     eye.embed(png|text)     -> 2048-d numpy vector
     eye.segment(png, prompts) -> [region, ...]
