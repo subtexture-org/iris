@@ -191,6 +191,24 @@ def _singular(word: str) -> str:
     return w
 
 
+def _slug_descriptor(raw: str) -> str:
+    """Slug a region descriptor for use in an IRI TOKEN (Sam3Region:<slug>/NN).
+    A space (or any non-IRI code point) in the id token makes Pool's walker reject
+    the NamedNode → the WHOLE region block drops silently on ingest (the multi-word
+    bug, pool/docs/2026_07_01_SAM3REGION_DESCRIPTOR_SLUG_CONTRACT.md, W4R3Z). So the
+    id token must be IRI-safe: 'concrete wall' → 'concrete-wall'.
+
+    Rule (matches Pool's contract test): lowercase, whitespace → '-', drop anything
+    not [a-z0-9-], collapse runs of '-', trim leading/trailing '-'. This is the ID
+    TOKEN ONLY — the copia:regionDescriptor LITERAL stays the raw human label, and
+    the /NN counter groups on the RAW descriptor (two raws that slug the same must
+    NOT share a counter, or one polygon overwrites the other)."""
+    s = _re.sub(r"\s+", "-", raw.strip().lower())
+    s = _re.sub(r"[^a-z0-9-]", "", s)
+    s = _re.sub(r"-{2,}", "-", s).strip("-")
+    return s
+
+
 def _xmp_read_field_list(xmp: str, field: str) -> list:
     """Read a copia:<field> back as a list — handles both rdf:Bag (multi) and flat
     (scalar). Used to merge into an existing copia:depicts before re-writing it.
@@ -1275,12 +1293,22 @@ class Eye:
                     str(r.get("descriptor") or r.get("prompt") or "").strip().lower())
                 if not descriptor:
                     continue
+                # Counter groups on the RAW descriptor (NOT the slug): two raws that
+                # slug the same must not collide + overwrite each other's polygons.
                 counters[descriptor] = counters.get(descriptor, 0) + 1
-                region_id = f"Sam3Region:{descriptor}/{counters[descriptor]:02d}"
+                # The id TOKEN is slugged (IRI-safe); a space here → walker drops the
+                # whole region block on ingest. Both sites that carry this id — the
+                # sub-subject rdf:about (via `objects`) AND the hasRegion <rdf:li>
+                # membership (via `region_ids`) — derive from this ONE `region_id`
+                # string, so they stay in lockstep by construction.
+                slug = _slug_descriptor(descriptor)
+                region_id = f"Sam3Region:{slug}/{counters[descriptor]:02d}"
                 if region_id not in region_ids:
                     region_ids.append(region_id)
                 bbox = r.get("bbox")
                 props = {
+                    # RAW (singularized) descriptor stays the human label — only the
+                    # id token above is slugged.
                     "regionDescriptor": descriptor,
                     "regionPolygon": r.get("polygon") or "",
                     "regionBbox": ",".join(str(int(v)) for v in bbox) if bbox else "",
