@@ -185,6 +185,15 @@ def _boot_load_models():
         except Exception as ex:
             print(f"  openiris.boot: {name} load FAILED (lazy fallback on first "
                   f"use): {type(ex).__name__}: {str(ex)[:160]}", file=sys.stderr)
+    # start the memory sampler AFTER models load, so the first sample captures the real
+    # resident footprint. Runs IN-PROCESS (the only place MLX unified-mem is readable —
+    # ps under-reports it). Best-effort; a sampler failure never affects serving.
+    try:
+        from . import memlog
+        memlog.start_sampler()
+    except Exception as ex:
+        print(f"  openiris.boot: memlog sampler not started "
+              f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
 
 
 # ── helper: resolve image input (upload OR server path) to a readable path ─────
@@ -275,6 +284,24 @@ def health():
             "text": e._text_llm is not None,      # compose / generate_text
         },
     }
+
+
+@app.get("/meminfo")
+def meminfo(note: Optional[str] = None, append: bool = False):
+    """A live memory snapshot: MLX unified-mem (the eye's real model footprint — ps
+    RSS under-reports it) + the system view (free / swap / compressed). Read IN-PROCESS
+    so mlx_active is the truth. ?append=true also writes a row to the memlog CSV; ?note
+    tags that row (e.g. a model id right after a swap). The background sampler
+    (memlog.start_sampler at boot) writes the over-time baseline; this is the on-demand
+    read of the same numbers."""
+    from . import memlog
+    snap = memlog.snapshot(note=note or "")
+    if append:
+        try:
+            memlog._append(snap)
+        except Exception as ex:
+            snap["append_error"] = f"{type(ex).__name__}: {ex}"
+    return snap
 
 
 @app.post("/warmup")

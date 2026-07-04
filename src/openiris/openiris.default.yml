@@ -20,6 +20,16 @@ server:
 reload_every: 40      # mlx_vlm state-creep guard (goes empty ~50 calls); 0 disables
 timeout:      180     # per-call subprocess timeout (seconds)
 
+# --- memory logger (the footprint-over-time baseline) ---
+# A background sampler (started in-process at boot, after models load) appends one CSV
+# row per interval: MLX unified-mem (the REAL model footprint — ps RSS under-reports it)
+# + the system view (free / swap / compressed). The baseline to compare against when
+# swapping models/quants (a model change's GB cost is MEASURED, not guessed). On-demand:
+# GET /meminfo (?append=true&note=<tag> to also write a row). interval_s: 0 disables.
+memlog:
+  interval_s: 300                              # 5min; 0 disables the sampler
+  path: "~/.config/openiris/memlog.csv"        # where the CSV baseline lives
+
 # --- external engines (optional gazes) ---
 paths:
   # HY-Motion spike (move gaze) — its OWN torch-2.5/py3.12 venv, driven by subprocess.
