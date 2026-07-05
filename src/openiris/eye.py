@@ -1014,6 +1014,8 @@ class Eye:
         mid-request; RuntimeError (terminal → 4xx) on a forge 4xx. Response PARSING is
         the caller's job (each forge verb returns a different shape)."""
         import json as _json
+        import time as _time
+        import datetime as _dt
         import urllib.error
         import urllib.request
         import http.client as _http_client
@@ -1026,16 +1028,31 @@ class Eye:
             # at server startup; this is just the per-call resolve.
             timeout = int(config.get("render", "timeout_secs") or 90)
 
+        # TIMESTAMPED forge-outcome log (the single chokepoint — every render/upscale POST).
+        # The uvicorn access log has NO timestamps + no elapsed time, so a 503 STORM was
+        # un-diagnosable (couldn't tell a burst from a sustained window, or an instant
+        # connection-refuse from a slow timeout). This line captures: when, which verb,
+        # which forge, OK/FAIL, ELAPSED (the key tell — ~0s refuse = forge down; ~timeout
+        # = forge overloaded/wedged), and the error class. Grep `forge-post` in the log.
+        def _flog(outcome: str, elapsed: float, extra: str = ""):
+            ts = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds")
+            print(f"forge-post {ts} {what} {outcome} {elapsed:.2f}s {render_url}{endpoint}"
+                  f"{(' ' + extra) if extra else ''}", file=sys.stderr)
+
         url = render_url.rstrip("/") + endpoint
         req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
+        _t0 = _time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return _json.loads(resp.read())
+                body = _json.loads(resp.read())
+            _flog("OK", _time.monotonic() - _t0)
+            return body
         except urllib.error.HTTPError as e:
             # forge answered but errored. 5xx = forge itself is unhealthy
             # (loading/OOM/crash) → transient. 4xx = our request is wrong → terminal.
             detail = e.read().decode()[:300]
+            _flog(f"HTTP{e.code}", _time.monotonic() - _t0, detail[:80])
             if e.code >= 500:
                 raise RenderUnavailableError(
                     f"forge {what} backend 5xx ({e.code}) at {render_url}: {detail}") from e
@@ -1048,6 +1065,9 @@ class Eye:
             # IncompleteRead / ConnectionReset (a render killed the forge process;
             # it reloads + the next one races — the FLUX CPU-offload disease). ALL
             # transient: the backend is the problem, not the request → 503 → requeue.
+            # The ELAPSED time separates the two: ~0s = connection-refused (forge not
+            # listening); ~timeout = it accepted then never answered (overload/wedge).
+            _flog(f"FAIL:{type(e).__name__}", _time.monotonic() - _t0, str(e)[:80])
             raise RenderUnavailableError(
                 f"forge {what} backend unreachable/crashed at {render_url}: "
                 f"{type(e).__name__}: {e}") from e
