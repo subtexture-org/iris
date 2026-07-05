@@ -102,8 +102,13 @@ _TIERS = {
         "model":       "mlx-community/Qwen3.5-4B-MLX-8bit",
         "text_model":  "mlx-community/Qwen3.5-4B-MLX-8bit",
         "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
-        "sam3_checkpoint": "mlx-community/sam3-8bit",   # 990MB vs 3.2GB full
-        "_note": "~11GB est., PROVISIONAL — A/B the 4B caption/compose quality",
+        # SAM3 stays FULL: mlx-community/sam3-8bit loads but its quantized conv weights
+        # don't wire into the MLX builder — every segment prompt errors "(0,256,7,7)"
+        # conv shape-mismatch (empty weight), silently → 0 regions (smoke test 2026-07-05).
+        # So the segment win from 8bit is deferred until a working quant/builder fix; the
+        # 4B see+text swap alone still takes medium to ~18GB (from 24.3). See task #29.
+        "sam3_checkpoint": None,                        # full sam3-image (8bit is broken)
+        "_note": "~18GB measured, PROVISIONAL — A/B the 4B caption/compose (SAM3 full; 8bit broken)",
     },
 }
 

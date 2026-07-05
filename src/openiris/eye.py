@@ -748,10 +748,18 @@ class Eye:
     def _load_sam3(self):
         if self._sam3 is None:
             from sam3.model_builder import build_sam3_image_model  # lazy: heavy
-            ckpt = getattr(self, "sam3_checkpoint", None)
-            print(f"  openiris: loading SAM3 model ({ckpt or 'hub-default'}) ...",
+            # sam3_checkpoint is a HF REPO ID (e.g. "mlx-community/sam3-8bit"), so it
+            # rides `hf_repo` — NOT `checkpoint_path`, which is a literal file PATH
+            # (build_sam3_image_model does load_checkpoint(model, checkpoint_path) →
+            # a repo id there fails "could not infer file format from extension").
+            # None → the builder's own default (mlx-community/sam3-image, full precision).
+            repo = getattr(self, "sam3_checkpoint", None)
+            print(f"  openiris: loading SAM3 model ({repo or 'hub-default sam3-image'}) ...",
                   file=sys.stderr)
-            self._sam3 = build_sam3_image_model(checkpoint_path=ckpt)
+            if repo:
+                self._sam3 = build_sam3_image_model(hf_repo=repo)
+            else:
+                self._sam3 = build_sam3_image_model()
         return self._sam3
 
     @staticmethod
