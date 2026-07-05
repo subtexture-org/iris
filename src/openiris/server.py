@@ -117,19 +117,28 @@ def eye() -> Eye:
     run that skipped startup)."""
     global _EYE
     if _EYE is None:
-        # Fallbacks match the packaged openiris.default.yml (the centralized Qwen3.5-9B
-        # rig). Only hit on a TOTAL config-read failure — but if config ever goes missing
-        # these must boot the RIGHT rig, not a stale pre-consolidation one (else a config
-        # miss silently swaps the see/caption model + drifts the caption-slug keying).
-        model = config.get("model") or "mlx-community/Qwen3.5-9B-MLX-8bit"
-        embed_model = config.get("embed_model") or "mlx-community/Qwen3-VL-Embedding-2B-8bit"
-        text_model = config.get("text_model") or "mlx-community/Qwen3.5-9B-MLX-8bit"
+        # Resolve the capacity TIER roster (max | medium; an explicit model/embed_model/
+        # text_model in openiris.yml overrides field-by-field). This is the manual switch
+        # — flip `tier:` + bounce. The roster's model ids already carry the right
+        # defaults, so a config miss still boots a coherent rig, not a stale one.
+        roster = config.resolve_tier()
+        model = roster["model"] or "mlx-community/Qwen3.5-9B-MLX-8bit"
+        embed_model = roster["embed_model"] or "mlx-community/Qwen3-VL-Embedding-2B-8bit"
+        text_model = roster["text_model"] or "mlx-community/Qwen3.5-9B-MLX-8bit"
+        sam3_checkpoint = roster["sam3_checkpoint"]   # None → hub-default full SAM3
+        if roster.get("_unknown_tier"):
+            print(f"  openiris.boot: unknown tier {roster['_unknown_tier']!r} — falling "
+                  f"back to `max`", file=sys.stderr)
+        print(f"  openiris.boot: tier={roster['tier']} ({roster.get('_note','')}) — "
+              f"see/text={model.split('/')[-1]}, embed={embed_model.split('/')[-1]}, "
+              f"sam3={(sam3_checkpoint or 'hub-default').split('/')[-1]}", file=sys.stderr)
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/openiris/dummy.png"))
         reload_every = int(config.get("reload_every", default=40) or 40)
         timeout = int(config.get("timeout", default=180) or 180)
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
-                   timeout=timeout, embed_model=embed_model, text_model=text_model)
+                   timeout=timeout, embed_model=embed_model, text_model=text_model,
+                   sam3_checkpoint=sam3_checkpoint)
     return _EYE
 
 
@@ -276,7 +285,9 @@ def health():
     return {
         "ok": True,
         "config_source": config.source(),
-        "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model},
+        "tier": config.get("tier") or "max",
+        "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model,
+                   "sam3": e.sam3_checkpoint or "hub-default"},
         "ready": {
             "sam3": e._sam3 is not None,         # segment — the slow cold-loader
             "vl": e._resident is not None,        # see / caption (resident VL)

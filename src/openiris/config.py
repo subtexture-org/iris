@@ -75,3 +75,56 @@ def get(*keys, default=None):
 def reload() -> None:
     """Drop the cached config (after editing the file in a long-lived process)."""
     _load.cache_clear()
+
+
+# ── capacity tiers (Mac-focused, manual switch) ─────────────────────────────────
+# A named roster you flip with `tier: max|medium` in openiris.yml, then bounce. NOT
+# an adaptive auto-detect (deliberate — measure-first: try one alternate roster + feel
+# what a smaller rig costs before engineering machine-size detection we can't test).
+#
+# max     = the current production rig, MEASURED at 24.3GB resident (memlog /meminfo,
+#           2026-07-05): Qwen3.5-9B does see+text (one model), 2B embed, full SAM3.
+# medium  = swap the two BIG pieces down — 9B→4B (see+text) + full SAM3→8bit — to roughly
+#           HALVE the footprint (~11GB est.) so it fits a 32GB Mac + is workable on 16GB.
+#           The 2B embed stays (already tiny). PROVISIONAL quality: the 4B see-model's
+#           caption/compose honesty is the thing to A/B (tag a memlog row: note=medium-4b).
+# An explicit `model:`/`embed_model:`/`text_model:` in openiris.yml OVERRIDES the tier
+# roster field-by-field (so you can pin one model without leaving the tier).
+_TIERS = {
+    "max": {
+        "model":       "mlx-community/Qwen3.5-9B-MLX-8bit",
+        "text_model":  "mlx-community/Qwen3.5-9B-MLX-8bit",
+        "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
+        "sam3_checkpoint": None,                       # hub-default full-precision sam3-image
+        "_note": "current rig, ~24.3GB measured",
+    },
+    "medium": {
+        "model":       "mlx-community/Qwen3.5-4B-MLX-8bit",
+        "text_model":  "mlx-community/Qwen3.5-4B-MLX-8bit",
+        "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
+        "sam3_checkpoint": "mlx-community/sam3-8bit",   # 990MB vs 3.2GB full
+        "_note": "~11GB est., PROVISIONAL — A/B the 4B caption/compose quality",
+    },
+}
+
+_DEFAULT_TIER = "max"
+
+
+def resolve_tier() -> dict:
+    """Resolve the active model roster: the `tier:` roster, with any explicit
+    model/embed_model/text_model/sam3_checkpoint keys in openiris.yml overriding it
+    field-by-field. Returns {tier, model, text_model, embed_model, sam3_checkpoint}.
+    Unknown tier → falls back to max + a loud note (never a silent wrong roster)."""
+    name = str(get("tier") or _DEFAULT_TIER)
+    roster = dict(_TIERS.get(name) or {})
+    if not roster:
+        roster = dict(_TIERS[_DEFAULT_TIER])
+        roster["_unknown_tier"] = name        # surfaced by the boot log
+        name = _DEFAULT_TIER
+    out = {"tier": name}
+    for key in ("model", "text_model", "embed_model", "sam3_checkpoint"):
+        # explicit top-level config key wins over the tier roster (pin-one-model)
+        out[key] = get(key) if get(key) is not None else roster.get(key)
+    out["_note"] = roster.get("_note", "")
+    out["_unknown_tier"] = roster.get("_unknown_tier")
+    return out

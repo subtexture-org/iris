@@ -390,7 +390,8 @@ class Eye:
     def __init__(self, model: str, dummy_image: Path,
                  reload_every: int = 40, timeout: int = 180,
                  embed_model: str = "mlx-community/Qwen3-VL-Embedding-2B-8bit",
-                 text_model: str = "mlx-community/Qwen3-8B-8bit"):
+                 text_model: str = "mlx-community/Qwen3-8B-8bit",
+                 sam3_checkpoint: str | None = None):
         self.model = model
         self.dummy_image = Path(dummy_image)
         self.reload_every = reload_every
@@ -398,6 +399,11 @@ class Eye:
         self._call_count = 0  # since last (re)load — drives the state-creep guard
         self.embed_model = embed_model
         self._embed = None        # (model, processor) tuple once loaded
+        # SAM3 checkpoint: None → hub-default (full-precision sam3-image); a repo id
+        # (e.g. "mlx-community/sam3-8bit") → that variant. Read by _load_sam3 (the
+        # override hook, now wired through from the tier config). The tier switch uses
+        # this to run the lighter 8bit SAM3 on the `medium` tier.
+        self.sam3_checkpoint = sam3_checkpoint
         self._sam3 = None         # the built SAM3 image model once loaded
         self._spike_root_cached = None  # resolved hy-motion-spike/HY-Motion-1.0 path
         self.text_model = text_model

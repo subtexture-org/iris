@@ -2,10 +2,23 @@
 # in the cwd, at ~/.config/openiris/openiris.yml, or via $OPENIRIS_CONFIG.
 # OpenIris reads ONLY this file family — never copia.config.json.
 
-# --- models (mlx-first, on-device) ---
-model:        "mlx-community/Qwen3.5-9B-MLX-8bit"            # see / caption VL — DAY 89 (Rob): swapped off Qwen3-VL-4B (the resident '!!!!' state-creep). Cached locally.
-embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"    # embed recall vector (2B, stays — small)
-text_model:   "mlx-community/Qwen3.5-9B-MLX-8bit"           # generate_text + compose — DAY 9 (Rob): centralize the production rig on 3.5-9B (compose/see/text all one model; drops the separate 8B resident). NOTE: text_hidden_states() (the 4096-wide HY-Motion/FLUX-TE contract — needs a PLAIN-TEXT encoder, NOT a VL tower) is a STALLED spike with a STUBBED consumer (no live caller). IF that spike resumes, re-pin a dedicated plain-text 8B here — don't assume 3.5-9B's hidden dims satisfy the 4096 contract.
+# --- capacity tier (Mac-focused, MANUAL switch — flip + bounce) ---
+# The eye's model roster is chosen by TIER (config.py:_TIERS). max = the current
+# production rig (~24.3GB resident, measured via /meminfo). medium = 9B→4B see/text +
+# full-SAM3→8bit, roughly half the footprint (~11GB est.) for a 32GB Mac (workable on
+# 16GB). NOT adaptive — just a named switch to try a smaller rig + feel the cost. The
+# explicit model:/embed_model:/text_model: keys BELOW override the tier field-by-field.
+tier: max                                                   # max | medium
+
+# --- models (mlx-first, on-device) — these OVERRIDE the tier roster if set ---
+# Commented out so the TIER above drives the roster. Uncomment to pin one model without
+# leaving the tier (e.g. keep tier:medium but force the 9B see-model back).
+# model:        "mlx-community/Qwen3.5-9B-MLX-8bit"          # see / caption VL
+# embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"   # embed recall vector (2B, stays — small)
+# text_model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # generate_text + compose
+# NOTE: text_hidden_states() (the 4096-wide HY-Motion/FLUX-TE contract — a PLAIN-TEXT
+# encoder, NOT a VL tower) is a STALLED spike with a STUBBED consumer. IF it resumes,
+# re-pin a dedicated plain-text 8B — don't assume 3.5-9B's hidden dims satisfy 4096.
 
 # 1x1 placeholder image (mlx_vlm wants an --image even for text-continuation use).
 # Resolved on first use; if missing, the server writes one here at startup.
