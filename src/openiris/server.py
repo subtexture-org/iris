@@ -638,12 +638,23 @@ async def run(pkg: dict = Body(...)):
     # arrives as pkg["mode"]; accept legacy "kind" as a fallback so an older producer
     # never silently bounces to the granular path. Both name the SAME verb enum.
     kind = pkg.get("mode") or pkg.get("kind")
-    if not kind:
-        raise HTTPException(400, "package missing required `mode` (the dispatch verb)")
     # Invariant 1: origin is stamp-data, NEVER a dispatch branch.
     origin = pkg.get("origin")
     soul_id = pkg.get("soul_id")
     render_opts = pkg.get("render_opts") or {}
+
+    # /run REQUEST log — the mode-dispatch instrument (the access log only shows the STATUS,
+    # not WHICH mode arrived or WHY a 422 fired, so a producer sending the wrong mode was
+    # invisible). Logs: incoming mode, origin (echoed, not dispatched — invariant #1), and
+    # which payload fields are present (prompt/brief/composeText/source_image) so a
+    # "renders but ignores my direct prompt" / "422 unknown mode" bug is legible at a glance.
+    _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image")
+                if pkg.get(k)]
+    print(f"run: mode={kind!r} origin={origin!r} fields={_present}", file=sys.stderr)
+
+    if not kind:
+        print("run: REJECT 400 — missing `mode`", file=sys.stderr)
+        raise HTTPException(400, "package missing required `mode` (the dispatch verb)")
 
     # NOTE: update_meta is deliberately NOT here — it's the origin-less maintenance mode
     # where Pool writes XMP directly and the eye is NEVER called. Accepting it would mean
@@ -651,6 +662,8 @@ async def run(pkg: dict = Body(...)):
     _KINDS = {"compose_render_see", "render_see", "img2img", "raw",
               "see_only", "recaption_embed"}
     if kind not in _KINDS:
+        print(f"run: REJECT 422 — unknown mode {kind!r} (known: {sorted(_KINDS)})",
+              file=sys.stderr)
         raise HTTPException(422, f"unknown mode {kind!r} (known: {sorted(_KINDS)})")
 
     e = eye()
