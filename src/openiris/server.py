@@ -633,14 +633,13 @@ async def run(pkg: dict = Body(...)):
     skeleton + the brief-adapter. The per-mode chain bodies + bundle assembly + the
     stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on mode→chain +
     stamped_meta cross-gaze assembly; the cid-agreement seam pinned with w4r3z, §6)."""
-    # THE TWO AXES (Rob's nomenclature — there is no "kind"): a package carries a MODE
+    # THE TWO AXES (Rob's nomenclature — descriptive names only): a package carries a MODE
     # (the verb the eye RUNS: compose_render_see / render_see / img2img / raw / see_only /
     # recaption_embed) and an ORIGIN (the provenance STAMPED on the output Moment:
     # direct-prompt / conversational / composed-chevron / ...). The eye dispatches on
     # MODE ALONE; origin is stamp-data, never a dispatch branch (invariant #1). `mode`
-    # is the canonical wire field (the Door reads it); accept a legacy `kind` key as a
-    # transitional fallback only, so an older producer doesn't silently bounce.
-    mode = pkg.get("mode") or pkg.get("kind")
+    # is the canonical (and only) wire field the Door sends.
+    mode = pkg.get("mode")
     origin = pkg.get("origin")
     soul_id = pkg.get("soul_id")
     render_opts = pkg.get("render_opts") or {}
@@ -695,10 +694,10 @@ def _assemble_render_bundle(e: "Eye", mode: str, png: bytes, provenance: dict,
         e, png, stamp_fields, provenance, stage_status, do_seg=do_seg, do_pose=do_pose)
     return {
         "moment_id": moment_id,
-        # NB: the OUTPUT field is still "kind" — that's the §4 bundle WIRE field the
-        # worker reads; renaming it to "mode" is a coordinated wire change (flagged to
-        # W4R3Z), not this local cleanup. The internal var is `mode` (correct nomenclature).
-        "kind": mode,
+        # which_mode = the §4 bundle field telling the worker WHICH mode the eye ran.
+        # (Descriptive names only, Rob 2026-07-06.) This is a WIRE field the worker
+        # reads; W4R3Z's reader must match — informed.
+        "which_mode": mode,
         "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
                   "width": int(provenance.get("width", dims[0])),
                   "height": int(provenance.get("height", dims[1]))},
@@ -864,12 +863,12 @@ def _run_see_pixels(e: "Eye", mode: str, pkg: dict) -> dict:
     if mode == "recaption_embed":
         if src.get("cid"):
             moment_id = src["cid"]   # identity is the existing Moment's; no new blob
-        return {"moment_id": moment_id, "kind": mode,   # "kind" = §4 wire field (unchanged)
+        return {"moment_id": moment_id, "which_mode": mode,   # §4 bundle wire field
                 "sidecars": sidecars, "stamped_meta": bundle_meta,
                 "stage_status": stage_status}
     return {
         "moment_id": moment_id,
-        "kind": mode,   # "kind" = §4 bundle wire field (rename to "mode" = coord w/ W4R3Z)
+        "which_mode": mode,   # §4 bundle wire field (which mode the eye ran)
         # no `image` — pixels already exist in Pool (see_only mints from the cid,
         # recaption refreshes in place). The contract: render kinds carry pixels back,
         # see-only kinds do not.
@@ -941,7 +940,7 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
             if vec is not None:
                 import numpy as _np
                 npy = _np.asarray(vec, dtype=_np.float32).tobytes()
-                sidecars.append({"tag": "embedding", "kind": "f32_1d",
+                sidecars.append({"tag": "embedding", "sidecar_file_type": "f32_1d",
                                  "dim": int(dim or len(vec)),
                                  "data_b64": _b64.b64encode(npy).decode("ascii")})
                 stage_status["see"] = stage_status["embed"] = "ok"
@@ -980,7 +979,8 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
                 if pose and pose.get("keypoints"):
                     stamped_meta["pose"] = {"keypoints": pose["keypoints"]}
                     if pose.get("skeleton_png_b64"):
-                        sidecars.append({"tag": "pose/dw_openpose_full", "kind": "png",
+                        sidecars.append({"tag": "pose/dw_openpose_full",
+                                         "sidecar_file_type": "png",
                                          "data_b64": pose["skeleton_png_b64"]})
                     stage_status["pose"] = "ok"
                 else:
