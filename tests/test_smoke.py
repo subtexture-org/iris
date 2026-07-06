@@ -11,9 +11,15 @@ def test_import_eye():
 
 def test_config_reads_default():
     from openiris import config
-    # the packaged default must resolve and carry the model keys
-    assert config.get("model")
-    assert config.get("embed_model")
+    # the packaged default must resolve, and the TIER must yield a full model roster.
+    # (model/embed_model/text_model now come from the `tier:` roster — the top-level
+    # model: keys are commented out behind it — so assert via resolve_tier, not the
+    # bare config.get("model") which is intentionally None in the default.)
+    roster = config.resolve_tier()
+    assert roster["model"]
+    assert roster["embed_model"]
+    assert roster["text_model"]
+    assert roster["tier"] in ("max", "medium")
     src = config.source()
     assert src and src.endswith(".yml")
 

@@ -583,11 +583,11 @@ async def record_pose(req: dict = Body(...)):
 #
 # THE INVERSION (contract §2.5/§4): today the Pool worker sequences the eye's stage
 # primitives (/compose → /render → /see_embed → …). /run flips that: the worker makes
-# ONE call with a `kind`, the EYE owns the chain, and returns ONE self-contained bundle
+# ONE call with a `mode`, the EYE owns the chain, and returns ONE self-contained bundle
 # the worker just files. The stage routes above DON'T go away — /run composes them.
 #
 # Invariants (all from the contract, all already respected by the eye):
-#   1. Dispatch on `kind` ALONE. `origin` is stamp-data — never a branch.
+#   1. Dispatch on `mode` ALONE. `origin` is stamp-data — never a branch.
 #   2. Everything arrives RESOLVED + DEREFERENCED: brief.must_have is already canon
 #      (Pool SPARQL'd the soul graph), source_image carries BYTES not a path. The eye
 #      is graph-blind and disk-blind to Pool — it never resolves a chevron, never reads
@@ -628,17 +628,19 @@ def _stamp_fields_from_brief(brief: dict) -> dict:
 
 @app.post("/run")
 async def run(pkg: dict = Body(...)):
-    """The orchestrator endpoint — dispatch on `kind`, run the chain, return the §4
-    bundle. SCAFFOLD (Day 92, m3rc): structure + envelope parse + the six-kind dispatch
-    skeleton + the brief-adapter. The per-kind chain bodies + bundle assembly + the
-    stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on kind→chain +
+    """The orchestrator endpoint — dispatch on `mode`, run the chain, return the §4
+    bundle. SCAFFOLD (Day 92, m3rc): structure + envelope parse + the six-mode dispatch
+    skeleton + the brief-adapter. The per-mode chain bodies + bundle assembly + the
+    stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on mode→chain +
     stamped_meta cross-gaze assembly; the cid-agreement seam pinned with w4r3z, §6)."""
-    # WIRE FIELD = `mode` (the RFC-settled canonical field, 2026-06-30 w/ Rob+w4r3z:
-    # the Door reads `mode`; "kind" was spec-vocab drift, retired). The dispatch verb
-    # arrives as pkg["mode"]; accept legacy "kind" as a fallback so an older producer
-    # never silently bounces to the granular path. Both name the SAME verb enum.
-    kind = pkg.get("mode") or pkg.get("kind")
-    # Invariant 1: origin is stamp-data, NEVER a dispatch branch.
+    # THE TWO AXES (Rob's nomenclature — there is no "kind"): a package carries a MODE
+    # (the verb the eye RUNS: compose_render_see / render_see / img2img / raw / see_only /
+    # recaption_embed) and an ORIGIN (the provenance STAMPED on the output Moment:
+    # direct-prompt / conversational / composed-chevron / ...). The eye dispatches on
+    # MODE ALONE; origin is stamp-data, never a dispatch branch (invariant #1). `mode`
+    # is the canonical wire field (the Door reads it); accept a legacy `kind` key as a
+    # transitional fallback only, so an older producer doesn't silently bounce.
+    mode = pkg.get("mode") or pkg.get("kind")
     origin = pkg.get("origin")
     soul_id = pkg.get("soul_id")
     render_opts = pkg.get("render_opts") or {}
@@ -650,40 +652,40 @@ async def run(pkg: dict = Body(...)):
     # "renders but ignores my direct prompt" / "422 unknown mode" bug is legible at a glance.
     _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image")
                 if pkg.get(k)]
-    print(f"run: mode={kind!r} origin={origin!r} fields={_present}", file=sys.stderr)
+    print(f"run: mode={mode!r} origin={origin!r} fields={_present}", file=sys.stderr)
 
-    if not kind:
+    if not mode:
         print("run: REJECT 400 — missing `mode`", file=sys.stderr)
         raise HTTPException(400, "package missing required `mode` (the dispatch verb)")
 
     # NOTE: update_meta is deliberately NOT here — it's the origin-less maintenance mode
     # where Pool writes XMP directly and the eye is NEVER called. Accepting it would mean
     # a handler-less 500. It lives only on the Pool/Door mode enum (contract doc §4).
-    _KINDS = {"compose_render_see", "render_see", "img2img", "raw",
+    _MODES = {"compose_render_see", "render_see", "img2img", "raw",
               "see_only", "recaption_embed"}
-    if kind not in _KINDS:
-        print(f"run: REJECT 422 — unknown mode {kind!r} (known: {sorted(_KINDS)})",
+    if mode not in _MODES:
+        print(f"run: REJECT 422 — unknown mode {mode!r} (known: {sorted(_MODES)})",
               file=sys.stderr)
-        raise HTTPException(422, f"unknown mode {kind!r} (known: {sorted(_KINDS)})")
+        raise HTTPException(422, f"unknown mode {mode!r} (known: {sorted(_MODES)})")
 
     e = eye()
-    if kind == "compose_render_see":
+    if mode == "compose_render_see":
         return _run_compose_render_see(e, pkg, render_opts)
-    if kind == "render_see":
+    if mode == "render_see":
         return _run_render_see(e, pkg, render_opts)
-    if kind == "img2img":
+    if mode == "img2img":
         return _run_img2img(e, pkg, render_opts)
-    if kind == "raw":
+    if mode == "raw":
         return _run_raw(e, pkg, render_opts)
-    if kind in ("see_only", "recaption_embed"):
-        return _run_see_pixels(e, kind, pkg)
-    raise HTTPException(500, f"kind {kind!r} passed validation but has no handler")
+    if mode in ("see_only", "recaption_embed"):
+        return _run_see_pixels(e, mode, pkg)
+    raise HTTPException(500, f"mode {mode!r} passed validation but has no handler")
 
 
-def _assemble_render_bundle(e: "Eye", kind: str, png: bytes, provenance: dict,
+def _assemble_render_bundle(e: "Eye", mode: str, png: bytes, provenance: dict,
                             stamp_fields: dict, dims, stage_status: dict,
                             *, do_seg: bool = True, do_pose: bool = True) -> dict:
-    """Shared §4 bundle assembly for every RENDER-producing kind (compose_render_see,
+    """Shared §4 bundle assembly for every RENDER-producing mode (compose_render_see,
     render_see, img2img, raw). Takes the rendered PNG bytes + provenance, runs the
     see+stamp tail, shapes the bundle. Eye stamps into its OWN tempfile, returns bytes;
     Pool writes (containment). moment_id = sha256(final file bytes) — the §6.1 seam."""
@@ -693,7 +695,10 @@ def _assemble_render_bundle(e: "Eye", kind: str, png: bytes, provenance: dict,
         e, png, stamp_fields, provenance, stage_status, do_seg=do_seg, do_pose=do_pose)
     return {
         "moment_id": moment_id,
-        "kind": kind,
+        # NB: the OUTPUT field is still "kind" — that's the §4 bundle WIRE field the
+        # worker reads; renaming it to "mode" is a coordinated wire change (flagged to
+        # W4R3Z), not this local cleanup. The internal var is `mode` (correct nomenclature).
+        "kind": mode,
         "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
                   "width": int(provenance.get("width", dims[0])),
                   "height": int(provenance.get("height", dims[1]))},
@@ -819,7 +824,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {})
 
 
-def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
+def _run_see_pixels(e: "Eye", mode: str, pkg: dict) -> dict:
     """see_only + recaption_embed — pixels ALREADY exist (Pool dereferenced the cid/
     inbox → source_image.bytes). NO render. see_only runs the full perceive (see+embed
     +seg+pose) and MINTS a Moment; recaption_embed is see+embed ONLY (refresh-in-place)
@@ -830,22 +835,22 @@ def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
     src = pkg.get("source_image") or {}
     src_b64 = src.get("bytes")
     if not src_b64:
-        raise HTTPException(422, f"{kind} needs source_image.bytes (pixels exist, no render)")
+        raise HTTPException(422, f"{mode} needs source_image.bytes (pixels exist, no render)")
     png = _b64.b64decode(src_b64)
-    do_seg = do_pose = (kind == "see_only")   # recaption_embed: see+embed ONLY
+    do_seg = do_pose = (mode == "see_only")   # recaption_embed: see+embed ONLY
     stage_status: dict = {"render": "skipped"}
     bundle_meta, sidecars, moment_id, _final = _see_and_stamp(
         e, png, {}, {}, stage_status, do_seg=do_seg, do_pose=do_pose)
 
-    # DEGENERATE-SEE for a PURE-SEE kind → 422 terminal (the §6 seam, w4r3z's ruling):
+    # DEGENERATE-SEE for a PURE-SEE mode → 422 terminal (the §6 seam, w4r3z's ruling):
     # there is NO render to keep, so a degenerate see means the operation produced
     # NOTHING — surface it like standalone /see_embed (the #116/#117 contract: worker
-    # writes neither, skips, no retry). (Render kinds differ: they carry the miss in the
+    # writes neither, skips, no retry). (Render modes differ: they carry the miss in the
     # bundle + keep the un-captioned pixels — that's handled in _see_and_stamp/the render
     # bundlers, NOT here.) A SeePassError (transient) already propagates from _see_and_stamp
     # → /run 503; this only catches the degenerate {} → "miss:degenerate".
     if stage_status.get("see", "").startswith("miss:"):
-        raise HTTPException(422, f"{kind}: see-pass degenerate/non-image — nothing to keep "
+        raise HTTPException(422, f"{mode}: see-pass degenerate/non-image — nothing to keep "
                                  f"(no render to fall back on); terminal skip")
 
     # CONTRACT NOTE (recaption_embed, flagged to Selkie/w4r3z): "refresh-in-place, no new
@@ -856,15 +861,15 @@ def _run_see_pixels(e: "Eye", kind: str, pkg: dict) -> dict:
     # the PIXEL cid blink's gate guards — are unchanged). The free correctness check that
     # DOES hold is the pixel cid (Selkie's intent), not the file-byte cid; pinning that is
     # the §6 recaption seam to settle with w4r3z. For now: trust the input cid as identity.
-    if kind == "recaption_embed":
+    if mode == "recaption_embed":
         if src.get("cid"):
             moment_id = src["cid"]   # identity is the existing Moment's; no new blob
-        return {"moment_id": moment_id, "kind": kind,
+        return {"moment_id": moment_id, "kind": mode,   # "kind" = §4 wire field (unchanged)
                 "sidecars": sidecars, "stamped_meta": bundle_meta,
                 "stage_status": stage_status}
     return {
         "moment_id": moment_id,
-        "kind": kind,
+        "kind": mode,   # "kind" = §4 bundle wire field (rename to "mode" = coord w/ W4R3Z)
         # no `image` — pixels already exist in Pool (see_only mints from the cid,
         # recaption refreshes in place). The contract: render kinds carry pixels back,
         # see-only kinds do not.
@@ -906,7 +911,7 @@ def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
 
 def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
                    stage_status: dict, *, do_seg: bool, do_pose: bool):
-    """The shared perception+stamp tail for every render-producing kind (and, with
+    """The shared perception+stamp tail for every render-producing mode (and, with
     png = the source bytes, for see_only). Against an EYE-OWNED tempfile holding `png`:
     see+embed → (segment) → (pose) → blink ALL fields in one stamp → read final bytes.
     Returns (stamped_meta, sidecars, moment_id, final_png_bytes).
