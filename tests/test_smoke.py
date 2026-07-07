@@ -56,3 +56,18 @@ def test_health_endpoint(monkeypatch, tmp_path):
     body = r.json()
     assert body["ok"] is True
     assert "vl" in body["models"]
+
+
+def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
+    """A PARTIAL override must inherit un-named keys from the packaged default — it must
+    NOT shadow the whole default (the 2026-07-06 footgun: a tier-only override dropped
+    render.url → the eye rendered at 127.0.0.1). Deep-merge is the single clear path."""
+    from openiris import config
+    over = tmp_path / "openiris.yml"
+    over.write_text("tier: medium\n")            # names ONLY tier
+    monkeypatch.setenv("OPENIRIS_CONFIG", str(over))
+    config.reload()
+    assert config.resolve_tier()["tier"] == "medium"       # from the override
+    assert config.get("render", "url")                      # INHERITED from the default
+    assert config.get("server", "port")                     # inherited
+    config.reload()

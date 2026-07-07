@@ -33,22 +33,52 @@ from pathlib import Path
 _DEFAULT_NAME = "openiris.default.yml"
 
 
+def _deep_merge(base: dict, over: dict) -> dict:
+    """Recursively layer `over` onto `base` (base is the packaged default; over is the
+    user's file). Nested dicts merge key-by-key; scalars/lists in `over` replace base.
+    So a partial override only changes the keys it NAMES — it can never silently drop a
+    key it didn't repeat (the footgun that pointed the eye at 127.0.0.1 when a `tier:`-only
+    override shadowed the default's render.url, 2026-07-06)."""
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
 @lru_cache(maxsize=1)
 def _load() -> dict:
+    """The packaged default is ALWAYS the base layer; the FIRST user override found is
+    deep-merged ON TOP. One clear path: default provides every key, an override only
+    states what it changes. (Was: first-file-wins WHOLE — an override REPLACED the
+    default, silently losing every unrepeated key. That footgun is gone.)"""
     import yaml
-    candidates = []
+    # base layer: the packaged default (guaranteed to carry every key the eye needs).
+    default_path = Path(__file__).resolve().parent / _DEFAULT_NAME
+    base: dict = {}
+    if default_path.is_file():
+        base = yaml.safe_load(default_path.read_text()) or {}
+
+    # override layer: the FIRST of these that exists, deep-merged onto the default.
+    overrides = []
     env = os.environ.get("OPENIRIS_CONFIG")
     if env:
-        candidates.append(Path(env).expanduser())
-    candidates.append(Path.cwd() / "openiris.yml")
-    candidates.append(Path("~/.config/openiris/openiris.yml").expanduser())
-    candidates.append(Path(__file__).resolve().parent / _DEFAULT_NAME)
-    for p in candidates:
-        if p.is_file():
-            data = yaml.safe_load(p.read_text()) or {}
-            data["__source__"] = str(p)
-            return data
-    return {}
+        overrides.append(Path(env).expanduser())
+    overrides.append(Path.cwd() / "openiris.yml")
+    overrides.append(Path("~/.config/openiris/openiris.yml").expanduser())
+
+    for p in overrides:
+        if p.is_file() and p.resolve() != default_path.resolve():
+            over = yaml.safe_load(p.read_text()) or {}
+            merged = _deep_merge(base, over)
+            # __source__ names BOTH layers so diagnostics show the override + the base.
+            merged["__source__"] = f"{p} (over {default_path.name})"
+            return merged
+
+    base["__source__"] = str(default_path)
+    return base
 
 
 def source() -> str | None:
