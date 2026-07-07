@@ -632,6 +632,19 @@ class Eye:
         if not image_path.exists():
             print(f"openiris.see_resident: no such image {image_path}", file=sys.stderr)
             return {}
+        # NOTE / TODO (2026-07-07, Rob): the COUNT-BASED prophylactic reload below may be
+        # DEPRECATED. It was a band-aid from the initial Qwen3.5 tryout when 3.5 was
+        # MISCONFIGURED (no enable_thinking=False + wrong sampling) and spat "!!!!" trash;
+        # reloading every N calls masked the degeneration by brute force. The REAL fix
+        # (enable_thinking=False + Qwen3.5 sampling, now in the see_resident template +
+        # generate_text) addressed the root cause. So this periodic reload — which costs a
+        # full VL drop+reload every `reload_every` calls — is likely superfluous now.
+        # DISABLED via config (reload_every: 0 → this guard short-circuits). Running with
+        # it off to gather evidence: if the DEGENERATE reactive reload below (the cheap
+        # safety net that only fires on ACTUAL garbage output) never triggers over a good
+        # render volume, this count-based branch + _maybe_reload can be REMOVED entirely.
+        # Keep the reactive degenerate-reload regardless — that's a real belt for a
+        # stochastic model, not the band-aid. REMOVE THIS BRANCH if the net stays quiet.
         if self.reload_every and self._call_count >= self.reload_every:
             self._reload_resident()
         model, processor = self._load_vl()
