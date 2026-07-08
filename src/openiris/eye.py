@@ -200,9 +200,10 @@ def _slug_descriptor(raw: str) -> str:
 
     Rule (matches Pool's contract test): lowercase, whitespace → '-', drop anything
     not [a-z0-9-], collapse runs of '-', trim leading/trailing '-'. This is the ID
-    TOKEN ONLY — the copia:regionDescriptor LITERAL stays the raw human label, and
-    the /NN counter groups on the RAW descriptor (two raws that slug the same must
-    NOT share a counter, or one polygon overwrites the other)."""
+    TOKEN ONLY — the copia:regionDescriptor LITERAL stays the raw human label. The
+    /NN counter groups on the SLUG (not the raw): counter-key == slug-key so the
+    ordinal and the id token can't desync, and two distinct raws that slug the same
+    get distinct /NN (never a same-subject overwrite). See record_regions."""
     s = _re.sub(r"\s+", "-", raw.strip().lower())
     s = _re.sub(r"[^a-z0-9-]", "", s)
     s = _re.sub(r"-{2,}", "-", s).strip("-")
@@ -1340,16 +1341,25 @@ class Eye:
                     str(r.get("descriptor") or r.get("prompt") or "").strip().lower())
                 if not descriptor:
                     continue
-                # Counter groups on the RAW descriptor (NOT the slug): two raws that
-                # slug the same must not collide + overwrite each other's polygons.
-                counters[descriptor] = counters.get(descriptor, 0) + 1
+                # Counter groups on the SLUG, not the raw (2026-07-08, Rob + W4R3Z):
+                # the /NN ordinal and the id TOKEN must derive from ONE key or they
+                # desync. Two DISTINCT raws that slug IDENTICALLY (e.g. "cloud nine" vs
+                # "cloud-nine") would BOTH mint <slug>/01 under group-on-raw — a
+                # same-rdf:about collision → the walker last-write-wins one polygon.
+                # Group-on-slug gives them /01 + /02 (distinct ids, no overwrite) and is
+                # a strict superset: same raw always slugs the same, so it groups the
+                # common case identically. Rob's rule: SAM3 emits physical pixel-nouns
+                # (rock/wall/shirt), never canon Place/Being names — so slug the label
+                # and let the slug BE the region identity. Counter-key == slug-key means
+                # the ordinal and the token can't drift by construction.
+                slug = _slug_descriptor(descriptor)
+                counters[slug] = counters.get(slug, 0) + 1
                 # The id TOKEN is slugged (IRI-safe); a space here → walker drops the
                 # whole region block on ingest. Both sites that carry this id — the
                 # sub-subject rdf:about (via `objects`) AND the hasRegion <rdf:li>
                 # membership (via `region_ids`) — derive from this ONE `region_id`
                 # string, so they stay in lockstep by construction.
-                slug = _slug_descriptor(descriptor)
-                region_id = f"Sam3Region:{slug}/{counters[descriptor]:02d}"
+                region_id = f"Sam3Region:{slug}/{counters[slug]:02d}"
                 if region_id not in region_ids:
                     region_ids.append(region_id)
                 bbox = r.get("bbox")

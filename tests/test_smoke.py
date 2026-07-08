@@ -91,6 +91,45 @@ def test_pixelcid_contract_fixtures_are_stable():
     assert len(hexes) == 1, f"fixtures diverged — normalization is not colortype-invariant: {hexes}"
 
 
+def test_record_regions_groups_ordinal_on_slug_not_raw(tmp_path):
+    """Region ids: the /NN ordinal groups on the SLUG, not the raw descriptor
+    (2026-07-08, Rob + W4R3Z). Two DISTINCT raws that slug IDENTICALLY ("cloud nine"
+    vs "cloud-nine") must get DISTINCT ids (cloud-nine/01, cloud-nine/02) — under the
+    old group-on-raw they both minted /01 → a same-rdf:about collision → the walker
+    last-write-wins one polygon. This pins the fix eye-side so a future edit can't
+    silently reintroduce the overwrite (the cross-repo contract W4R3Z's minter mirrors).
+
+    Runs the REAL record_regions against a fixture PNG (not a re-sim of the counter),
+    then reads copia:hasRegion back off the written XMP."""
+    import shutil
+    from PIL import Image
+    from openiris.eye import Eye, _xmp_read_field_list, _XMP_CHUNK
+    # a real PNG to stamp into (reuse the committed pixel-cid fixture)
+    src = Path(__file__).parent / "fixtures" / "pixelcid" / "rgb8.png"
+    png = tmp_path / "regions.png"
+    shutil.copy(src, png)
+
+    # two distinct raws that slug the same, plus a repeated physical noun (the common case)
+    regions = [
+        {"descriptor": "cloud nine", "bbox": [0, 0, 10, 10], "score": 0.9, "polygon": "A"},
+        {"descriptor": "cloud-nine", "bbox": [20, 20, 30, 30], "score": 0.8, "polygon": "B"},
+        {"descriptor": "rock",       "bbox": [1, 1, 2, 2],    "score": 0.7, "polygon": "C"},
+        {"descriptor": "rock",       "bbox": [3, 3, 4, 4],    "score": 0.6, "polygon": "D"},
+    ]
+    Eye.record_regions(str(png), regions)
+
+    xmp = (getattr(Image.open(png), "text", {}) or {}).get(_XMP_CHUNK, "")
+    if isinstance(xmp, bytes):
+        xmp = xmp.decode("utf-8", "replace")
+    ids = _xmp_read_field_list(xmp, "hasRegion")
+    # the collision resolves to DISTINCT ids (the fix), same-raw repeats still group
+    assert "Sam3Region:cloud-nine/01" in ids
+    assert "Sam3Region:cloud-nine/02" in ids     # was the bug: this used to collide onto /01
+    assert "Sam3Region:rock/01" in ids
+    assert "Sam3Region:rock/02" in ids
+    assert len(ids) == len(set(ids)) == 4        # four regions, four DISTINCT ids
+
+
 def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
     """A PARTIAL override must inherit un-named keys from the packaged default — it must
     NOT shadow the whole default (the 2026-07-06 footgun: a tier-only override dropped
