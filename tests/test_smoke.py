@@ -58,6 +58,39 @@ def test_health_endpoint(monkeypatch, tmp_path):
     assert "vl" in body["models"]
 
 
+def test_pixelcid_contract_fixtures_are_stable():
+    """The pixel-cid is a CROSS-REPO CONTRACT (Pool XMP-authority spec, 2026-07-08):
+    Pool independently recomputes sha256(pixels) and MUST get byte-identical hex to the
+    eye. These three fixtures pin that hex on the EYE side — if the eye's cid algorithm
+    ever moves, THIS test fails here (loud, in our CI) instead of drifting silently apart
+    from Pool's png-crate reimplementation weeks later.
+
+    All three fixtures share the SAME underlying RGB pixels by construction, so a correct
+    normalization (strip alpha, downsample 16->8) makes all three hash IDENTICALLY:
+      rgb8  == rgba8  proves alpha is stripped, not hashed
+      rgb8  == rgb16  proves the 16->8 downsample matches
+    (See tests/fixtures/pixelcid/MANIFEST.json + gen_pixelcid_fixtures.py.)"""
+    import hashlib, json
+    from PIL import Image
+    fx = Path(__file__).parent / "fixtures" / "pixelcid"
+    manifest = json.loads((fx / "MANIFEST.json").read_text())
+
+    def eye_cid(png):
+        # THE eye's algorithm, verbatim (eye.py:280) — kept in lockstep with the source.
+        return "sha256:" + hashlib.sha256(Image.open(png).convert("RGB").tobytes()).hexdigest()
+
+    hexes = set()
+    for rec in manifest["fixtures"]:
+        got = eye_cid(fx / rec["file"])
+        assert got == rec["expected_cid"], (
+            f"{rec['fixture']}: eye cid moved {rec['expected_cid']} -> {got}. "
+            "This is the Pool<->eye pixel-cid CONTRACT — do not change without re-pinning "
+            "with W4R3Z (pool.ttl pool:cid + a fresh cross-check fixture).")
+        hexes.add(got)
+    # the load-bearing invariant: all three normalize to ONE hex (alpha stripped, 16->8 down)
+    assert len(hexes) == 1, f"fixtures diverged — normalization is not colortype-invariant: {hexes}"
+
+
 def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
     """A PARTIAL override must inherit un-named keys from the packaged default — it must
     NOT shadow the whole default (the 2026-07-06 footgun: a tier-only override dropped
