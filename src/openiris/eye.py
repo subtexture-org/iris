@@ -1101,18 +1101,25 @@ class Eye:
     # creative armed tray stays CoPIA's business, fully decoupled.
     def render(self, prompt: str, *,
                loras: list | None = None,
-               width: int = 1024, height: int = 1024, steps: int = 8,
+               width: int | None = None, height: int | None = None, steps: int | None = None,
                seed: int | None = None, guidance: float | None = None,
-               negative: str | None = None, sampler: str = "Euler a",
-               reference_b64: str | None = None, reference_strength: float = 0.55,
+               negative: str | None = None, sampler: str | None = None,
+               cfg_scale: float | None = None, batch_size: int | None = None,
+               reference_b64: str | None = None, reference_strength: float | None = None,
                render_url: str | None = None, timeout: int | None = None) -> tuple[bytes, dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
 
         loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
         BASE (no lora tags). Ride INLINE in the prompt as <lora:name:wt> (the forge
-        wire protocol). Klein is distilled: cfg_scale stays 1, distilled_cfg_scale
-        carries guidance (default 3.5). reference_b64 set → img2img. Raises on
-        failure (the worker decides retry/dead). render_url None → config render.url.
+        wire protocol).
+
+        NO CODE-MINTED DEFAULTS (Rob, Day 10): every render param (width/height/steps/
+        sampler/guidance/cfg_scale/reference_strength) is OMITTED from the sdapi payload
+        when its arg is None → the FORGE's own configured value wins. The eye never invents
+        a value the caller didn't pass — a value on the wire means someone asked for it.
+        (For Klein, guidance rides as distilled_cfg_scale; if the caller wants the distilled
+        model's guidance they pass it, else the forge decides.) reference_b64 set → img2img.
+        Raises on failure (the worker decides retry/dead). render_url None → config render.url.
 
         Returns (png, provenance). provenance = THE RECEIPT (#135), read from forge's
         own `info` JSON so it's the RESOLVED truth (the seed forge actually rolled,
@@ -1149,16 +1156,30 @@ class Eye:
                 norm.append({"name": name, "strength": strength})
         lora_tags = "".join(" <lora:%s:%s>" % (l["name"], l["strength"]) for l in norm)
 
+        # NO CODE-MINTED DEFAULTS (Rob, Day 10): the eye NEVER invents a render param the
+        # caller didn't pass — INCLUDING batch_size. Every field is OMITTED from the sdapi
+        # payload when unset → the forge's OWN configured value wins. A value on the wire
+        # means the caller asked for it, full stop — one place to look when behavior
+        # surprises you. The prompt is the only unconditional field (there is no render
+        # without it). If the forge's batch default yields >1 image, the return path below
+        # surfaces it LOUD rather than silently keeping [0] (no silent drop, no hidden 1).
         payload = {
             "prompt": prompt + lora_tags,
-            "width": int(width),
-            "height": int(height),
-            "steps": int(steps),
-            "cfg_scale": 1,                                   # Klein distilled
-            "distilled_cfg_scale": float(guidance) if guidance else 3.5,
-            "sampler_name": sampler,                          # default "Euler a" (Rob, Day 83)
-            "batch_size": 1,
         }
+        if width is not None:
+            payload["width"] = int(width)
+        if height is not None:
+            payload["height"] = int(height)
+        if steps is not None:
+            payload["steps"] = int(steps)
+        if sampler is not None:
+            payload["sampler_name"] = sampler
+        if guidance is not None:
+            payload["distilled_cfg_scale"] = float(guidance)   # Klein carries guidance here
+        if cfg_scale is not None:
+            payload["cfg_scale"] = float(cfg_scale)
+        if batch_size is not None:
+            payload["batch_size"] = int(batch_size)
         if negative:
             payload["negative_prompt"] = negative
         if seed is not None:
@@ -1166,7 +1187,8 @@ class Eye:
         endpoint = "/sdapi/v1/txt2img"
         if reference_b64:
             payload["init_images"] = [reference_b64]
-            payload["denoising_strength"] = float(reference_strength)
+            if reference_strength is not None:            # unset → forge's own denoise default
+                payload["denoising_strength"] = float(reference_strength)
             endpoint = "/sdapi/v1/img2img"
             # i2i DIMS = the SOURCE image's NATIVE size (Day 93 fix, the i2i-path wedge):
             # if the requested width/height differ from the init_image's actual dims, forge
@@ -1195,6 +1217,13 @@ class Eye:
         images = body.get("images") or []
         if not images:
             raise RuntimeError(f"forge returned no images (keys={list(body.keys())})")
+        # The eye's return contract is ONE PNG. We no longer pin batch_size, so if the forge's
+        # own batch default produces >1, don't silently keep [0] — surface it so the caller
+        # can set batch_size explicitly (a value on the wire = an intentional choice).
+        if len(images) > 1:
+            raise RuntimeError(
+                f"forge returned {len(images)} images but the render contract is one PNG — "
+                f"the forge's batch default is >1; pass an explicit batch_size to resolve")
         png = base64.b64decode(images[0])
         if png[:8] != b"\x89PNG\r\n\x1a\n":
             raise RuntimeError(f"forge image[0] not a PNG ({len(png)} bytes)")
@@ -1217,12 +1246,18 @@ class Eye:
             "genModel": info.get("sd_model_name"),
             "genModelHash": info.get("sd_model_hash"),
             "seed": info.get("seed"),                       # copia's name is 'seed'
-            "genSteps": info.get("steps", int(steps)),
-            "genGuidance": float(guidance) if guidance else 3.5,
-            "genSampler": info.get("sampler_name", "Euler"),
+            # provenance = the forge's RESOLVED truth (what it actually rendered with),
+            # never a code-minted default. info carries the resolved value; fall back to the
+            # caller's request only if present, else None (unknown, not invented).
+            "genSteps": info.get("steps"),
+            "genGuidance": info.get("distilled_cfg_scale",
+                                    float(guidance) if guidance is not None else None),
+            "genSampler": info.get("sampler_name"),
             "genLoras": ["%s:%s" % (l["name"], l["strength"]) for l in norm],
-            "width": info.get("width", int(width)),
-            "height": info.get("height", int(height)),
+            # forge's RESOLVED dims (it echoes what it actually rendered, incl. its own
+            # default when we sent none); fall back to the requested value only if present.
+            "width": info.get("width", int(width) if width is not None else None),
+            "height": info.get("height", int(height) if height is not None else None),
             # ── v0.17 render-side facts the eye owns (copia.ttl homes these) ──
             # renderPrompt = the FULL assembled diffusion string actually sent (prompt +
             # the inline lora tags) — distinct from copia:promptFragment (the UI append
@@ -1516,9 +1551,10 @@ class Eye:
                                         max_tokens=max_tokens)
 
         prompt = _strip_think(prompt)
-        dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
+        dims = brief.get("dims")   # None → no code-minted default; forge's own dims win
         loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
-        return {"prompt": prompt, "loras": loras, "dims": list(dims),
+        return {"prompt": prompt, "loras": loras,
+                "dims": list(dims) if dims else None,
                 "compose_model": compose_model or self.text_model}
 
     # ── compose2: the EXPERIMENT bench (Day 81) ───────────────────────────────
@@ -1617,9 +1653,10 @@ class Eye:
             gen_tokens = len(raw.split())
         tok_per_s = round(gen_tokens / gen_s, 2) if gen_s > 0 else 0.0
 
-        dims = brief.get("dims") or [1024, 1536]
+        dims = brief.get("dims")   # None → no code-minted default; forge's own dims win
         loras = brief.get("loras") or []
-        return {"prompt": prompt, "loras": loras, "dims": list(dims),
+        return {"prompt": prompt, "loras": loras,
+                "dims": list(dims) if dims else None,
                 "compose_model": compose_model,
                 "tok_per_s": tok_per_s, "gen_tokens": gen_tokens,
                 "load_s": round(load_s, 2), "gen_s": round(gen_s, 2)}

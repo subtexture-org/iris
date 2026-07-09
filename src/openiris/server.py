@@ -493,23 +493,24 @@ async def render(req: dict = Body(...)):
     prompt = req.get("prompt")
     if not prompt or not str(prompt).strip():
         raise HTTPException(422, "render needs a non-empty `prompt`")
-    dims = req.get("dims") or [1024, 1024]
+    dims = req.get("dims")
     png, provenance = eye().render(
         prompt,
         loras=req.get("loras"),
-        width=int(dims[0]), height=int(dims[1]),
-        steps=int(req.get("steps", 8)),
+        width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
+        steps=req.get("steps"),
         seed=req.get("seed"),
         guidance=req.get("guidance"),
         negative=req.get("negative"),
-        sampler=req.get("sampler", "Euler a"),
+        sampler=req.get("sampler"),
         reference_b64=req.get("reference_b64"),
-        reference_strength=float(req.get("reference_strength", 0.55)),
+        reference_strength=req.get("reference_strength"),
         render_url=req.get("render_url"),
     )
     return {"png_b64": _b64.b64encode(png).decode("ascii"),
-            "width": int(provenance.get("width", dims[0])),
-            "height": int(provenance.get("height", dims[1])),
+            # forge's RESOLVED dims (provenance) are authoritative; dims may be None now.
+            "width": int(provenance.get("width") or (dims[0] if dims else 0)),
+            "height": int(provenance.get("height") or (dims[1] if dims else 0)),
             "provenance": provenance}
 
 
@@ -699,8 +700,10 @@ def _assemble_render_bundle(e: "Eye", mode: str, png: bytes, provenance: dict,
         # reads; W4R3Z's reader must match — informed.
         "which_mode": mode,
         "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
-                  "width": int(provenance.get("width", dims[0])),
-                  "height": int(provenance.get("height", dims[1]))},
+                  # forge's RESOLVED dims (provenance) are authoritative; dims is only a
+                  # fallback and may be None now (caller sent no dims → forge default won).
+                  "width": int(provenance.get("width") or (dims[0] if dims else 0)),
+                  "height": int(provenance.get("height") or (dims[1] if dims else 0))},
         "sidecars": sidecars,
         "stamped_meta": bundle_meta,
         "stage_status": stage_status,
@@ -724,7 +727,7 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
                               "loras": render_opts.get("loras")})
     prompt = composed["prompt"]
     loras = composed.get("loras") or render_opts.get("loras") or []
-    dims = composed.get("dims") or render_opts.get("dims") or [1024, 1536]
+    dims = composed.get("dims") or render_opts.get("dims")   # None → forge's own default wins
 
     # i2i-as-field (§1): Pool derefs the optional i2i_source_img cid → source_image.bytes.
     # Present → render-from-pixels; absent → from scratch. _render owns the branch + the
@@ -752,7 +755,7 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     prompt = pkg.get("prompt")
     if not prompt:
         raise HTTPException(422, "render_see needs `prompt`")
-    dims = render_opts.get("dims") or [1024, 1536]
+    dims = render_opts.get("dims")   # None → forge's own default wins
     source_image = pkg.get("source_image")
     png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims,
                               render_opts, source_image, pkg.get("strength"))
@@ -778,14 +781,14 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         prompt = pkg["prompt"]
     else:
         raise HTTPException(422, "img2img needs one of brief / composeText / prompt")
-    dims = render_opts.get("dims") or [1024, 1536]
+    dims = render_opts.get("dims")
     png, provenance = e.render(
         prompt, loras=render_opts.get("loras") or [],
-        width=int(dims[0]), height=int(dims[1]),
-        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
-        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+        width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
+        steps=render_opts.get("steps"), seed=render_opts.get("seed"),
+        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler"),
         reference_b64=src_b64,
-        reference_strength=float(pkg.get("strength", 0.55)),
+        reference_strength=pkg.get("strength"),
     )
     # pixel_source_cid lives in PROVENANCE only (Selkie's ruling, Day 92): it IS
     # provenance — a fact about HOW this render was made, exactly like genSeed/genModel.
@@ -812,13 +815,16 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     if not raw_request:
         raise HTTPException(422, "raw needs `raw_request` (the sdapi blob)")
     prompt = raw_request.get("prompt", "")
-    dims = [raw_request.get("width", 1024), raw_request.get("height", 1024)]
+    # raw = sdapi passthrough: honor ONLY what the caller set; unset w/h/steps → OMIT so the
+    # forge's own defaults win (no code-minted 1024/8). dims is None when the caller sent none.
+    dims = [raw_request["width"], raw_request["height"]] if (
+        raw_request.get("width") and raw_request.get("height")) else None
     png, provenance = e.render(
         prompt, loras=raw_request.get("loras"),
-        width=int(dims[0]), height=int(dims[1]),
-        steps=int(raw_request.get("steps", 8)), seed=raw_request.get("seed"),
+        width=raw_request.get("width"), height=raw_request.get("height"),
+        steps=raw_request.get("steps"), seed=raw_request.get("seed"),
         guidance=raw_request.get("guidance"),
-        sampler=raw_request.get("sampler", "Euler a"),
+        sampler=raw_request.get("sampler"),
     )
     return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {})
 
@@ -894,13 +900,15 @@ def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
     src = source_image or {}
     src_b64 = src.get("bytes")
     png, provenance = e.render(
-        prompt, loras=loras, width=int(dims[0]), height=int(dims[1]),
-        steps=int(render_opts.get("steps", 8)), seed=render_opts.get("seed"),
-        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler", "Euler a"),
+        prompt, loras=loras,
+        width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
+        steps=render_opts.get("steps"), seed=render_opts.get("seed"),
+        guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler"),
         # i2i branch: present → render-from-pixels; absent → from scratch (e.render
-        # ignores reference_b64=None). strength only meaningful when a source is set.
+        # ignores reference_b64=None). strength only meaningful when a source is set;
+        # unset → OMITTED (forge's own denoise default wins), never a code-minted 0.55.
         reference_b64=src_b64,
-        reference_strength=float(strength) if (src_b64 and strength is not None) else 0.55,
+        reference_strength=strength if src_b64 else None,
     )
     if src_b64 and src.get("cid"):
         provenance = dict(provenance)
