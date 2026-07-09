@@ -1551,10 +1551,15 @@ class Eye:
                                         max_tokens=max_tokens)
 
         prompt = _strip_think(prompt)
-        dims = brief.get("dims")   # None → no code-minted default; forge's own dims win
+        # dims on /compose is the COMPOSER's canvas choice, NOT a render knob — it must
+        # ALWAYS be a valid [w,h] pair (Pool's ComposeResult.dims is required [u32;2];
+        # null breaks strict deserialize). This is a genuine composition decision the eye
+        # OWNS, so it picks the canvas when the brief is silent — distinct from the render
+        # sdapi params, which the eye omits so the forge decides. (Day 10: the omit-when-
+        # unset sweep is for RENDER params; the composer's canvas stays authoritative here.)
+        dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
         loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
-        return {"prompt": prompt, "loras": loras,
-                "dims": list(dims) if dims else None,
+        return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": compose_model or self.text_model}
 
     # ── compose2: the EXPERIMENT bench (Day 81) ───────────────────────────────
@@ -1653,10 +1658,11 @@ class Eye:
             gen_tokens = len(raw.split())
         tok_per_s = round(gen_tokens / gen_s, 2) if gen_s > 0 else 0.0
 
-        dims = brief.get("dims")   # None → no code-minted default; forge's own dims win
+        # composer's canvas choice — ALWAYS a valid [w,h] pair (never null; Pool's
+        # ComposeResult.dims is required). See the note in compose() above.
+        dims = brief.get("dims") or [1024, 1536]
         loras = brief.get("loras") or []
-        return {"prompt": prompt, "loras": loras,
-                "dims": list(dims) if dims else None,
+        return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": compose_model,
                 "tok_per_s": tok_per_s, "gen_tokens": gen_tokens,
                 "load_s": round(load_s, 2), "gen_s": round(gen_s, 2)}
