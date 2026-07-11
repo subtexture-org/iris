@@ -15,6 +15,11 @@ Routes:
   perception (generic, application-agnostic):
     GET  /health                  -> {ok, config_source, models, ready:{sam3,vl,embed,text}}
     POST /warmup                  -> {warmed, ready}  (load all models resident now)
+  neoforge/* (proxy to the ACTIVE render server — see neoforge_proxy; visibility per-route):
+    GET  /neoforge/internal/ping        -> upstream verbatim  (external: liveness pre-check)
+    POST /neoforge/internal/progress    -> upstream verbatim  (internal: Iris' render task-poll)
+    GET  /neoforge/sdapi/v1/sd-models   -> upstream verbatim  (external: checkpoint discovery)
+    GET  /neoforge/sdapi/v1/loras       -> upstream verbatim  (external: lora discovery)
     POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
     POST /see_embed  (image)      -> {<see fields>, vector:[...], dim}  (atomic see+embed)
     POST /embed      (image|text) -> {vector:[...], dim}
@@ -47,7 +52,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from . import config
 from .eye import Eye, SeePassError, RenderUnavailableError
@@ -295,6 +300,71 @@ def health():
             "text": e._text_llm is not None,      # compose / generate_text
         },
     }
+
+
+# ── neoforge/* : Iris' proxy layer to the ACTIVE render server ───────────────────
+# Every NeoForge sdapi call Iris uses gets a matching route here that mirrors the
+# upstream path and routes to whatever render server Iris is configured for. Pool/CoPIA
+# don't know which NeoForge that is — only Iris does — so this is how they reach it.
+# Visibility is per-route, INTERNAL BY DEFAULT (neoforge_proxy.SCOPES): a route is
+# externally reachable only if declared "external". See neoforge_proxy for the why.
+def _require_internal(request: Request, upstream_path: str):
+    """Gate: if a proxied path is internal-scoped, reject non-loopback callers. Iris
+    calls its own proxy from localhost; Pool/CoPIA on other hosts are external and only
+    reach paths declared 'external' (e.g. internal/ping)."""
+    from . import neoforge_proxy
+    if neoforge_proxy.scope(upstream_path) == "external":
+        return
+    host = request.client.host if request.client else None
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=404, detail="not found")   # 404, not 403 — don't advertise it
+
+
+def _proxy_response(status: int, body: bytes, ctype: str) -> Response:
+    """Relay NeoForge's status + body VERBATIM."""
+    return Response(content=body, status_code=status, media_type=ctype)
+
+
+@app.get("/neoforge/internal/ping")
+def neoforge_ping(request: Request):
+    """EXTERNAL — backend-liveness pre-check for Pool/CoPIA. Proxies the active render
+    server's /internal/ping verbatim (200 {} when up; 503 when unreachable — nothing to
+    relay). NB: 'up' ≠ 'Iris will serve you now' — Iris' gaze cycle is sequential; this
+    only reports the render backend's liveness, not Iris' own readiness."""
+    from . import neoforge_proxy
+    _require_internal(request, "internal/ping")
+    return _proxy_response(*neoforge_proxy.forward("internal/ping", method="GET"))
+
+
+@app.post("/neoforge/internal/progress")
+async def neoforge_progress(request: Request):
+    """INTERNAL — Iris' render task-poll loop reads its own task's state here. Proxies
+    the active render server's /internal/progress verbatim."""
+    from . import neoforge_proxy
+    _require_internal(request, "internal/progress")
+    raw = await request.body()
+    return _proxy_response(*neoforge_proxy.forward(
+        "internal/progress", method="POST", body=raw,
+        headers={"Content-Type": request.headers.get("content-type", "application/json")}))
+
+
+@app.get("/neoforge/sdapi/v1/sd-models")
+def neoforge_sd_models(request: Request):
+    """EXTERNAL — checkpoint discovery. CoPIA/Pool ask the ACTIVE render server what
+    models it has (so a caller can pick a valid checkpoint without knowing which server
+    Iris points at). Proxies /sdapi/v1/sd-models verbatim."""
+    from . import neoforge_proxy
+    _require_internal(request, "sdapi/v1/sd-models")
+    return _proxy_response(*neoforge_proxy.forward("sdapi/v1/sd-models", method="GET"))
+
+
+@app.get("/neoforge/sdapi/v1/loras")
+def neoforge_loras(request: Request):
+    """EXTERNAL — lora discovery. Same as sd-models: ask the active render server what
+    loras it has, verbatim. (sd_forge_lora extension route, same /sdapi namespace.)"""
+    from . import neoforge_proxy
+    _require_internal(request, "sdapi/v1/loras")
+    return _proxy_response(*neoforge_proxy.forward("sdapi/v1/loras", method="GET"))
 
 
 @app.get("/meminfo")

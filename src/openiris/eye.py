@@ -1131,15 +1131,13 @@ class Eye:
         dedicated copia: property — they ride as-is for the headless receipt)."""
         import base64
         import datetime as _dt
-        import json as _json          # info-blob parsing (the POST itself is _forge_post)
+        import json as _json          # info-blob parsing (submit itself is neoforge_proxy)
 
-        if render_url is None:
-            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
-        if timeout is None:
-            # ordering contract: MUST stay < the worker's reqwest timeout, else a WEDGED
-            # forge stacks zombie renders (see openiris.yml render.timeout_secs). Asserted
-            # at server startup; this is just the per-call resolve.
-            timeout = int(config.get("render", "timeout_secs") or 90)
+        # render_url / timeout are legacy params — the render POST now goes through
+        # neoforge_proxy, which resolves the ACTIVE render server itself (active_url) and
+        # uses NeoForge's task queue with NO timeout (a queued render is waiting its turn,
+        # not stuck). We accept the params for signature compatibility but no longer read
+        # a timeout here — the whole "eye times the forge out" model is gone.
 
         # normalize loras → {"name","strength"} (accept strings too)
         norm = []
@@ -1209,10 +1207,13 @@ class Eye:
                 print(f"openiris.render: i2i source-dims read failed ({type(_e).__name__}); "
                       f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
-        # POST via the shared forge client (the transient/terminal error taxonomy —
-        # the 503-bounce contract — lives in _forge_post, one place for every caller).
-        body = self._forge_post(endpoint, payload, render_url=render_url,
-                                timeout=timeout, what="render")
+        # Render through NeoForge's OWN task queue the front-end's way: neoforge_proxy
+        # mints a task id, submits with force_task_id, and polls /internal/progress to
+        # completion — NO timeout (a queued render is waiting its turn, not stuck). The
+        # proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
+        # unreachable/5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
+        from . import neoforge_proxy
+        body = neoforge_proxy.submit_and_poll(endpoint, payload, what="render")
 
         images = body.get("images") or []
         if not images:
