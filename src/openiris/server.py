@@ -564,13 +564,42 @@ async def render(req: dict = Body(...)):
     prompt = req.get("prompt")
     if not prompt or not str(prompt).strip():
         raise HTTPException(422, "render needs a non-empty `prompt`")
-    # TEMP DIAG (steps-not-honored, 2026-07-11): the LIVE render path is /compose+/render
-    # (NOT /run). Dump what actually arrives so we can see whether steps reaches THIS route
-    # and under what key. The route reads req.get("steps") (flat snake); copia sends
-    # render-steps (flat kebab) elsewhere — this proves what the /render caller sends.
-    print(f"render: keys={sorted(req.keys())} steps={req.get('steps')!r} "
-          f"render-steps={req.get('render-steps')!r} dims={req.get('dims')!r}", file=sys.stderr)
-    dims = req.get("dims")
+
+    # ── DUAL-READ (render-payload respec, 2026-07-11, docs/2026_07_11_RENDER_PAYLOAD_SPEC.md) ──
+    # copia is migrating to an sdapi-NATIVE payload (steps/cfg_scale/sampler_name/width/height
+    # scalars/...). During migration, /render reads sdapi-native if present, ELSE falls back to
+    # the OLD field names. This makes the cutover ORDER-INDEPENDENT: an old-shape ticket still
+    # renders via fallback, a new-shape ticket via native — any sequence of (copia cuts / eye
+    # flips / queue drains) is safe. No timing-coordinated flip (the failure class that birthed
+    # this respec). TEMPORARY — delete the .get(old) fallbacks once the queue holds only
+    # sdapi-native tickets and a real render is proven. NB: absent → None → omitted downstream
+    # (never null on the wire — steps:null 500-crashes NeoForge).
+    def _pick(native, old=None):
+        v = req.get(native)
+        return v if v is not None else (req.get(old) if old else None)
+
+    # width/height: sdapi-native SCALARS, else the old dims:[w,h] array.
+    _dims = req.get("dims")
+    width = _pick("width") if req.get("width") is not None else (_dims[0] if _dims else None)
+    height = _pick("height") if req.get("height") is not None else (_dims[1] if _dims else None)
+    steps      = _pick("steps")                                  # same name both shapes
+    cfg_scale  = _pick("cfg_scale")                              # same name both shapes
+    guidance   = _pick("distilled_cfg_scale", "guidance")        # native distilled_cfg_scale, old guidance
+    sampler    = _pick("sampler_name", "sampler")                # native sampler_name, old sampler
+    negative   = _pick("negative_prompt", "negative")            # native negative_prompt, old negative
+    seed       = _pick("seed")                                   # same
+    batch_size = _pick("batch_size")                             # native-only (no old equivalent)
+    scheduler  = _pick("scheduler")                              # native-only, NEW
+    n_iter     = _pick("n_iter")                                 # native-only, NEW
+
+    # TEMP DIAG (steps-not-honored / respec proof, 2026-07-11): dump the resolved sdapi values so
+    # a real UI render shows steps flip None→8 + the sdapi object byte-identical. Remove with the
+    # dual-read fallbacks once proven.
+    print(f"render: keys={sorted(req.keys())} steps={steps!r} cfg_scale={cfg_scale!r} "
+          f"distilled={guidance!r} sampler={sampler!r} scheduler={scheduler!r} "
+          f"w={width!r} h={height!r} seed={seed!r} batch={batch_size!r} n_iter={n_iter!r}",
+          file=sys.stderr)
+
     # OFFLOAD to a worker thread: the render blocks (NeoForge task-poll loop) for the
     # whole render (~100s). On the async event loop that would FREEZE every other route
     # (/health, /neoforge/* discovery) until the render finished — the task-#19 stall.
@@ -579,20 +608,25 @@ async def render(req: dict = Body(...)):
         lambda: eye().render(
             prompt,
             loras=req.get("loras"),
-            width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
-            steps=req.get("steps"),
-            seed=req.get("seed"),
-            guidance=req.get("guidance"),
-            negative=req.get("negative"),
-            sampler=req.get("sampler"),
+            width=int(width) if width is not None else None,
+            height=int(height) if height is not None else None,
+            steps=steps,
+            seed=seed,
+            guidance=guidance,
+            negative=negative,
+            sampler=sampler,
+            cfg_scale=cfg_scale,
+            batch_size=batch_size,
+            scheduler=scheduler,
+            n_iter=n_iter,
             reference_b64=req.get("reference_b64"),
-            reference_strength=req.get("reference_strength"),
+            reference_strength=_pick("denoising_strength", "reference_strength"),
             render_url=req.get("render_url"),
         ))
     return {"png_b64": _b64.b64encode(png).decode("ascii"),
-            # forge's RESOLVED dims (provenance) are authoritative; dims may be None now.
-            "width": int(provenance.get("width") or (dims[0] if dims else 0)),
-            "height": int(provenance.get("height") or (dims[1] if dims else 0)),
+            # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
+            "width": int(provenance.get("width") or (width or 0)),
+            "height": int(provenance.get("height") or (height or 0)),
             "provenance": provenance}
 
 

@@ -1105,6 +1105,7 @@ class Eye:
                seed: int | None = None, guidance: float | None = None,
                negative: str | None = None, sampler: str | None = None,
                cfg_scale: float | None = None, batch_size: int | None = None,
+               scheduler: str | None = None, n_iter: int | None = None,
                reference_b64: str | None = None, reference_strength: float | None = None,
                render_url: str | None = None, timeout: int | None = None) -> tuple[bytes, dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
@@ -1178,6 +1179,10 @@ class Eye:
             payload["cfg_scale"] = float(cfg_scale)
         if batch_size is not None:
             payload["batch_size"] = int(batch_size)
+        if scheduler is not None:
+            payload["scheduler"] = scheduler                   # sdapi-native (respec) — separate from sampler_name
+        if n_iter is not None:
+            payload["n_iter"] = int(n_iter)
         if negative:
             payload["negative_prompt"] = negative
         if seed is not None:
