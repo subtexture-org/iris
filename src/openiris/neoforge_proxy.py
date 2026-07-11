@@ -146,6 +146,35 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
 # ── the render task pattern (mint → submit-on-thread → poll → collect) ───────────
 _POLL_PERIOD_S = 0.5   # matches the front-end's progressbar.js refresh cadence
 
+# ONE render at a time — full stop (Rob, Day 11). Iris does NOT hold two renders in
+# flight to the render server. Before, the blocking synchronous render POST made Iris
+# STRUCTURALLY serial (the event loop was frozen for the whole render, so a 2nd request
+# couldn't even be processed). The task-poll + asyncio.to_thread offload removed that
+# accidental serialism → two renders could stack on the render server's GPU → OOM/crash
+# (a render server that never crashed on serial 50-step renders died once renders could
+# overlap). This lock restores the invariant EXPLICITLY: a render request that arrives
+# while a render is in flight is REJECTED (RenderUnavailableError → 503), and Pool
+# requeues it with no attempt burned (the bounce-without-burn contract). Iris never
+# queues internally — the queue belongs to Pool + the render server, not the eye.
+_render_in_flight = threading.Lock()
+
+
+def acquire_gpu_slot(what: str = "render") -> None:
+    """Claim the single render slot NON-BLOCKING for a forge-bound path that does NOT
+    go through submit_and_poll (i.e. upscale's _forge_post). Raises RenderUnavailableError
+    (→503, Pool requeues) if a render/upscale is already in flight. MUST be paired with
+    release_gpu_slot() in a finally. This is what keeps upscale from stacking GPU work on
+    the render server concurrently with a render — same invariant, same one lock."""
+    if not _render_in_flight.acquire(blocking=False):
+        raise RenderUnavailableError(
+            f"render already in flight — Iris runs one GPU job at a time; {what} rejected "
+            f"(Pool requeues, no burn)")
+
+
+def release_gpu_slot() -> None:
+    """Release the render slot claimed by acquire_gpu_slot()."""
+    _render_in_flight.release()
+
 
 def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> dict:
     """Render through NeoForge's task queue the front-end's way, and return NeoForge's
@@ -162,51 +191,62 @@ def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> di
 
     The submit thread is the source of truth for the RESULT bytes; the poll only tells
     us WHEN to collect, without blocking Iris on a raw socket for the whole FIFO wait.
+
+    ONE AT A TIME: acquires _render_in_flight NON-BLOCKING. If a render is already in
+    flight, this REJECTS immediately with RenderUnavailableError (→ 503 → Pool requeues,
+    no burn) rather than sending a 2nd render to the server. Iris never holds two.
     """
-    task_id = _mint_task_id()
-    payload = {**payload, "force_task_id": task_id}
-    body_bytes = _json.dumps(payload).encode()
-    headers = {"Content-Type": "application/json"}
+    if not _render_in_flight.acquire(blocking=False):
+        raise RenderUnavailableError(
+            f"render already in flight — Iris renders one at a time; {what} rejected "
+            f"(Pool requeues, no burn)")
+    try:
+        task_id = _mint_task_id()
+        payload = {**payload, "force_task_id": task_id}
+        body_bytes = _json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json"}
 
-    result: dict = {}
-    error: list[BaseException] = []
+        result: dict = {}
+        error: list[BaseException] = []
 
-    def _submit():
-        try:
-            # No socket timeout: the POST blocks in NeoForge's queue_lock through the
-            # queue wait + the render itself. That is exactly the wait we WANT to sit
-            # through now (it's not a hang).
-            status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
-                                       headers=headers, timeout=None)
-            if status >= 500:
-                error.append(RenderUnavailableError(
-                    f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}"))
-            elif status >= 400:
-                error.append(RuntimeError(f"forge {what} HTTP {status}: {raw.decode()[:200]}"))
-            else:
-                result.update(_json.loads(raw))
-        except BaseException as e:  # RenderUnavailableError from _request, or parse errors
-            error.append(e)
+        def _submit():
+            try:
+                # No socket timeout: the POST blocks in NeoForge's queue_lock through the
+                # queue wait + the render itself. That is exactly the wait we WANT to sit
+                # through now (it's not a hang).
+                status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
+                                           headers=headers, timeout=None)
+                if status >= 500:
+                    error.append(RenderUnavailableError(
+                        f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}"))
+                elif status >= 400:
+                    error.append(RuntimeError(f"forge {what} HTTP {status}: {raw.decode()[:200]}"))
+                else:
+                    result.update(_json.loads(raw))
+            except BaseException as e:  # RenderUnavailableError from _request, or parse errors
+                error.append(e)
 
-    t = threading.Thread(target=_submit, name=f"neoforge-{what}", daemon=True)
-    t.start()
+        t = threading.Thread(target=_submit, name=f"neoforge-{what}", daemon=True)
+        t.start()
 
-    # Poll our task's state until the submit thread reports done. We read ONLY our own
-    # task (need-to-know): the `completed` flag. Not queue depth, position, or ETA.
-    poll_body = _json.dumps({"id_task": task_id, "live_preview": False}).encode()
-    while t.is_alive():
-        try:
-            status, raw, _ = _request("internal/progress", method="POST",
-                                       body=poll_body, headers=headers, timeout=10.0)
-            if status < 400 and _json.loads(raw).get("completed"):
-                break
-        except RenderUnavailableError:
-            # A transient poll hiccup is not fatal — the submit thread holds the real
-            # outcome. Keep waiting for it rather than aborting a render in flight.
-            pass
-        time.sleep(_POLL_PERIOD_S)
+        # Poll our task's state until the submit thread reports done. We read ONLY our own
+        # task (need-to-know): the `completed` flag. Not queue depth, position, or ETA.
+        poll_body = _json.dumps({"id_task": task_id, "live_preview": False}).encode()
+        while t.is_alive():
+            try:
+                status, raw, _ = _request("internal/progress", method="POST",
+                                           body=poll_body, headers=headers, timeout=10.0)
+                if status < 400 and _json.loads(raw).get("completed"):
+                    break
+            except RenderUnavailableError:
+                # A transient poll hiccup is not fatal — the submit thread holds the real
+                # outcome. Keep waiting for it rather than aborting a render in flight.
+                pass
+            time.sleep(_POLL_PERIOD_S)
 
-    t.join()
-    if error:
-        raise error[0]
-    return result
+        t.join()
+        if error:
+            raise error[0]
+        return result
+    finally:
+        _render_in_flight.release()

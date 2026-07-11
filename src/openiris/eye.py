@@ -1303,9 +1303,17 @@ class Eye:
             "upscaler_1": upscaler,
             "image": base64.b64encode(png_bytes).decode(),
         }
-        # POST via the shared forge client (same transient/terminal taxonomy as render)
-        body = self._forge_post("/sdapi/v1/extra-single-image", payload,
-                                render_url=render_url, timeout=timeout, what="upscale")
+        # ONE GPU JOB AT A TIME (Rob, Day 11): upscale is forge-GPU work too, so it shares
+        # the render slot — claim it or 503 (Pool requeues). Without this, an upscale could
+        # run concurrently with a render → two GPU jobs on the render server → OOM/crash.
+        from . import neoforge_proxy
+        neoforge_proxy.acquire_gpu_slot("upscale")
+        try:
+            # POST via the shared forge client (same transient/terminal taxonomy as render)
+            body = self._forge_post("/sdapi/v1/extra-single-image", payload,
+                                    render_url=render_url, timeout=timeout, what="upscale")
+        finally:
+            neoforge_proxy.release_gpu_slot()
 
         img = body.get("image")
         if not img:

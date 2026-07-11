@@ -564,6 +564,12 @@ async def render(req: dict = Body(...)):
     prompt = req.get("prompt")
     if not prompt or not str(prompt).strip():
         raise HTTPException(422, "render needs a non-empty `prompt`")
+    # TEMP DIAG (steps-not-honored, 2026-07-11): the LIVE render path is /compose+/render
+    # (NOT /run). Dump what actually arrives so we can see whether steps reaches THIS route
+    # and under what key. The route reads req.get("steps") (flat snake); copia sends
+    # render-steps (flat kebab) elsewhere — this proves what the /render caller sends.
+    print(f"render: keys={sorted(req.keys())} steps={req.get('steps')!r} "
+          f"render-steps={req.get('render-steps')!r} dims={req.get('dims')!r}", file=sys.stderr)
     dims = req.get("dims")
     # OFFLOAD to a worker thread: the render blocks (NeoForge task-poll loop) for the
     # whole render (~100s). On the async event loop that would FREEZE every other route
@@ -731,6 +737,11 @@ async def run(pkg: dict = Body(...)):
     _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image")
                 if pkg.get(k)]
     print(f"run: mode={mode!r} origin={origin!r} fields={_present}", file=sys.stderr)
+    # TEMP DIAG (steps-not-honored, 2026-07-11): show the FULL top-level pkg keys + the
+    # render_opts contents, so we can see whether the caller's render-steps=8 arrives, and
+    # under what key/nesting. copia sends flat kebab render-steps top-level; the Door is
+    # supposed to re-nest → render_opts.steps. This proves where the value is (or isn't).
+    print(f"run: pkg_keys={sorted(pkg.keys())} render_opts={render_opts!r}", file=sys.stderr)
 
     if not mode:
         print("run: REJECT 400 — missing `mode`", file=sys.stderr)
