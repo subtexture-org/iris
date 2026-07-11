@@ -745,6 +745,57 @@ def _stamp_fields_from_brief(brief: dict) -> dict:
     return fields
 
 
+def _render_opts_from_pkg(pkg: dict) -> dict:
+    """DUAL-READ the render settings (respec, 2026-07-11) → the `render_opts` shape the
+    four render-producing handlers already consume. THE ONE seam-delete point.
+
+    copia's new payload rides as an OPAQUE sdapi-native dict at `pkg["render_payload"]`
+    (Door stores verbatim, worker forwards the whole payload blob → arrives here nested).
+    Its keys are sdapi-verbatim: {steps, cfg_scale, distilled_cfg_scale, width, height,
+    sampler_name, scheduler, seed, batch_size, n_iter, negative_prompt, loras}. The old
+    path is a flat `render_opts` dict with Iris' OWN spellings ({sampler, guidance, dims}).
+
+    Precedence (spec §Precedence): render_payload WINS when present (the complete forward
+    object); else fall back to render_opts; else {}. Order-INDEPENDENT — copia can cut over
+    whenever, this reads either shape (the migration-safety property, [[render-payload-sdapi-native]]).
+
+    This normalizes render_payload's native names into the render_opts keys the handlers +
+    _render() + eye.render() already read (sampler_name→sampler, distilled_cfg_scale→guidance,
+    negative_prompt→negative, width/height scalars→dims:[w,h]); every other native key is a
+    verbatim passthrough (cfg_scale/scheduler/n_iter/batch_size/steps/seed/loras) — those
+    already ride to eye.render() under their own names. NEVER mints a default for an absent
+    key (only-set-keys ride, [[feedback_no_mid_pipeline_defaults]]); no `null` is emitted
+    (a null steps 500-crashes NeoForge). i2i source-native-dims override still wins eye-side."""
+    # The worker forwards copia's payload blob to /run; render_payload arrives either as a
+    # TOP-LEVEL key of the /run body OR nested one level under a `payload` wrapper, depending
+    # on how the worker spreads the ticket. Read BOTH so the fix is correct regardless of the
+    # worker's nesting (removes a coordination round-trip; confirmed harmless either way).
+    rp = pkg.get("render_payload")
+    if not isinstance(rp, dict) or not rp:
+        nested = pkg.get("payload")
+        if isinstance(nested, dict):
+            rp = nested.get("render_payload")
+    if not isinstance(rp, dict) or not rp:
+        return pkg.get("render_opts") or {}
+    # sdapi-native → render_opts-shape. Copy only keys the payload actually SET (absent =
+    # sdapi's own default holds; never inject one here). Names Iris reads under an old
+    # spelling get mapped; everything else passes through verbatim (already sdapi-native).
+    opts: dict = {}
+    _RENAME = {"sampler_name": "sampler",
+               "distilled_cfg_scale": "guidance",
+               "negative_prompt": "negative"}
+    for k, v in rp.items():
+        if v is None:
+            continue                      # never carry a null forward (NeoForge 500 on null steps)
+        if k in ("width", "height"):
+            continue                      # folded into dims below (sdapi scalars → Iris' [w,h])
+        opts[_RENAME.get(k, k)] = v       # mapped name if Iris reads an old spelling, else verbatim
+    w, h = rp.get("width"), rp.get("height")
+    if w is not None and h is not None:
+        opts["dims"] = [int(w), int(h)]   # the handlers unpack dims[0/1]→width/height scalars
+    return opts
+
+
 @app.post("/run")
 async def run(pkg: dict = Body(...)):
     """The orchestrator endpoint — dispatch on `mode`, run the chain, return the §4
@@ -761,7 +812,10 @@ async def run(pkg: dict = Body(...)):
     mode = pkg.get("mode")
     origin = pkg.get("origin")
     soul_id = pkg.get("soul_id")
-    render_opts = pkg.get("render_opts") or {}
+    # DUAL-READ (respec, 2026-07-11): render_payload (sdapi-native, opaque copia blob) WINS;
+    # else the old flat render_opts. Normalized to the render_opts shape all four handlers +
+    # _render() already consume — the ONE seam-delete point. See _render_opts_from_pkg.
+    render_opts = _render_opts_from_pkg(pkg)
 
     # /run REQUEST log — the mode-dispatch instrument (the access log only shows the STATUS,
     # not WHICH mode arrived or WHY a 422 fired, so a producer sending the wrong mode was
@@ -771,11 +825,14 @@ async def run(pkg: dict = Body(...)):
     _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image")
                 if pkg.get(k)]
     print(f"run: mode={mode!r} origin={origin!r} fields={_present}", file=sys.stderr)
-    # TEMP DIAG (steps-not-honored, 2026-07-11): show the FULL top-level pkg keys + the
-    # render_opts contents, so we can see whether the caller's render-steps=8 arrives, and
-    # under what key/nesting. copia sends flat kebab render-steps top-level; the Door is
-    # supposed to re-nest → render_opts.steps. This proves where the value is (or isn't).
-    print(f"run: pkg_keys={sorted(pkg.keys())} render_opts={render_opts!r}", file=sys.stderr)
+    # TEMP DIAG (render_payload dual-read, 2026-07-11): show the FULL top-level pkg keys, the
+    # RAW render_payload (sdapi-native, as it arrived off the wire), and the NORMALIZED
+    # render_opts the handlers will consume. This is the eye-verified oracle for ticket
+    # 9690's RED repro: proves the native {steps:8, cfg_scale:1, sampler_name:Euler,
+    # scheduler:Simple, width/height} arrives AND lands in render_opts (not dropped to
+    # sdapi defaults). `payload=None` → old flat path took over.
+    print(f"run: pkg_keys={sorted(pkg.keys())} payload={pkg.get('render_payload')!r} "
+          f"render_opts={render_opts!r}", file=sys.stderr)
 
     if not mode:
         print("run: REJECT 400 — missing `mode`", file=sys.stderr)
@@ -915,6 +972,11 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
         steps=render_opts.get("steps"), seed=render_opts.get("seed"),
         guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler"),
+        # sdapi-native respec: forward the full native set (see _render). i2i dims are
+        # overridden source-native eye-side, but cfg_scale/scheduler/n_iter still ride.
+        cfg_scale=render_opts.get("cfg_scale"), scheduler=render_opts.get("scheduler"),
+        n_iter=render_opts.get("n_iter"), negative=render_opts.get("negative"),
+        batch_size=render_opts.get("batch_size"),
         reference_b64=src_b64,
         reference_strength=pkg.get("strength"),
     )
@@ -947,12 +1009,21 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     # forge's own defaults win (no code-minted 1024/8). dims is None when the caller sent none.
     dims = [raw_request["width"], raw_request["height"]] if (
         raw_request.get("width") and raw_request.get("height")) else None
+    # raw_request is an sdapi-native blob (the escape hatch) → map native field names to
+    # e.render's kwargs (sampler_name→sampler, distilled_cfg_scale→guidance,
+    # negative_prompt→negative), passing through only keys the caller SET (unset → OMIT,
+    # forge default holds). Accept the OLD spellings too for any legacy raw caller.
     png, provenance = e.render(
         prompt, loras=raw_request.get("loras"),
         width=raw_request.get("width"), height=raw_request.get("height"),
         steps=raw_request.get("steps"), seed=raw_request.get("seed"),
-        guidance=raw_request.get("guidance"),
-        sampler=raw_request.get("sampler"),
+        guidance=raw_request.get("distilled_cfg_scale", raw_request.get("guidance")),
+        sampler=raw_request.get("sampler_name", raw_request.get("sampler")),
+        cfg_scale=raw_request.get("cfg_scale"),
+        scheduler=raw_request.get("scheduler"),
+        n_iter=raw_request.get("n_iter"),
+        batch_size=raw_request.get("batch_size"),
+        negative=raw_request.get("negative_prompt", raw_request.get("negative")),
     )
     return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {})
 
@@ -1032,6 +1103,12 @@ def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
         width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
         steps=render_opts.get("steps"), seed=render_opts.get("seed"),
         guidance=render_opts.get("guidance"), sampler=render_opts.get("sampler"),
+        # sdapi-native respec (2026-07-11): forward the full native set. render_opts is
+        # normalized upstream (_render_opts_from_pkg), so these are present whenever copia
+        # sent them; absent → e.render OMITS (forge default holds, no code-minted value).
+        cfg_scale=render_opts.get("cfg_scale"), scheduler=render_opts.get("scheduler"),
+        n_iter=render_opts.get("n_iter"), negative=render_opts.get("negative"),
+        batch_size=render_opts.get("batch_size"),
         # i2i branch: present → render-from-pixels; absent → from scratch (e.render
         # ignores reference_b64=None). strength only meaningful when a source is set;
         # unset → OMITTED (forge's own denoise default wins), never a code-minted 0.55.
