@@ -46,6 +46,7 @@ signatures unchanged (copy-and-prove: zero engine rewrite).
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 import tempfile
 from pathlib import Path
@@ -564,19 +565,24 @@ async def render(req: dict = Body(...)):
     if not prompt or not str(prompt).strip():
         raise HTTPException(422, "render needs a non-empty `prompt`")
     dims = req.get("dims")
-    png, provenance = eye().render(
-        prompt,
-        loras=req.get("loras"),
-        width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
-        steps=req.get("steps"),
-        seed=req.get("seed"),
-        guidance=req.get("guidance"),
-        negative=req.get("negative"),
-        sampler=req.get("sampler"),
-        reference_b64=req.get("reference_b64"),
-        reference_strength=req.get("reference_strength"),
-        render_url=req.get("render_url"),
-    )
+    # OFFLOAD to a worker thread: the render blocks (NeoForge task-poll loop) for the
+    # whole render (~100s). On the async event loop that would FREEZE every other route
+    # (/health, /neoforge/* discovery) until the render finished — the task-#19 stall.
+    # to_thread keeps the loop free so Iris stays responsive DURING a render.
+    png, provenance = await asyncio.to_thread(
+        lambda: eye().render(
+            prompt,
+            loras=req.get("loras"),
+            width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
+            steps=req.get("steps"),
+            seed=req.get("seed"),
+            guidance=req.get("guidance"),
+            negative=req.get("negative"),
+            sampler=req.get("sampler"),
+            reference_b64=req.get("reference_b64"),
+            reference_strength=req.get("reference_strength"),
+            render_url=req.get("render_url"),
+        ))
     return {"png_b64": _b64.b64encode(png).decode("ascii"),
             # forge's RESOLVED dims (provenance) are authoritative; dims may be None now.
             "width": int(provenance.get("width") or (dims[0] if dims else 0)),
@@ -596,12 +602,14 @@ async def upscale(req: dict = Body(...)):
     import io as _io
     image_path = req["image_path"]
     src = open(image_path, "rb").read()
-    out = eye().upscale(
-        src,
-        scale=float(req.get("scale", 2.0)),
-        upscaler=req.get("upscaler", "ESRGAN"),
-        render_url=req.get("render_url"),
-    )
+    # OFFLOAD (see /render): upscale blocks on the forge → keep the event loop free.
+    out = await asyncio.to_thread(
+        lambda: eye().upscale(
+            src,
+            scale=float(req.get("scale", 2.0)),
+            upscaler=req.get("upscaler", "ESRGAN"),
+            render_url=req.get("render_url"),
+        ))
     w, h = Image.open(_io.BytesIO(out)).size
     return {"png_b64": _b64.b64encode(out).decode("ascii"),
             "width": int(w), "height": int(h)}
@@ -739,16 +747,21 @@ async def run(pkg: dict = Body(...)):
         raise HTTPException(422, f"unknown mode {mode!r} (known: {sorted(_MODES)})")
 
     e = eye()
+    # OFFLOAD the whole chain to a worker thread (see /render): every mode below blocks
+    # — render (NeoForge task-poll) + the MLX see/embed/segment tail. Running it on the
+    # async event loop would freeze /health and the /neoforge/* discovery routes for the
+    # full render (the task-#19 stall Selkie hit). to_thread keeps the loop responsive.
+    # (Renders stay serial from Pool's side, so no concurrent MLX calls race.)
     if mode == "compose_render_see":
-        return _run_compose_render_see(e, pkg, render_opts)
+        return await asyncio.to_thread(_run_compose_render_see, e, pkg, render_opts)
     if mode == "render_see":
-        return _run_render_see(e, pkg, render_opts)
+        return await asyncio.to_thread(_run_render_see, e, pkg, render_opts)
     if mode == "img2img":
-        return _run_img2img(e, pkg, render_opts)
+        return await asyncio.to_thread(_run_img2img, e, pkg, render_opts)
     if mode == "raw":
-        return _run_raw(e, pkg, render_opts)
+        return await asyncio.to_thread(_run_raw, e, pkg, render_opts)
     if mode in ("see_only", "recaption_embed"):
-        return _run_see_pixels(e, mode, pkg)
+        return await asyncio.to_thread(_run_see_pixels, e, mode, pkg)
     raise HTTPException(500, f"mode {mode!r} passed validation but has no handler")
 
 
