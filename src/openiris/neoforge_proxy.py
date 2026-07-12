@@ -24,22 +24,23 @@ VISIBILITY (internal by default): each proxied path declares a scope in SCOPES. 
     proxy route is NOT exposed unless you say so. This is Iris' access policy, distinct
     from NeoForge's own `/internal/` path naming (a coincidence of words, not the gate).
 
-RENDER TASK SYSTEM: Iris renders through NeoForge's OWN task queue the way its
-    front-end does — mint `task(<rand>)`, submit with `force_task_id`, poll
-    `/internal/progress` for `completed`. This is why there is NO render timeout: a
-    render that merely WAITS in NeoForge's FIFO (behind front-end tabs) is not stuck,
-    it's queued, and the poll simply keeps waiting. (A genuine "stuck render" guard is
-    intentionally UNBUILT until it actually occurs in real usage.)
+RENDER = ADD-TO-QUEUE + WAIT (Rob, 2026-07-12): NeoForge's sdapi txt2img/img2img is
+    SYNCHRONOUS — the POST blocks in the server's global `queue_lock` until the render is
+    done, then returns the image. The server does ALL the queueing: it FIFO-round-robins
+    Iris against every other caller (other renders AND open UI tabs) through that one lock.
+    So Iris just POSTs and waits — it gets the multi-caller fairness for FREE. There is NO
+    render timeout (a render WAITING its turn in the FIFO is queued, not stuck) and NO
+    progress poll (we don't draw a progress bar; we wait for the image). The old
+    force_task_id + `/internal/progress` poll was front-end ceremony (a browser forces an
+    id so it can poll its own progress bar) — removed; Iris is not a browser. (A genuine
+    "stuck render" guard stays UNBUILT until it actually occurs in real usage.)
 """
 from __future__ import annotations
 
 import http.client as _http_client
 import json as _json
-import random
-import string
 import sys
 import threading
-import time
 import urllib.error
 import urllib.request
 
@@ -189,14 +190,6 @@ def apply_family_defaults(payload: dict, *, is_i2i: bool) -> dict:
     return {**base, **payload}
 
 
-def _mint_task_id() -> str:
-    """A NeoForge task id in the front-end's format: task(<3× base36 chunk>). The eye
-    mints its OWN id (like the front-end's randomId in progressbar.js) so it knows the
-    id BEFORE submitting and can poll /internal/progress for it."""
-    chunk = lambda: "".join(random.choices(string.ascii_lowercase + string.digits, k=5))
-    return f"task({chunk()}{chunk()}{chunk()})"
-
-
 def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = None,
              headers: dict | None = None, timeout: float | None = None
              ) -> tuple[int, bytes, str]:
@@ -251,12 +244,11 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
     """PUBLIC proxy entrypoint for the routes: forward + relay verbatim. Thin wrapper
     over _request so the route layer stays declarative. Default 5s socket timeout suits
     the liveness/progress passthroughs; callers that need the no-timeout submit use
-    submit_and_poll instead of forward."""
+    submit_render instead of forward."""
     return _request(upstream_path, method=method, body=body, headers=headers, timeout=timeout)
 
 
-# ── the render task pattern (mint → submit-on-thread → poll → collect) ───────────
-_POLL_PERIOD_S = 0.5   # matches the front-end's progressbar.js refresh cadence
+# ── the render call: add-task-to-queue + wait for the image (no poll) ─────────────
 
 # ONE render at a time — full stop (Rob, Day 11). Iris does NOT hold two renders in
 # flight to the render server. Before, the blocking synchronous render POST made Iris
@@ -273,7 +265,7 @@ _render_in_flight = threading.Lock()
 
 def acquire_gpu_slot(what: str = "render") -> None:
     """Claim the single render slot NON-BLOCKING for a forge-bound path that does NOT
-    go through submit_and_poll (i.e. upscale's _forge_post). Raises RenderUnavailableError
+    go through submit_render (i.e. upscale's _forge_post). Raises RenderUnavailableError
     (→503, Pool requeues) if a render/upscale is already in flight. MUST be paired with
     release_gpu_slot() in a finally. This is what keeps upscale from stacking GPU work on
     the render server concurrently with a render — same invariant, same one lock."""
@@ -288,25 +280,39 @@ def release_gpu_slot() -> None:
     _render_in_flight.release()
 
 
-def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> dict:
-    """Render through NeoForge's task queue the front-end's way, and return NeoForge's
-    parsed JSON body (with `images`, `info`) — the SAME shape the old blocking POST
-    returned, so the render() caller is unchanged.
+def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict:
+    """Render: POST the request, WAIT for the finished image, return NeoForge's parsed
+    JSON body (`images`, `info`).
 
-    Flow:
-      1. Mint our own task_id; set force_task_id on the payload so NeoForge uses it.
-      2. Fire the render POST on a background thread — it blocks in NeoForge's
-         queue_lock until the render fully completes, then holds the parsed body.
-      3. Poll /internal/progress with our id until `completed` (no timeout — a queued
-         render is waiting its turn, not stuck).
-      4. Join the submit thread and return its body (or re-raise what it caught).
+    This is the whole thing — "add task to queue, wait until you get it back" (Rob,
+    2026-07-12). NeoForge's sdapi txt2img/img2img is SYNCHRONOUS: the POST blocks in the
+    server's global `queue_lock` (modules/call_queue.py) until the render completes, then
+    returns the image inline. The server does ALL the queueing for us: `add_task_to_queue`
+    (api.py, unconditional) puts our render in the FIFO `pending_tasks`, and `queue_lock`
+    round-robins us fairly against EVERY other caller — other sdapi renders AND open UI
+    tabs alike (one global lock). So a plain blocking POST participates in the exact
+    multi-caller round-robin the NeoForge UI shows; we get it for FREE by just waiting.
 
-    The submit thread is the source of truth for the RESULT bytes; the poll only tells
-    us WHEN to collect, without blocking Iris on a raw socket for the whole FIFO wait.
+    NO force_task_id, NO /internal/progress poll (removed 2026-07-12). Those were browser
+    ceremony we copied from the front-end: `force_task_id` only exists so a client can know
+    its id up-front to POLL its own progress bar, and the poll only draws that bar. Iris is
+    not a browser — it needs the final image, not a progress bar. The server names the task
+    itself (`create_task_id`) and queues it identically. Dropping the poll removed ~one
+    /internal/progress call every 0.5s per render (thousands of needless calls at the render
+    server) and the whole mint-id/force-id/poll-loop path — pure subtraction, same behavior.
 
-    ONE AT A TIME: acquires _render_in_flight NON-BLOCKING. If a render is already in
-    flight, this REJECTS immediately with RenderUnavailableError (→ 503 → Pool requeues,
-    no burn) rather than sending a 2nd render to the server. Iris never holds two.
+    Runs the blocking POST on a background thread and joins it — NOT to poll, just to keep
+    the POST off the event loop (the POST is pure HTTP, MLX-free, so a thread is safe here;
+    MLX never goes off the main thread). The thread holds the result; join returns it.
+
+    NO render timeout: a render WAITING its turn in NeoForge's FIFO (behind a UI tab or
+    another render) is queued, not stuck. `timeout=None` sits through the whole FIFO wait +
+    render — exactly what we want.
+
+    ONE AT A TIME: acquires _render_in_flight NON-BLOCKING. A render already in flight →
+    REJECT immediately (RenderUnavailableError → 503 → Pool requeues, no burn). Iris never
+    holds two — orthogonal to the server's own queue; this keeps Iris from stacking GPU
+    jobs at the render server (the OOM guard).
     """
     if not _render_in_flight.acquire(blocking=False):
         raise RenderUnavailableError(
@@ -320,8 +326,6 @@ def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> di
         # the fill happens in exactly one place. No-ops if /options was unreachable.
         is_i2i = bool(payload.get("init_images"))
         payload = apply_family_defaults(payload, is_i2i=is_i2i)
-        task_id = _mint_task_id()
-        payload = {**payload, "force_task_id": task_id}
         body_bytes = _json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
 
@@ -331,8 +335,7 @@ def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> di
         def _submit():
             try:
                 # No socket timeout: the POST blocks in NeoForge's queue_lock through the
-                # queue wait + the render itself. That is exactly the wait we WANT to sit
-                # through now (it's not a hang).
+                # FIFO wait + the render. That's the wait we WANT to sit through (not a hang).
                 status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
                                            headers=headers, timeout=None)
                 if status >= 500:
@@ -347,23 +350,7 @@ def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> di
 
         t = threading.Thread(target=_submit, name=f"neoforge-{what}", daemon=True)
         t.start()
-
-        # Poll our task's state until the submit thread reports done. We read ONLY our own
-        # task (need-to-know): the `completed` flag. Not queue depth, position, or ETA.
-        poll_body = _json.dumps({"id_task": task_id, "live_preview": False}).encode()
-        while t.is_alive():
-            try:
-                status, raw, _ = _request("internal/progress", method="POST",
-                                           body=poll_body, headers=headers, timeout=10.0)
-                if status < 400 and _json.loads(raw).get("completed"):
-                    break
-            except RenderUnavailableError:
-                # A transient poll hiccup is not fatal — the submit thread holds the real
-                # outcome. Keep waiting for it rather than aborting a render in flight.
-                pass
-            time.sleep(_POLL_PERIOD_S)
-
-        t.join()
+        t.join()   # wait for the finished image (no poll — the join IS the completion signal)
         if error:
             raise error[0]
         return result

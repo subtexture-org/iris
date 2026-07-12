@@ -1212,13 +1212,14 @@ class Eye:
                 print(f"openiris.render: i2i source-dims read failed ({type(_e).__name__}); "
                       f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
-        # Render through NeoForge's OWN task queue the front-end's way: neoforge_proxy
-        # mints a task id, submits with force_task_id, and polls /internal/progress to
-        # completion — NO timeout (a queued render is waiting its turn, not stuck). The
+        # Render: POST + wait for the image. NeoForge's sdapi is synchronous — the POST
+        # blocks in the server's queue_lock (which FIFO-round-robins us against UI tabs +
+        # other renders), then returns the image. NO timeout (a queued render is waiting
+        # its turn, not stuck), NO progress poll (the server queues us; we just wait). The
         # proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
         # unreachable/5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
         from . import neoforge_proxy
-        body = neoforge_proxy.submit_and_poll(endpoint, payload, what="render")
+        body = neoforge_proxy.submit_render(endpoint, payload, what="render")
 
         images = body.get("images") or []
         if not images:
