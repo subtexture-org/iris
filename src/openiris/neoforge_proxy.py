@@ -77,6 +77,118 @@ def active_url() -> str:
     return (config.get("render", "url") or "http://127.0.0.1:7860").rstrip("/")
 
 
+# ── family-default fill: read the render server's OWN /options recipe, apply to renders ──
+#
+# WHY (Rob + Selkie, 2026-07-12): the render server stores per-family default recipes
+# (settable in the NeoForge UI, e.g. "krea t2i = 8 steps / cfg 1 / Euler / Simple / 1024x1536")
+# in /sdapi/v1/options — but the sdapi RENDER path does NOT apply them. It falls back to the
+# pydantic schema defaults (steps=50, cfg=7, distilled=3.5, 512x512) — the "mess" that broke
+# conversational renders (a producer sends only a prompt → gets 50-step garbage). Iris is the
+# ultimate sdapi client + sees the loaded checkpoint + needs no CoPIA running, so IRIS fills
+# the gap: read the family recipe from /options (the render server's OWN authority — we COPY
+# nothing, we read live), overlay the client's render on top. Producers send just a prompt and
+# get a correct render; anyone overrides by sending explicit values (client value wins).
+#
+# PER-SERVER: /options is the ONLY source of truth and it's per-server. A different render
+# server (or a swapped checkpoint) has a different /options → different recipe, automatically.
+# NEVER read the forge SOURCE for the recipe — clxbox runs a different fork than any local
+# checkout; only the live /options knows this server's families/values.
+#
+# t2i vs i2i: the recipe differs by mode ({family}_t2i_* vs {family}_i2i_* — e.g. krea t2i
+# steps=8, i2i steps=9). A txt2img render fills from t2i; an img2img render fills from i2i.
+
+# /options key suffix (per {family}_{mode}_<suffix>) → sdapi render field name.
+_RECIPE_FIELD_MAP = {
+    "step":       "steps",
+    "cfg":        "cfg_scale",
+    "dcfg":       "distilled_cfg_scale",   # the UI's "Shift" for distilled/turbo models
+    "sampler":    "sampler_name",
+    "scheduler":  "scheduler",
+    "batch_size": "batch_size",
+    "width":      "width",
+    "height":     "height",
+}
+
+# Cache: {"family": <forge_preset>, "t2i": {sdapi_field: val}, "i2i": {...}}. Rebuilt on
+# startup and whenever the loaded checkpoint changes (a checkpoint swap = a new family).
+_recipe_cache: dict | None = None
+
+
+def _build_recipe(options: dict, family: str, mode: str) -> dict:
+    """Extract one mode's family recipe from a /options blob → {sdapi_field: value}.
+    Reads {family}_{mode}_<suffix> for each mapped suffix; skips any that's absent or a
+    sentinel-empty (0/'' = "not set on the server" → let the forge/sdapi default hold, do
+    NOT force it). Numeric step/dims coerced to int; cfg/dcfg to float; sampler/scheduler
+    left as strings."""
+    recipe: dict = {}
+    for suffix, field in _RECIPE_FIELD_MAP.items():
+        key = f"{family}_{mode}_{suffix}"
+        if key not in options:
+            continue
+        val = options[key]
+        # 0 / '' in /options means "unset on the server" (e.g. dims before the UI sliders
+        # were set) — skip it so we never inject a 0-dim or a blank sampler.
+        if val is None or val == "" or (isinstance(val, (int, float)) and val == 0):
+            continue
+        if field in ("steps", "width", "height", "batch_size"):
+            recipe[field] = int(val)
+        elif field in ("cfg_scale", "distilled_cfg_scale"):
+            recipe[field] = float(val)
+        else:
+            recipe[field] = val
+    return recipe
+
+
+def refresh_recipes(*, force: bool = False) -> dict | None:
+    """Read the active render server's /options and cache the loaded family's t2i + i2i
+    recipes. Returns the cache (or None if /options is unreachable — fill then no-ops, the
+    render still goes through with whatever the caller sent). Cheap; call at startup and
+    when the loaded checkpoint may have changed. `force` re-reads even if cached."""
+    global _recipe_cache
+    if _recipe_cache is not None and not force:
+        return _recipe_cache
+    try:
+        status, raw, _ = _request("sdapi/v1/options", method="GET", timeout=8.0)
+        if status >= 400:
+            print(f"neoforge-recipe: /options HTTP{status} — fill disabled this cycle",
+                  file=sys.stderr)
+            return _recipe_cache
+        options = _json.loads(raw)
+    except (RenderUnavailableError, ValueError) as e:
+        print(f"neoforge-recipe: /options unreachable ({type(e).__name__}) — fill disabled",
+              file=sys.stderr)
+        return _recipe_cache
+    family = options.get("forge_preset")
+    if not family:
+        print("neoforge-recipe: no forge_preset in /options — fill disabled", file=sys.stderr)
+        return _recipe_cache
+    _recipe_cache = {
+        "family": family,
+        "checkpoint": options.get("sd_model_checkpoint"),
+        "t2i": _build_recipe(options, family, "t2i"),
+        "i2i": _build_recipe(options, family, "i2i"),
+    }
+    print(f"neoforge-recipe: family={family!r} checkpoint={_recipe_cache['checkpoint']!r} "
+          f"t2i={_recipe_cache['t2i']} i2i={_recipe_cache['i2i']}", file=sys.stderr)
+    return _recipe_cache
+
+
+def apply_family_defaults(payload: dict, *, is_i2i: bool) -> dict:
+    """Overlay the caller's render ON TOP of the loaded family's recipe (Rob's design):
+    final = {**recipe_base, **caller_provided_keys}. Absence → the family default fills;
+    any key the CALLER sent wins (presence is the signal — an explicit 0/`` from the caller
+    is respected, since it's in the payload). Picks the t2i or i2i recipe by mode. If the
+    recipe cache is empty (/options was unreachable), returns the payload unchanged — the
+    render still runs with whatever the caller sent (no worse than today)."""
+    cache = refresh_recipes()
+    if not cache:
+        return payload
+    base = cache["i2i"] if is_i2i else cache["t2i"]
+    # {**base, **payload}: the caller's keys (whatever they sent, including explicit values)
+    # override the family base; base fills only the keys the caller OMITTED entirely.
+    return {**base, **payload}
+
+
 def _mint_task_id() -> str:
     """A NeoForge task id in the front-end's format: task(<3× base36 chunk>). The eye
     mints its OWN id (like the front-end's randomId in progressbar.js) so it knows the
@@ -201,6 +313,13 @@ def submit_and_poll(endpoint: str, payload: dict, *, what: str = "render") -> di
             f"render already in flight — Iris renders one at a time; {what} rejected "
             f"(Pool requeues, no burn)")
     try:
+        # FILL family defaults from the render server's own /options recipe (Rob+Selkie,
+        # 2026-07-12): overlay the caller's render on top of the loaded family's recipe so a
+        # bare {prompt} gets steps/cfg/sampler/scheduler/dims/etc. filled, caller values win.
+        # i2i vs t2i by init_images presence. This is THE one funnel every render passes, so
+        # the fill happens in exactly one place. No-ops if /options was unreachable.
+        is_i2i = bool(payload.get("init_images"))
+        payload = apply_family_defaults(payload, is_i2i=is_i2i)
         task_id = _mint_task_id()
         payload = {**payload, "force_task_id": task_id}
         body_bytes = _json.dumps(payload).encode()

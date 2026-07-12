@@ -208,6 +208,16 @@ def _boot_load_models():
     except Exception as ex:
         print(f"  openiris.boot: memlog sampler not started "
               f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
+    # WARM the family-default recipe cache from the render server's /options (Rob+Selkie,
+    # 2026-07-12): read the loaded family's t2i/i2i recipe so bare {prompt} renders get the
+    # right steps/cfg/sampler/dims filled. Best-effort — if the render server is down at boot,
+    # the fill lazily reads /options on the first render instead (never wedges boot).
+    try:
+        from . import neoforge_proxy
+        neoforge_proxy.refresh_recipes(force=True)
+    except Exception as ex:
+        print(f"  openiris.boot: recipe warm skipped "
+              f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
 
 
 # ── helper: resolve image input (upload OR server path) to a readable path ─────
