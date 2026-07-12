@@ -949,12 +949,13 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     prompt is the caller's exact diffusion string.
 
     Two callers, ONE lane:
-      • direct-prompt (#127): a bare prompt string, no brief.
-      • DIRECT-CHEVRON: the SAME package shape as compose_render_see (brief carries
-        chevron_raw + scene_fields for the STAMP), just with a ready `prompt` — Pool
-        expanded the chevron to the diffusion string itself, so we DON'T compose it, but
-        we stamp the chevron to XMP EXACTLY like the composed lane. Direct-chevron =
-        composed-chevron minus the compose() call — same brief, same stamp, verbatim prompt.
+      • direct-prompt (#127): a bare prompt string, no chevron/scene_fields.
+      • DIRECT-CHEVRON: Pool EXPANDED the chevron → the diffusion prompt UPSTREAM (before the
+        Door), so `prompt` is already the finished string — we render it verbatim, NO compose,
+        Iris stays chevron-blind. The stamp data rides TOP-LEVEL (W4R3Z-confirmed wire, not a
+        brief): pkg["chevron"] = raw chevron → chevronString; pkg["scene_fields"] → spread onto
+        XMP identically to composed. Direct-chevron = composed-chevron minus compose(): same
+        chevronString + scene_fields stamp, but the prompt is pre-expanded not composed.
 
     i2i-as-field (§1): an optional i2i_source_img (Pool deref'd → source_image.bytes)
     turns this into render-from-pixels with the verbatim prompt — no separate mode."""
@@ -966,11 +967,15 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims,
                               render_opts, source_image, pkg.get("strength"))
     # STAMP the chevron + scene_fields exactly like compose_render_see — the ONLY difference
-    # between the lanes is that we skipped compose(). If a brief rode along (direct-chevron),
-    # its chevron_raw → chevronString + scene_fields land in XMP; a bare direct-prompt has no
-    # brief → {} (nothing to stamp), same as before. Same _stamp_fields_from_brief helper.
-    brief = pkg.get("brief")
-    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
+    # between the lanes is that we skipped compose(). Direct-chevron carries the stamp data at
+    # the TOP LEVEL of the package (NOT in a brief — W4R3Z-confirmed wire shape, serve.rs
+    # fold_input_fields + flat to_package): pkg["chevron"] = raw chevron string (literal, not
+    # renamed) → chevronString; pkg["scene_fields"] = the scene object (depicts/place/
+    # chevronDirection/…, chevron-derived on the direct path) → spread onto XMP identically to
+    # composed. A bare direct-PROMPT has neither → {} (nothing to stamp), same as before.
+    stamp_fields = dict(pkg.get("scene_fields") or {})
+    if pkg.get("chevron"):
+        stamp_fields["chevronString"] = pkg["chevron"]
     return _assemble_render_bundle(e, "render_see", png, provenance, stamp_fields, dims, {})
 
 
