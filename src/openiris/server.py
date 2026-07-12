@@ -946,7 +946,15 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
 
 def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     """render(prompt) VERBATIM → stamp → see+embed → segment → pose. NO compose — the
-    prompt is the caller's exact diffusion string (the direct-prompt lane, #127).
+    prompt is the caller's exact diffusion string.
+
+    Two callers, ONE lane:
+      • direct-prompt (#127): a bare prompt string, no brief.
+      • DIRECT-CHEVRON: the SAME package shape as compose_render_see (brief carries
+        chevron_raw + scene_fields for the STAMP), just with a ready `prompt` — Pool
+        expanded the chevron to the diffusion string itself, so we DON'T compose it, but
+        we stamp the chevron to XMP EXACTLY like the composed lane. Direct-chevron =
+        composed-chevron minus the compose() call — same brief, same stamp, verbatim prompt.
 
     i2i-as-field (§1): an optional i2i_source_img (Pool deref'd → source_image.bytes)
     turns this into render-from-pixels with the verbatim prompt — no separate mode."""
@@ -957,7 +965,13 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     source_image = pkg.get("source_image")
     png, provenance = _render(e, prompt, render_opts.get("loras") or [], dims,
                               render_opts, source_image, pkg.get("strength"))
-    return _assemble_render_bundle(e, "render_see", png, provenance, {}, dims, {})
+    # STAMP the chevron + scene_fields exactly like compose_render_see — the ONLY difference
+    # between the lanes is that we skipped compose(). If a brief rode along (direct-chevron),
+    # its chevron_raw → chevronString + scene_fields land in XMP; a bare direct-prompt has no
+    # brief → {} (nothing to stamp), same as before. Same _stamp_fields_from_brief helper.
+    brief = pkg.get("brief")
+    stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
+    return _assemble_render_bundle(e, "render_see", png, provenance, stamp_fields, dims, {})
 
 
 def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
