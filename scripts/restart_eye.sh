@@ -11,8 +11,12 @@
 # — batch multiple changes into ONE restart.
 set -euo pipefail
 
-IRIS_DIR="${IRIS_DIR:-/Users/rob/repos/shoresinger/openiris}"
-IRIS_LOG="${IRIS_LOG:-/Users/rob/repos/shoresinger/copia/.openiris.log}"
+IRIS_DIR="${IRIS_DIR:-/Users/rob/repos/repolex-ai/iris}"
+# Log in ~/.iris (runtime dir, OUTSIDE the repo — logs don't belong in code). Robust to
+# repo moves + the copia/ reorg that vanished the old copia/.openiris.log (2026-07-16).
+# Created below if missing. Override with $IRIS_LOG.
+IRIS_LOG="${IRIS_LOG:-$HOME/.iris/iris.log}"
+mkdir -p "$(dirname "$IRIS_LOG")"
 PORT=1215
 
 port_held() { lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; }

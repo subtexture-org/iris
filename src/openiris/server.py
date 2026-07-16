@@ -17,7 +17,6 @@ Routes:
     POST /warmup                  -> {warmed, ready}  (load all models resident now)
   neoforge/* (proxy to the ACTIVE render server — see neoforge_proxy; visibility per-route):
     GET  /neoforge/internal/ping        -> upstream verbatim  (external: liveness pre-check)
-    POST /neoforge/internal/progress    -> upstream verbatim  (internal: Iris' render task-poll)
     GET  /neoforge/sdapi/v1/sd-models   -> upstream verbatim  (external: checkpoint discovery)
     GET  /neoforge/sdapi/v1/loras       -> upstream verbatim  (external: lora discovery)
     POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
@@ -346,18 +345,6 @@ def neoforge_ping(request: Request):
     return _proxy_response(*neoforge_proxy.forward("internal/ping", method="GET"))
 
 
-@app.post("/neoforge/internal/progress")
-async def neoforge_progress(request: Request):
-    """INTERNAL — Iris' render task-poll loop reads its own task's state here. Proxies
-    the active render server's /internal/progress verbatim."""
-    from . import neoforge_proxy
-    _require_internal(request, "internal/progress")
-    raw = await request.body()
-    return _proxy_response(*neoforge_proxy.forward(
-        "internal/progress", method="POST", body=raw,
-        headers={"Content-Type": request.headers.get("content-type", "application/json")}))
-
-
 @app.get("/neoforge/sdapi/v1/sd-models")
 def neoforge_sd_models(request: Request):
     """EXTERNAL — checkpoint discovery. CoPIA/Pool ask the ACTIVE render server what
@@ -517,14 +504,11 @@ async def move(text: str = Form(...), frames: int = Form(60),
 @app.post("/see_pose")
 async def see_pose(image: Optional[UploadFile] = File(None),
                    image_path: Optional[str] = Form(None),
-                   detector: str = Form("dw_openpose_full"),
-                   res: int = Form(512),
-                   with_keypoints: bool = Form(True),
-                   render_url: Optional[str] = Form(None)):
-    """image → OpenPose skeleton PNG (b64) + BODY_25 keypoints."""
+                   with_keypoints: bool = Form(True)):
+    """image → skeleton PNG (b64) + COCO-WholeBody-133 keypoints. Runs LOCAL RTMW
+    (rtmlib/onnxruntime) in-process — fully on-device, no forge dependency."""
     async with _TempImage(image, image_path) as p:
-        return eye().see_pose(str(p), detector=detector, res=res,
-                              with_keypoints=with_keypoints, render_url=render_url)
+        return eye().see_pose(str(p), with_keypoints=with_keypoints)
 
 
 @app.post("/generate_text")
@@ -630,7 +614,6 @@ async def render(req: dict = Body(...)):
         n_iter=n_iter,
         reference_b64=req.get("reference_b64"),
         reference_strength=_pick("denoising_strength", "reference_strength"),
-        render_url=req.get("render_url"),
     )
     return {"png_b64": _b64.b64encode(png).decode("ascii"),
             # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
@@ -643,9 +626,10 @@ async def render(req: dict = Body(...)):
 async def upscale(req: dict = Body(...)):
     """PNG → upscaled PNG via the forge's learned upscaler (no diffusion). Fills the
     idle GPU window the PoolRenderQueue freed up (Day 81). Body: {image_path, scale?,
-    upscaler?, render_url?}. Same-box: pass a path, the eye reads it. Returns
-    {png_b64, width, height} of the upscaled image. The CALLER writes the sidecar
-    (the eye returns, the caller writes — the /embed contract)."""
+    upscaler?}. Same-box: pass a path, the eye reads it. Returns {png_b64, width, height}
+    of the upscaled image. The CALLER writes the sidecar (the eye returns, the caller
+    writes — the /embed contract). The active render server is resolved by neoforge_proxy
+    (THE ONE sdapi interface) — no per-call URL override."""
     import base64 as _b64
     from PIL import Image
     import io as _io
@@ -657,7 +641,6 @@ async def upscale(req: dict = Body(...)):
         src,
         scale=float(req.get("scale", 2.0)),
         upscaler=req.get("upscaler", "ESRGAN"),
-        render_url=req.get("render_url"),
     )
     w, h = Image.open(_io.BytesIO(out)).size
     return {"png_b64": _b64.b64encode(out).decode("ascii"),

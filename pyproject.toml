@@ -43,6 +43,10 @@ dependencies = [
 
 [project.optional-dependencies]
 segment = ["opencv-python==4.13.0.92"]  # SAM3 polygon extraction (sam3 itself is hub/path-installed)
+pose = [
+    "onnxruntime>=1.27.0",
+    "rtmlib>=0.0.15",
+]
 
 [project.scripts]
 openiris = "openiris.server:main"

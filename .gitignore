@@ -9,3 +9,6 @@ motion_out/
 *.npz
 openiris.yml
 scratch/
+
+# runtime log (lives in ~/.iris, never in the repo)
+.openiris.log

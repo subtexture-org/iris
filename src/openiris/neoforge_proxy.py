@@ -1,4 +1,28 @@
-"""neoforge_proxy — Iris' single routing layer to the active NeoForge render server.
+"""neoforge_proxy — THE ONE AND ONLY interface Iris uses to talk to NeoForge (sdapi).
+
+⚠️ THIS IS THE SOLE sdapi INTERFACE FOR THE WHOLE SYSTEM (Rob, 2026-07-12). ⚠️
+    EVERY call from Iris to the render server — render, img2img, upscale, and every read
+    (options/sd-models/loras/…) — goes THROUGH THIS MODULE. There is no second door.
+    Nothing else in the codebase may open a socket / POST to the forge (no raw urllib, no
+    requests, no `_forge_post`-style per-caller client). This is the structure of the
+    system, not one option among several. (Pose is NO LONGER a forge caller — it runs
+    LOCAL via RTMW/onnxruntime as of 2026-07-16; the forge DWPose path was removed.)
+
+    WHY it's the only door, and the scar that made it law: pose (/controlnet/detect) used
+    to POST raw urllib, bypassing this module AND the one-GPU guard entirely. A pose could
+    land a 2nd GPU job on the render box concurrently with a render → OOM (the clxbox
+    crash, un-diagnosable for ~2 days precisely BECAUSE we believed a guard covered us
+    while a hole let calls around it). A guard you can bypass is a half-wall — worse than
+    none, because it hides the breach. The fix is not "patch the hole" but "remove the
+    ability to make a second door": all forge traffic funnels here, so forgetting the
+    guard / the queue / the URL resolution is no longer a mistake the code can express.
+    (Pose has since moved off the forge ENTIRELY — even better than funneling it.)
+
+    THE GPU FUNNEL: every GPU-bound forge call goes through submit_gpu_job() (render/
+    img2img/upscale). The one-GPU guard lives INSIDE it — impossible to bypass.
+    Reads (GET options/sd-models/loras) go through forward(). Both sit on the ONE urllib
+    chokepoint, _request(). If you need to reach the forge and none of these fits, EXTEND
+    this module — do NOT open a socket elsewhere.
 
 WHY THIS EXISTS
     Pool and CoPIA don't know WHICH NeoForge instance Iris is pointed at (clxbox
@@ -52,12 +76,12 @@ from .eye import RenderUnavailableError
 # "external" → Pool/CoPIA may call it through Iris. "internal" → Iris-only.
 # INTERNAL IS THE DEFAULT: a path not listed here is treated as internal (see scope()).
 SCOPES: dict[str, str] = {
-    "internal/ping":      "external",   # backend-liveness pre-check for Pool/CoPIA
-    "internal/progress":  "internal",   # Iris' render task-poll loop only
-    "sdapi/v1/txt2img":   "internal",   # the render POST — Iris submits its own tickets
-    "sdapi/v1/img2img":   "internal",   # i2i render POST — same
-    "sdapi/v1/sd-models": "external",   # checkpoint discovery — CoPIA/Pool ask what the active server has
-    "sdapi/v1/loras":     "external",   # lora discovery — same (sd_forge_lora extension route, same /sdapi ns)
+    "internal/ping":               "external",  # backend-liveness pre-check for Pool/CoPIA
+    "sdapi/v1/txt2img":            "internal",  # the render POST — Iris submits its own tickets
+    "sdapi/v1/img2img":            "internal",  # i2i render POST — same
+    "sdapi/v1/extra-single-image": "internal",  # upscale (learned, no diffusion) — GPU job, guarded
+    "sdapi/v1/sd-models":          "external",  # checkpoint discovery — CoPIA/Pool ask what the active server has
+    "sdapi/v1/loras":              "external",  # lora discovery — same (sd_forge_lora extension route, same /sdapi ns)
 }
 
 _TRANSIENT = (urllib.error.URLError, TimeoutError,
@@ -197,22 +221,21 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
     content_type) whenever NeoForge ANSWERS — any status, verbatim. Raises
     RenderUnavailableError only when there is no upstream response at all.
 
-    `timeout` is the socket timeout for THIS single call. The liveness/progress polls
-    pass a small one (a single poll should answer fast); the render SUBMIT passes None
-    (it blocks in NeoForge's queue_lock for the whole render — that's not a hang, and
-    the whole point is that Iris no longer times renders out).
+    `timeout` is the socket timeout for THIS single call. The liveness ping + info reads
+    pass a small one (they should answer fast); a GPU submit passes None (it blocks in
+    NeoForge's queue_lock for the whole job — that's not a hang, and the whole point is
+    that Iris no longer times renders out).
 
-    THE ONE LOG SITE: every NeoForge request — HTTP-route or in-process, ping/progress
-    or render — funnels through here, so one grep (`neoforge-req`) shows all backend
-    traffic in one place with elapsed + outcome (the diagnostic we lacked when a wall-
-    clock number was really queue-wait). Progress polls are chatty, so they log only on
-    a non-2xx/error, not every 500ms tick."""
+    THE ONE LOG SITE + THE ONE SOCKET: every NeoForge request — HTTP-route or in-process,
+    ping/info or render/upscale/pose — funnels through here (this is the single urllib
+    call in the whole system). One grep (`neoforge-req`) shows all backend traffic in one
+    place with elapsed + outcome (the diagnostic we lacked when a wall-clock number was
+    really queue-wait)."""
     import datetime as _dt
     import time as _time
 
     base = active_url()
     url = base + "/" + upstream_path.strip("/")
-    is_poll = upstream_path.strip("/") == "internal/progress"
 
     def _log(outcome: str, elapsed: float):
         ts = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds")
@@ -224,8 +247,7 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = resp.read()
-            if not (is_poll and 200 <= resp.status < 300):   # skip the quiet poll ticks
-                _log(f"HTTP{resp.status}", _time.monotonic() - t0)
+            _log(f"HTTP{resp.status}", _time.monotonic() - t0)
             return resp.status, payload, resp.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
         # NeoForge answered with an error status → proxy its EXACT code + body
@@ -263,12 +285,28 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
 _render_in_flight = threading.Lock()
 
 
-def acquire_gpu_slot(what: str = "render") -> None:
-    """Claim the single render slot NON-BLOCKING for a forge-bound path that does NOT
-    go through submit_render (i.e. upscale's _forge_post). Raises RenderUnavailableError
-    (→503, Pool requeues) if a render/upscale is already in flight. MUST be paired with
-    release_gpu_slot() in a finally. This is what keeps upscale from stacking GPU work on
-    the render server concurrently with a render — same invariant, same one lock."""
+def acquire_gpu_slot(what: str = "render", *, block: bool = False,
+                     wait_timeout: float = 30.0) -> None:
+    """Claim the single GPU slot for a forge-bound path that does NOT go through
+    submit_render directly (upscale). MUST be paired with release_gpu_slot() in a finally.
+    This is the one invariant that keeps a second GPU job from stacking on the render
+    server concurrently with a render (the OOM guard) — same lock renders use.
+
+    Two contention policies:
+    - block=False (DEFAULT, render/upscale): NON-BLOCKING. Slot busy → raise
+      RenderUnavailableError immediately (→503, Pool requeues the whole job, no burn).
+      Right for a full render/upscale — there's nothing to salvage, requeue it.
+    - block=True (pose): WAIT up to wait_timeout for the slot, then run. Right for pose,
+      which runs in the perception tail AFTER the image already exists — we don't want to
+      silently drop the skeleton just because a later render grabbed the GPU. Bounded wait
+      (~one render); on timeout, raise RenderUnavailableError so the caller's best-effort
+      contract (see_pose → {}) still holds rather than hanging /run forever."""
+    if block:
+        if not _render_in_flight.acquire(blocking=True, timeout=wait_timeout):
+            raise RenderUnavailableError(
+                f"GPU slot busy > {wait_timeout:.0f}s — {what} gave up waiting "
+                f"(best-effort, no burn)")
+        return
     if not _render_in_flight.acquire(blocking=False):
         raise RenderUnavailableError(
             f"render already in flight — Iris runs one GPU job at a time; {what} rejected "
@@ -280,52 +318,47 @@ def release_gpu_slot() -> None:
     _render_in_flight.release()
 
 
-def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict:
-    """Render: POST the request, WAIT for the finished image, return NeoForge's parsed
-    JSON body (`images`, `info`).
+def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
+                   block: bool = False, wait_timeout: float = 45.0,
+                   timeout: float | None = None) -> dict:
+    """THE ONE FUNNEL for every GPU-bound forge call — render, img2img, upscale, pose.
+    POST the request, WAIT for the finished result, return NeoForge's parsed JSON body.
 
-    This is the whole thing — "add task to queue, wait until you get it back" (Rob,
-    2026-07-12). NeoForge's sdapi txt2img/img2img is SYNCHRONOUS: the POST blocks in the
-    server's global `queue_lock` (modules/call_queue.py) until the render completes, then
-    returns the image inline. The server does ALL the queueing for us: `add_task_to_queue`
-    (api.py, unconditional) puts our render in the FIFO `pending_tasks`, and `queue_lock`
-    round-robins us fairly against EVERY other caller — other sdapi renders AND open UI
-    tabs alike (one global lock). So a plain blocking POST participates in the exact
-    multi-caller round-robin the NeoForge UI shows; we get it for FREE by just waiting.
+    This exists so the ONE-GPU-JOB guard lives in exactly ONE place and is IMPOSSIBLE to
+    bypass. Before (Day 11), each forge-GPU call site held the guard itself (upscale) or —
+    the bug that birthed this — FORGOT it entirely (pose POSTed raw urllib, unguarded →
+    stacked a 2nd GPU job on a live render → clxbox OOM). Making the guard a wrap-it-
+    yourself step at each call site is fragile: the next call can forget too. So now every
+    GPU-bound forge call goes THROUGH here; there is no other way to POST GPU work. Forgetting
+    the guard is no longer a mistake you can make. (Rob, 2026-07-12: "I don't trust this guard,
+    it had such a huge hole" — the fix is to remove the ability to bypass it, not patch holes.)
 
-    NO force_task_id, NO /internal/progress poll (removed 2026-07-12). Those were browser
-    ceremony we copied from the front-end: `force_task_id` only exists so a client can know
-    its id up-front to POLL its own progress bar, and the poll only draws that bar. Iris is
-    not a browser — it needs the final image, not a progress bar. The server names the task
-    itself (`create_task_id`) and queues it identically. Dropping the poll removed ~one
-    /internal/progress call every 0.5s per render (thousands of needless calls at the render
-    server) and the whole mint-id/force-id/poll-loop path — pure subtraction, same behavior.
+    "Add task to queue, wait until you get it back": NeoForge's sdapi is SYNCHRONOUS — the
+    POST blocks in the server's global `queue_lock` (modules/call_queue.py) until the job
+    completes, then returns inline. `add_task_to_queue` (api.py) puts us in the FIFO
+    `pending_tasks`; `queue_lock` round-robins us fairly against EVERY other caller (other
+    sdapi calls AND open UI tabs — one global lock). So a plain blocking POST participates in
+    the exact multi-caller round-robin the UI shows; free, just by waiting. NO force_task_id,
+    NO /internal/progress poll (removed 2026-07-12 — browser ceremony; the server names the
+    task itself via create_task_id and queues it identically).
 
-    Runs the blocking POST on a background thread and joins it — NOT to poll, just to keep
-    the POST off the event loop (the POST is pure HTTP, MLX-free, so a thread is safe here;
-    MLX never goes off the main thread). The thread holds the result; join returns it.
+    Runs the blocking POST on a daemon thread + joins — NOT to poll, just to keep the POST off
+    the event loop (pure HTTP, MLX-free, so a thread is safe; MLX never goes off main thread).
 
-    NO render timeout: a render WAITING its turn in NeoForge's FIFO (behind a UI tab or
-    another render) is queued, not stuck. `timeout=None` sits through the whole FIFO wait +
-    render — exactly what we want.
+    CONTENTION POLICY (via acquire_gpu_slot):
+    - block=False (DEFAULT, render/img2img/upscale): slot busy → REJECT immediately
+      (RenderUnavailableError → 503 → Pool requeues the whole job, no burn). Right when
+      there's nothing to salvage — requeue it.
+    - block=True (pose): WAIT up to wait_timeout for the slot. Right for pose, which runs in
+      the perception tail AFTER the image exists — we don't drop the skeleton just because a
+      later render grabbed the GPU. On timeout → raises (caller's best-effort {} contract holds).
 
-    ONE AT A TIME: acquires _render_in_flight NON-BLOCKING. A render already in flight →
-    REJECT immediately (RenderUnavailableError → 503 → Pool requeues, no burn). Iris never
-    holds two — orthogonal to the server's own queue; this keeps Iris from stacking GPU
-    jobs at the render server (the OOM guard).
+    `timeout`: socket timeout for the POST. None (default) for renders — a job WAITING its
+    turn in the FIFO is queued, not stuck, so we sit through the whole wait. Pose/upscale pass
+    a real timeout (they have a bounded detect/upscale cost + shouldn't hang /run).
     """
-    if not _render_in_flight.acquire(blocking=False):
-        raise RenderUnavailableError(
-            f"render already in flight — Iris renders one at a time; {what} rejected "
-            f"(Pool requeues, no burn)")
+    acquire_gpu_slot(what, block=block, wait_timeout=wait_timeout)
     try:
-        # FILL family defaults from the render server's own /options recipe (Rob+Selkie,
-        # 2026-07-12): overlay the caller's render on top of the loaded family's recipe so a
-        # bare {prompt} gets steps/cfg/sampler/scheduler/dims/etc. filled, caller values win.
-        # i2i vs t2i by init_images presence. This is THE one funnel every render passes, so
-        # the fill happens in exactly one place. No-ops if /options was unreachable.
-        is_i2i = bool(payload.get("init_images"))
-        payload = apply_family_defaults(payload, is_i2i=is_i2i)
         body_bytes = _json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
 
@@ -334,10 +367,8 @@ def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict
 
         def _submit():
             try:
-                # No socket timeout: the POST blocks in NeoForge's queue_lock through the
-                # FIFO wait + the render. That's the wait we WANT to sit through (not a hang).
                 status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
-                                           headers=headers, timeout=None)
+                                           headers=headers, timeout=timeout)
                 if status >= 500:
                     error.append(RenderUnavailableError(
                         f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}"))
@@ -350,9 +381,21 @@ def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict
 
         t = threading.Thread(target=_submit, name=f"neoforge-{what}", daemon=True)
         t.start()
-        t.join()   # wait for the finished image (no poll — the join IS the completion signal)
+        t.join()   # wait for the result (no poll — the join IS the completion signal)
         if error:
             raise error[0]
         return result
     finally:
-        _render_in_flight.release()
+        release_gpu_slot()
+
+
+def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict:
+    """Render lane: apply the /options family recipe, then go through the ONE GPU funnel
+    (submit_gpu_job). The family fill is RENDER-SPECIFIC (steps/cfg/sampler/scheduler/dims
+    for txt2img/img2img) and lives HERE, not in the funnel — upscale and pose must NOT get
+    render defaults injected into their payloads. Overlay: caller values win over the recipe;
+    i2i vs t2i by init_images presence. No-ops if /options was unreachable. (Rob+Selkie,
+    2026-07-12.)"""
+    is_i2i = bool(payload.get("init_images"))
+    payload = apply_family_defaults(payload, is_i2i=is_i2i)
+    return submit_gpu_job(endpoint, payload, what=what)   # non-blocking guard (503-requeue)

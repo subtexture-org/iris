@@ -406,6 +406,7 @@ class Eye:
         # this to run the lighter 8bit SAM3 on the `medium` tier.
         self.sam3_checkpoint = sam3_checkpoint
         self._sam3 = None         # the built SAM3 image model once loaded
+        self._pose_rtmw = None    # rtmlib Wholebody (RTMW, ONNX) once loaded — local pose
         self._spike_root_cached = None  # resolved hy-motion-spike/HY-Motion-1.0 path
         self.text_model = text_model
         self._text_llm = None     # (model, tokenizer) tuple once loaded
@@ -1010,82 +1011,6 @@ class Eye:
 
     # ── forge sdapi POST: the ONE talker + the load-bearing error taxonomy ─────
     #
-    # Every forge call (render/img2img, upscale) goes through here so the
-    # transient-vs-terminal split — the render-unavailable BOUNCE CONTRACT with
-    # @w4r3z — lives in exactly ONE place and can't drift between callers. The rule
-    # (down ≠ bad): backend is the problem → RenderUnavailableError → 503 → worker
-    # requeues NO attempt burn; the request is the problem (forge 4xx) → RuntimeError
-    # → 4xx → worker fails it. `what` names the caller for the error breadcrumb.
-    # (see_pose does NOT use this — its swallow-to-{} best-effort contract is different
-    # on purpose; only the raise-on-failure forge calls share this taxonomy.)
-    def _forge_post(self, endpoint: str, payload: dict, *,
-                    render_url: str | None = None, timeout: int | None = None,
-                    what: str = "render") -> dict:
-        """POST `payload` to forge sdapi `endpoint`, return the parsed JSON body.
-        Resolves render_url/timeout from config when unset (the ordering contract:
-        timeout MUST stay < the worker's reqwest timeout, asserted at boot). Raises
-        RenderUnavailableError (transient → 503) on backend 5xx / unreachable / crash-
-        mid-request; RuntimeError (terminal → 4xx) on a forge 4xx. Response PARSING is
-        the caller's job (each forge verb returns a different shape)."""
-        import json as _json
-        import time as _time
-        import datetime as _dt
-        import urllib.error
-        import urllib.request
-        import http.client as _http_client
-
-        if render_url is None:
-            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
-        if timeout is None:
-            # ordering contract: MUST stay < the worker's reqwest timeout, else a WEDGED
-            # forge stacks zombie renders (see openiris.yml render.timeout_secs). Asserted
-            # at server startup; this is just the per-call resolve.
-            timeout = int(config.get("render", "timeout_secs") or 90)
-
-        # TIMESTAMPED forge-outcome log (the single chokepoint — every render/upscale POST).
-        # The uvicorn access log has NO timestamps + no elapsed time, so a 503 STORM was
-        # un-diagnosable (couldn't tell a burst from a sustained window, or an instant
-        # connection-refuse from a slow timeout). This line captures: when, which verb,
-        # which forge, OK/FAIL, ELAPSED (the key tell — ~0s refuse = forge down; ~timeout
-        # = forge overloaded/wedged), and the error class. Grep `forge-post` in the log.
-        def _flog(outcome: str, elapsed: float, extra: str = ""):
-            ts = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds")
-            print(f"forge-post {ts} {what} {outcome} {elapsed:.2f}s {render_url}{endpoint}"
-                  f"{(' ' + extra) if extra else ''}", file=sys.stderr)
-
-        url = render_url.rstrip("/") + endpoint
-        req = urllib.request.Request(url, data=_json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        _t0 = _time.monotonic()
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = _json.loads(resp.read())
-            _flog("OK", _time.monotonic() - _t0)
-            return body
-        except urllib.error.HTTPError as e:
-            # forge answered but errored. 5xx = forge itself is unhealthy
-            # (loading/OOM/crash) → transient. 4xx = our request is wrong → terminal.
-            detail = e.read().decode()[:300]
-            _flog(f"HTTP{e.code}", _time.monotonic() - _t0, detail[:80])
-            if e.code >= 500:
-                raise RenderUnavailableError(
-                    f"forge {what} backend 5xx ({e.code}) at {render_url}: {detail}") from e
-            raise RuntimeError(f"forge {what} HTTP {e.code}: {detail}") from e
-        except (urllib.error.URLError, TimeoutError,
-                _http_client.RemoteDisconnected, _http_client.IncompleteRead,
-                ConnectionError) as e:
-            # connection refused / DNS / timeout → forge unreachable. OR the forge
-            # CRASHED/dropped the connection mid-request → RemoteDisconnected /
-            # IncompleteRead / ConnectionReset (a render killed the forge process;
-            # it reloads + the next one races — the FLUX CPU-offload disease). ALL
-            # transient: the backend is the problem, not the request → 503 → requeue.
-            # The ELAPSED time separates the two: ~0s = connection-refused (forge not
-            # listening); ~timeout = it accepted then never answered (overload/wedge).
-            _flog(f"FAIL:{type(e).__name__}", _time.monotonic() - _t0, str(e)[:80])
-            raise RenderUnavailableError(
-                f"forge {what} backend unreachable/crashed at {render_url}: "
-                f"{type(e).__name__}: {e}") from e
-
     # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
     #
     # SPIKE (Day 79): the render that used to live in copia (MomentPipeline._render
@@ -1106,8 +1031,8 @@ class Eye:
                negative: str | None = None, sampler: str | None = None,
                cfg_scale: float | None = None, batch_size: int | None = None,
                scheduler: str | None = None, n_iter: int | None = None,
-               reference_b64: str | None = None, reference_strength: float | None = None,
-               render_url: str | None = None, timeout: int | None = None) -> tuple[bytes, dict]:
+               reference_b64: str | None = None,
+               reference_strength: float | None = None) -> tuple[bytes, dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
 
         loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
@@ -1120,7 +1045,8 @@ class Eye:
         a value the caller didn't pass — a value on the wire means someone asked for it.
         (For Klein, guidance rides as distilled_cfg_scale; if the caller wants the distilled
         model's guidance they pass it, else the forge decides.) reference_b64 set → img2img.
-        Raises on failure (the worker decides retry/dead). render_url None → config render.url.
+        Raises on failure (the worker decides retry/dead). The active render server is
+        resolved by neoforge_proxy (THE ONE sdapi interface) — no per-call URL override.
 
         Returns (png, provenance). provenance = THE RECEIPT (#135), read from forge's
         own `info` JSON so it's the RESOLVED truth (the seed forge actually rolled,
@@ -1290,18 +1216,16 @@ class Eye:
     # upscaler with no diffusion. The eye owns all forge contact — the worker never
     # learns the forge URL — so upscale lives next to render(), same URL resolution.
     def upscale(self, png_bytes: bytes, *,
-                scale: float = 2.0, upscaler: str = "ESRGAN",
-                render_url: str | None = None, timeout: int | None = None) -> bytes:
+                scale: float = 2.0, upscaler: str = "ESRGAN") -> bytes:
         """PNG bytes → upscaled PNG bytes via NeoForge sdapi extra-single-image.
         Learned upscale (no diffusion), so it fits the idle window between renders.
-        render_url None → config render.url (the active forge). Raises on failure —
-        the worker treats a miss as best-effort (a landed render is never lost)."""
-        import base64            # image encode/decode (the POST itself is _forge_post)
+        Raises on failure — the worker treats a miss as best-effort (a landed render is
+        never lost).
 
-        if render_url is None:
-            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
-        if timeout is None:
-            timeout = int(config.get("render", "timeout_secs") or 90)  # same ordering contract
+        Goes through neoforge_proxy.submit_gpu_job — THE ONE sdapi interface (see that
+        module). Non-blocking guard: an upscale that arrives while a render is in flight is
+        rejected → 503 → Pool requeues, no burn (there's nothing to salvage mid-upscale)."""
+        import base64
 
         payload = {
             "resize_mode": 0,                      # 0 = upscale by multiplier
@@ -1309,17 +1233,10 @@ class Eye:
             "upscaler_1": upscaler,
             "image": base64.b64encode(png_bytes).decode(),
         }
-        # ONE GPU JOB AT A TIME (Rob, Day 11): upscale is forge-GPU work too, so it shares
-        # the render slot — claim it or 503 (Pool requeues). Without this, an upscale could
-        # run concurrently with a render → two GPU jobs on the render server → OOM/crash.
         from . import neoforge_proxy
-        neoforge_proxy.acquire_gpu_slot("upscale")
-        try:
-            # POST via the shared forge client (same transient/terminal taxonomy as render)
-            body = self._forge_post("/sdapi/v1/extra-single-image", payload,
-                                    render_url=render_url, timeout=timeout, what="upscale")
-        finally:
-            neoforge_proxy.release_gpu_slot()
+        body = neoforge_proxy.submit_gpu_job(
+            "sdapi/v1/extra-single-image", payload, what="upscale",
+            timeout=int(config.get("render", "timeout_secs") or 90))
 
         img = body.get("image")
         if not img:
@@ -1692,54 +1609,76 @@ class Eye:
             "(_load_text_llm), wire the model.model(ids)->hidden_states[-1] crop "
             "when built out.")
 
-    # ── gaze: SEE_POSE (image → OpenPose skeleton + BODY_25 keypoints) ─────────
+    # ── gaze: SEE_POSE (image → skeleton PNG + COCO-WholeBody-133 keypoints) ────
     #
-    # KNOWN COUPLING (decided Day 66, eyes-open): unlike the other gazes, see_pose
-    # does NOT run a model in-process — it BORROWS forge's DWPose (dw_openpose_full)
-    # over HTTP. DWPose is the quality choice (whole-body BODY_133 incl. hands, which
-    # matter for motion work), already loaded on the render box, zero new install. The
-    # cost: OpenIris's pose gaze depends on a forge server being up — so it is NOT
-    # fully standalone for pose yet. When forge-free pose is needed, embed RTMPose/RTMW
-    # via onnxruntime (what DWPose is built on; in-process, CPU-fine) or YOLO-pose
-    # (simplest, body-only). No good MLX-native pose model exists today. This is a
-    # deliberate trade, not an oversight.
+    # LOCAL, in-process (Rob, task #28 CLOSED; forge fallback removed 2026-07-16 —
+    # it crashed the render server, so it's gone). Pose runs via RTMW (rtmlib +
+    # onnxruntime), so EVERY gaze is on-device and OpenIris is fully standalone — no
+    # forge dependency anywhere in the perception path. RTMW-x-l is current open-source
+    # SOTA whole-body (133-kp incl. hands + face + feet, 70.1 COCO-WholeBody AP — better
+    # than the DWPose 66.5 it replaced); ~0.26s/image on Apple-Silicon CPU. NOT MLX (no
+    # MLX-native whole-body pose model exists as of 2026-07) — the ONE non-MLX local
+    # model; onnxruntime CPU is the runtime (CoreML EP available as a future optimization,
+    # config pose.device). Weights auto-download to ~/.cache/rtmlib on first use.
     def see_pose(self, image_path: "Path | str", *,
-                 detector: str = "dw_openpose_full", res: int = 512,
-                 with_keypoints: bool = True, render_url: str | None = None) -> dict:
-        """The EXTRACTIVE twin of move(): read the POSE out of an existing image via
-        one POST to the forge sdapi /controlnet/detect (dw_openpose_full — already
-        loaded on the box). Returns {skeleton_png_b64, keypoints?}; {} on failure.
-        'Summon don't store' — pose is reconstructable in ~1s. render_url None →
-        openiris config render.url. NOTE: depends on forge (see the coupling note
-        above) — the one gaze that isn't standalone yet."""
-        import base64
-        import json
-        import urllib.request
+                 with_keypoints: bool = True) -> dict:
+        """image → {skeleton_png_b64, keypoints?}; {} on failure. Local RTMW whole-body
+        (133-kp). 'Summon don't store' — pose is reconstructable, so failure returns {}
+        (best-effort: a missing skeleton never fails a landed Moment)."""
         image_path = Path(image_path)
         if not image_path.exists():
             print(f"openiris.see_pose: no such image {image_path}", file=sys.stderr)
             return {}
-        if render_url is None:
-            render_url = config.get("render", "url") or "http://127.0.0.1:7860"
-        img_b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
-        payload = {"controlnet_module": detector,
-                   "controlnet_input_images": [img_b64],
-                   "controlnet_processor_res": res}
+        return self._see_pose_rtmw(image_path, with_keypoints=with_keypoints)
+
+    def _load_pose_rtmw(self):
+        """Lazy-load the RTMW whole-body model (rtmlib + onnxruntime), once. Mirrors the
+        MLX lazy loaders (_load_sam3 etc). mode='performance' selects RTMW-x-l; device
+        'cpu' is the safe default (CoreML EP is a future opt via config pose.device)."""
+        if self._pose_rtmw is None:
+            from rtmlib import Wholebody          # lazy: heavy import, onnxruntime
+            device = str(config.get("pose", "device") or "cpu")
+            print(f"  openiris: loading RTMW whole-body pose (rtmlib/onnxruntime, "
+                  f"device={device}) ...", file=sys.stderr)
+            self._pose_rtmw = Wholebody(mode="performance", to_openpose=False,
+                                        backend="onnxruntime", device=device)
+        return self._pose_rtmw
+
+    def _see_pose_rtmw(self, image_path: Path, *, with_keypoints: bool = True) -> dict:
+        """LOCAL pose: run RTMW in-process. Returns the same contract as the forge path.
+        keypoints = one [[x,y,c],…] list per detected person (133 COCO-WholeBody joints)."""
+        import base64
         try:
-            req = urllib.request.Request(
-                f"{render_url.rstrip('/')}/controlnet/detect",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                out = json.loads(r.read())
+            import cv2
+            import numpy as np
+            from rtmlib import draw_skeleton
+            model = self._load_pose_rtmw()
+            img = cv2.imread(str(image_path))       # BGR ndarray (rtmlib's input format)
+            if img is None:
+                print(f"openiris.see_pose: cv2 could not read {image_path}", file=sys.stderr)
+                return {}
+            keypoints, scores = model(img)          # (N,133,2) xy, (N,133) conf
         except Exception as e:
-            print(f"openiris.see_pose: detect failed ({type(e).__name__}: "
+            print(f"openiris.see_pose: rtmw pose failed ({type(e).__name__}: "
                   f"{str(e)[:160]})", file=sys.stderr)
             return {}
         result = {}
-        imgs = out.get("images") or []
-        if imgs:
-            result["skeleton_png_b64"] = imgs[0]
-        if with_keypoints and out.get("poses"):
-            result["keypoints"] = out["poses"]
+        # skeleton PNG on a black canvas (matches the forge skeleton-image contract)
+        try:
+            canvas = np.zeros_like(img)
+            canvas = draw_skeleton(canvas, keypoints, scores, kpt_thr=0.3)
+            ok, buf = cv2.imencode(".png", canvas)
+            if ok:
+                result["skeleton_png_b64"] = base64.b64encode(buf.tobytes()).decode("ascii")
+        except Exception as e:                      # skeleton draw is best-effort; keypoints matter more
+            print(f"openiris.see_pose: skeleton draw failed ({type(e).__name__})", file=sys.stderr)
+        if with_keypoints:
+            # pack per-person [x,y,c] lists — the shape record_pose/_pack_keypoints expects
+            poses = []
+            for person_kpts, person_scores in zip(keypoints, scores):
+                poses.append([[float(x), float(y), float(c)]
+                              for (x, y), c in zip(person_kpts, person_scores)])
+            if poses:
+                result["keypoints"] = poses
         return result
+

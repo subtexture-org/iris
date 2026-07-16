@@ -74,3 +74,14 @@ render:
   worker_client_timeout_secs: 120   # the Pool worker's reqwest timeout (worker.rs, W4R3Z).
                                 # The CONTRACT value the eye asserts under — keep in sync
                                 # with the worker; if W4R3Z changes theirs, change this.
+
+# --- pose (see_pose gaze) ---
+# LOCAL, in-process (task #28): RTMW whole-body pose via rtmlib + onnxruntime — no forge
+# dependency, every gaze on-device. RTMW-x-l = SOTA open-source whole-body (133-kp incl.
+# hands/face/feet), ~0.26s/image on Apple-Silicon CPU. Weights auto-download to
+# ~/.cache/rtmlib on first use. NOT MLX (no MLX-native whole-body pose model exists as of
+# 2026-07) — the one non-MLX local model. (The forge DWPose fallback was removed 2026-07-16
+# — it crashed the render server; local is the only pose path now.)
+pose:
+  device: cpu         # onnxruntime device: cpu (default) | mps | cuda. CoreML EP is in the
+                      # wheel as a future optimization (measure before enabling).

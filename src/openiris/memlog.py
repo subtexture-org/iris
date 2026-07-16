@@ -142,8 +142,8 @@ def _logfile() -> Path:
     p = config.get("memlog", "path")
     if p:
         return Path(str(p)).expanduser()
-    # default: alongside wherever the eye already writes (copia/.openiris.log's dir),
-    # falling back to ~/.config/openiris.
+    # default: the config dir (~/.config/openiris). Set memlog.path to relocate (e.g.
+    # ~/.iris/ alongside the runtime log).
     return Path("~/.config/openiris/memlog.csv").expanduser()
 
 
