@@ -1,6 +1,6 @@
-# OpenIris codewalk — 2026-06-25 (Day 88)
+# Iris codewalk — 2026-06-25 (Day 88)
 
-**Walker:** lUX, via `/openiris-codewalk thorough`.
+**Walker:** lUX, via `/iris-codewalk thorough`.
 **Method:** map → **RUN IT** → read → annotate → triage, tuned to the eye's risks
 (contract drift, silent degenerate output, the hidden-dim contract, the #98 LFI).
 Every finding is a **CANDIDATE** — surfaced, not asserted; comments only, zero logic
@@ -17,7 +17,7 @@ pinned 8B per the hidden-dim contract. Stateless gazes — running them mutated 
 
 ## META-FINDING — there isn't a rot story here
 
-Unlike the CoPIA walk (a strangler chain leaving corpses), OpenIris has **no dead code,
+Unlike the CoPIA walk (a strangler chain leaving corpses), Iris has **no dead code,
 no mislabeled-live path, no contract drift.** Every disk write is sanctioned (the
 CID-guarded XMP stamp, or `move`'s artifact-path return). The "eye returns, caller writes"
 contract holds across all 16 routes. The two candidates are both *edges*, not rot: one a
@@ -85,9 +85,9 @@ split candidate.
 ## 4. DOCS / KNOWN-LIMITATIONS
 
 - **#98** is a known limitation until the allowlist lands — the README/AGENTS should state
-  plainly: *OpenIris is loopback + no-CORS by design; `image_path` currently accepts any
+  plainly: *Iris is loopback + no-CORS by design; `image_path` currently accepts any
   existing local path (the one open door), so do not expose the port off-host.*
-- **`/see_embed` partial result** (B3) — FIXED Day 88 (#116, openiris 9f51407): see=={}
+- **`/see_embed` partial result** (B3) — FIXED Day 88 (#116, iris 9f51407): see=={}
   → 422, worker writes NEITHER. Verified both branches.
 - **422 = un-seeable (permanent), NOT not-ready-yet (transient)** — the boundary W4R3Z
   surfaced reading his worker (worker.rs:525): the see-pass is one-shot best-effort AFTER
@@ -108,7 +108,7 @@ split candidate.
   provably untouched) and `move`'s artifact-path return. Do not add a route that persists.
 - **Loopback + no-CORS + no trust_remote_code** — the safety floor. The eye is
   browser-blocked (unlike the Pool Door). Keep it.
-- **The hidden-dim contract, documented IN CONFIG** — `openiris.default.yml` states it
+- **The hidden-dim contract, documented IN CONFIG** — `iris.default.yml` states it
   inline: `text_model` STAYS 8B (4096-wide for HY-Motion/FLUX TE; 4B=2560 breaks it), the
   see-VL is safe at 4B. Live `/health` confirms text=8B. Don't swap `text_model` to 4B.
 - **The banner-strip fix holds** — `/see` returns rich caption + 22 sceneObjects on a real

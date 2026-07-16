@@ -1,11 +1,11 @@
-"""OpenIris — an opinionated, on-device, MLX-first perception service.
+"""Iris — an opinionated, on-device, MLX-first perception service.
 
 The seeing eye as a standalone package. Words→image-understanding, image→words,
 image→vector, image→regions, text→motion, image→pose — each gaze takes
 bytes/paths/text and returns generic, application-agnostic data. Built to be called
 over HTTP (FastAPI) so any agent can perceive without running a full application.
 
-    from openiris import Eye
+    from iris import Eye
     eye = Eye(model="mlx-community/Qwen3.5-9B-MLX-8bit", dummy_image=...)
     eye.see(png)            -> {caption, <model>Caption, sceneObjects?}
     eye.embed(png|text)     -> 2048-d numpy vector

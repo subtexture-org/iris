@@ -1,4 +1,4 @@
-"""OpenIris — the seeing eye, as a standalone class.
+"""Iris — the seeing eye, as a standalone class.
 
 Extracted from CoPIA's `copia.iris.Iris` (Day 66). This is the ENGINE layer: the
 model lifecycles + the raw gazes that take bytes/paths/text and return generic,
@@ -8,10 +8,10 @@ What it does NOT contain — by design, the CoPIA "art director" half stays in C
   - watch/read  (conversation → 15-element copia Scene + chevron precedence)
   - blink/stamp (writing copia: EXIF fields)
   - the qwen_scene taxonomy + transcript reading
-Those are application logic. OpenIris answers "what is in this image / move this
+Those are application logic. Iris answers "what is in this image / move this
 text / where is this pose" generically; the consumer decides what to DO with it.
 
-Config-driven (no env vars), via OpenIris's OWN config (openiris.config), NOT
+Config-driven (no env vars), via Iris's OWN config (iris.config), NOT
 copia.config.json. The two paths it needs — the HY-Motion spike root and the forge
 render url — read from there.
 
@@ -370,7 +370,7 @@ def _caption_fields(seen: str, model: str) -> dict:
 
 
 class Eye:
-    """OpenIris's perception engine — the seeing eye.
+    """Iris's perception engine — the seeing eye.
 
     Owns the model lifecycles in ONE place (mlx_vlm state-creep guard included).
     The gazes: see / embed / segment / move / see_pose / generate_text.
@@ -419,7 +419,7 @@ class Eye:
 
     def _maybe_reload(self) -> None:
         if self.reload_every and self._call_count >= self.reload_every:
-            print(f"  openiris: state-creep guard — reloading VL "
+            print(f"  iris: state-creep guard — reloading VL "
                   f"after {self._call_count} calls", file=sys.stderr)
             self.reload()
 
@@ -430,13 +430,13 @@ class Eye:
     def _load_vl(self):
         if self._resident is None:
             from mlx_vlm import load as _vl_load  # lazy: heavy import
-            print(f"  openiris: loading RESIDENT VL {self.model} ...", file=sys.stderr)
+            print(f"  iris: loading RESIDENT VL {self.model} ...", file=sys.stderr)
             self._resident = _vl_load(self.model)
         return self._resident
 
     def _reload_resident(self):
         """Drop + reload the resident weights to clear in-process state-creep."""
-        print(f"  openiris: state-creep guard — reloading RESIDENT VL "
+        print(f"  iris: state-creep guard — reloading RESIDENT VL "
               f"after {self._call_count} calls", file=sys.stderr)
         self._resident = None
         self._call_count = 0
@@ -578,7 +578,7 @@ class Eye:
         """
         image_path = Path(image_path)
         if not image_path.exists():
-            print(f"openiris.see: no such image {image_path}", file=sys.stderr)
+            print(f"iris.see: no such image {image_path}", file=sys.stderr)
             return {}
         self._maybe_reload()
         cmd = [
@@ -598,7 +598,7 @@ class Eye:
             # would see fine warm. Raise loud + retryable, never a silent {} that strands
             # the render. (This is THE cold-VL strand bug; timeout is the only see-failure
             # that's always transient.)
-            print("openiris.see: pass TIMED OUT (transient)", file=sys.stderr)
+            print("iris.see: pass TIMED OUT (transient)", file=sys.stderr)
             raise SeePassError(f"see timed out after {self.timeout}s (cold/busy VL)")
         finally:
             self._call_count += 1
@@ -609,7 +609,7 @@ class Eye:
             # transient would make the worker RETRY a non-image forever. Return {} → 422 →
             # skip, the safe default. (A genuine crash recovers on the NEXT render anyway;
             # only a timeout is worth the retry, and that's handled above.)
-            print(f"openiris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
+            print(f"iris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
                   f"{result.stderr[-500:]}", file=sys.stderr)
             return {}
         raw = _strip_think(self._strip_footer(result.stdout)).strip()
@@ -617,7 +617,7 @@ class Eye:
             return {}
         seen, objects = self._split_seen_and_objects(raw)
         if _is_degenerate(seen):
-            print(f"openiris.see: DEGENERATE output: {seen[:30]!r}", file=sys.stderr)
+            print(f"iris.see: DEGENERATE output: {seen[:30]!r}", file=sys.stderr)
             return {}
         fields = _caption_fields(seen, self.model)
         if objects:
@@ -632,7 +632,7 @@ class Eye:
         forces a reload (the model is in a bad state, not just this image)."""
         image_path = Path(image_path)
         if not image_path.exists():
-            print(f"openiris.see_resident: no such image {image_path}", file=sys.stderr)
+            print(f"iris.see_resident: no such image {image_path}", file=sys.stderr)
             return {}
         # NOTE / TODO (2026-07-07, Rob): the COUNT-BASED prophylactic reload below may be
         # DEPRECATED. It was a band-aid from the initial Qwen3.5 tryout when 3.5 was
@@ -680,14 +680,14 @@ class Eye:
             # high-volume backfill; a real crash recovers on the next item. (The one
             # unambiguously-transient failure — a hard timeout — isn't reachable here:
             # in-process generate() has no subprocess timeout; that's see()'s territory.)
-            print(f"openiris.see_resident: qwen FAILED ({type(e).__name__}: "
+            print(f"iris.see_resident: qwen FAILED ({type(e).__name__}: "
                   f"{str(e)[:160]}) — treating as un-seeable", file=sys.stderr)
             return {}
         finally:
             self._call_count += 1
         seen, objects = self._split_seen_and_objects(raw)
         if _is_degenerate(seen):
-            print(f"openiris.see_resident: DEGENERATE (reloading VL): {seen[:30]!r}",
+            print(f"iris.see_resident: DEGENERATE (reloading VL): {seen[:30]!r}",
                   file=sys.stderr)
             self._reload_resident()
             return {}
@@ -703,7 +703,7 @@ class Eye:
     def _load_embed(self):
         if self._embed is None:
             from mlx_embeddings.utils import load  # lazy: heavy import
-            print(f"  openiris: loading embed model {self.embed_model} ...",
+            print(f"  iris: loading embed model {self.embed_model} ...",
                   file=sys.stderr)
             self._embed = load(self.embed_model)
         return self._embed
@@ -769,7 +769,7 @@ class Eye:
             # a repo id there fails "could not infer file format from extension").
             # None → the builder's own default (mlx-community/sam3-image, full precision).
             repo = getattr(self, "sam3_checkpoint", None)
-            print(f"  openiris: loading SAM3 model ({repo or 'hub-default sam3-image'}) ...",
+            print(f"  iris: loading SAM3 model ({repo or 'hub-default sam3-image'}) ...",
                   file=sys.stderr)
             if repo:
                 self._sam3 = build_sam3_image_model(hf_repo=repo)
@@ -824,7 +824,7 @@ class Eye:
             proc = Sam3Processor(model, confidence_threshold=confidence)
             state = proc.set_image(image)
         except Exception as e:
-            print(f"openiris.segment: setup failed ({type(e).__name__}: "
+            print(f"iris.segment: setup failed ({type(e).__name__}: "
                   f"{str(e)[:160]})", file=sys.stderr)
             return []
 
@@ -837,7 +837,7 @@ class Eye:
                 boxes = np.array(state["boxes"])     # (N,4)
                 scores = np.array(state["scores"])   # (N,)
             except Exception as e:
-                print(f"openiris.segment: prompt {prompt!r} failed "
+                print(f"iris.segment: prompt {prompt!r} failed "
                       f"({type(e).__name__}: {str(e)[:120]})", file=sys.stderr)
                 continue
             for i in range(len(masks)):
@@ -860,7 +860,7 @@ class Eye:
     # ── gaze: MOVE (text → OpenPose skeleton frames) ──────────────────────────
     # HY-Motion pins torch-2.5/py3.12 with its own venv; this package is mlx-first.
     # Cannot co-import, so we drive the DiT via SUBPROCESS into the spike venv. The
-    # spike root is config-resolved (openiris.config: paths.hy_motion_spike).
+    # spike root is config-resolved (iris.config: paths.hy_motion_spike).
     def _spike_root(self) -> Path:
         if self._spike_root_cached is None:
             root = config.get("paths", "hy_motion_spike")
@@ -870,12 +870,12 @@ class Eye:
                 p = Path("~/repos/repolex-ai/hy-motion-spike/HY-Motion-1.0").expanduser()
             if not (p / "local_infer.py").exists():
                 raise FileNotFoundError(
-                    f"openiris.move: HY-Motion spike not found at {p}. Set "
-                    f"paths.hy_motion_spike in openiris config (point at the "
+                    f"iris.move: HY-Motion spike not found at {p}. Set "
+                    f"paths.hy_motion_spike in iris config (point at the "
                     f"HY-Motion-1.0 dir with local_infer.py + .venv + ckpts/).")
             if not (p / ".venv" / "bin" / "python").exists():
                 raise FileNotFoundError(
-                    f"openiris.move: spike venv missing at {p}/.venv — the DiT needs "
+                    f"iris.move: spike venv missing at {p}/.venv — the DiT needs "
                     f"its own torch-2.5/py3.12 env (see the spike doc's run recipe).")
             self._spike_root_cached = p
         return self._spike_root_cached
@@ -892,7 +892,7 @@ class Eye:
         import os
         import tempfile
         if frames > 540:
-            print(f"  openiris.move: {frames}f exceeds the 540 quality ceiling — "
+            print(f"  iris.move: {frames}f exceeds the 540 quality ceiling — "
                   f"clamping to 540 (18s).", file=sys.stderr)
             frames = 540
         root = self._spike_root()
@@ -914,14 +914,14 @@ class Eye:
             cmd += ["--disable_rewrite"]
         env = {"HF_HUB_DISABLE_XET": "1", "USE_HF_MODELS": "1",
                "HY_MOTION_DEVICE": "cpu"}
-        print(f"  openiris.move: generating {frames}f motion "
+        print(f"  iris.move: generating {frames}f motion "
               f"({frames/30:.1f}s): {text[:60]!r}", file=sys.stderr)
         r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
                            env={**os.environ, **env})
         npz = out / "clip" / "00000001_000.npz"
         if r.returncode != 0 or not npz.exists():
             raise RuntimeError(
-                f"openiris.move: HY-Motion failed (rc={r.returncode}); npz "
+                f"iris.move: HY-Motion failed (rc={r.returncode}); npz "
                 f"{'missing' if not npz.exists() else 'present'}. "
                 f"stderr tail: {r.stderr[-400:]}")
         return npz
@@ -946,9 +946,9 @@ class Eye:
         n_frames = len(list(out_dir.glob("frame_*.png"))) if out_dir.exists() else 0
         if r.returncode != 0 or n_frames == 0:
             raise RuntimeError(
-                f"openiris.move: npz_to_openpose failed (rc={r.returncode}, "
+                f"iris.move: npz_to_openpose failed (rc={r.returncode}, "
                 f"{n_frames} frames). stderr tail: {r.stderr[-400:]}")
-        print(f"  openiris.move: {n_frames} OpenPose frames -> {out_dir}",
+        print(f"  iris.move: {n_frames} OpenPose frames -> {out_dir}",
               file=sys.stderr)
         return out_dir
 
@@ -970,7 +970,7 @@ class Eye:
     def _load_text_llm(self):
         if self._text_llm is None:
             from mlx_lm import load as _lm_load  # lazy: heavy import
-            print(f"  openiris: loading TEXT LLM {self.text_model} ...", file=sys.stderr)
+            print(f"  iris: loading TEXT LLM {self.text_model} ...", file=sys.stderr)
             self._text_llm = _lm_load(self.text_model)
         return self._text_llm
 
@@ -1014,8 +1014,8 @@ class Eye:
     # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
     #
     # SPIKE (Day 79): the render that used to live in copia (MomentPipeline._render
-    # → scripts/copia-gen). Pulled into OpenIris because THERE IS NO MomentPipeline
-    # for everyone else — a squaddie with just git-lex + Pool + OpenIris has no copia
+    # → scripts/copia-gen). Pulled into Iris because THERE IS NO MomentPipeline
+    # for everyone else — a squaddie with just git-lex + Pool + Iris has no copia
     # package. So the eye that already SEES also RENDERS. Self-contained forge sdapi
     # client (ported from copia-gen's proven wire protocol), ZERO copia imports.
     #
@@ -1135,7 +1135,7 @@ class Eye:
                     payload["width"] = int(sw)
                     payload["height"] = int(sh)
             except Exception as _e:
-                print(f"openiris.render: i2i source-dims read failed ({type(_e).__name__}); "
+                print(f"iris.render: i2i source-dims read failed ({type(_e).__name__}); "
                       f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
         # Render: POST + wait for the image. NeoForge's sdapi is synchronous — the POST
@@ -1392,7 +1392,7 @@ class Eye:
     # ── COMPOSE: brief → render request (the headless-Moments front pass) ──────
     #
     # SPIKE (Day 79): the front half of the render flow that used to live in copia's
-    # MomentPipeline (build_watch_prompt + _project_prompt), pulled into OpenIris so
+    # MomentPipeline (build_watch_prompt + _project_prompt), pulled into Iris so
     # any git-lex+Pool agent gets it WITHOUT running CoPIA. Takes the structured
     # brief (docs/composer/SPEC.md block model) → returns the render request
     # {prompt, loras, dims} NeoForge expects. compose_model selects WHICH model
@@ -1400,7 +1400,7 @@ class Eye:
     # (new native-multimodal — can it beat the bigger vision-only one?). Same brief
     # in, compare prompts/images out (render-tells-the-truth).
     #
-    # The 15-element scene taxonomy is OpenIris-owned now (was copia's
+    # The 15-element scene taxonomy is Iris-owned now (was copia's
     # SCENE_SYSTEM_PROMPT). For the spike it's text-in→text-out via generate_text;
     # the VL path (i2i continuity, #123) is a later swap on the same seam.
     # The COMPOSER instruction (copia/docs/composer/SPEC.md, revised Day 82). Qwen's
@@ -1461,7 +1461,7 @@ class Eye:
         if compose_model and compose_model != self.text_model:
             from mlx_lm import load as _lm_load, generate as _lm_generate
             from mlx_lm.sample_utils import make_sampler, make_logits_processors
-            print(f"  openiris.compose: experimental model {compose_model}",
+            print(f"  iris.compose: experimental model {compose_model}",
                   file=sys.stderr)
             model, tok = _lm_load(compose_model)
             if getattr(tok, "chat_template", None):
@@ -1561,7 +1561,7 @@ class Eye:
 
         load_s = 0.0
         if compose_model not in self._compose_cache:
-            print(f"  openiris.compose2: loading {compose_model} ...",
+            print(f"  iris.compose2: loading {compose_model} ...",
                   file=sys.stderr)
             t0 = time.perf_counter()
             self._compose_cache[compose_model] = _lm_load(compose_model)
@@ -1605,7 +1605,7 @@ class Eye:
         MUTES motion, so this MUST be the plain text model. Wire model.model(ids)
         → hidden_states[-1] crop when built out."""
         raise NotImplementedError(
-            "openiris.text_hidden_states — motion/TE encoder job; loader is ready "
+            "iris.text_hidden_states — motion/TE encoder job; loader is ready "
             "(_load_text_llm), wire the model.model(ids)->hidden_states[-1] crop "
             "when built out.")
 
@@ -1613,7 +1613,7 @@ class Eye:
     #
     # LOCAL, in-process (Rob, task #28 CLOSED; forge fallback removed 2026-07-16 —
     # it crashed the render server, so it's gone). Pose runs via RTMW (rtmlib +
-    # onnxruntime), so EVERY gaze is on-device and OpenIris is fully standalone — no
+    # onnxruntime), so EVERY gaze is on-device and Iris is fully standalone — no
     # forge dependency anywhere in the perception path. RTMW-x-l is current open-source
     # SOTA whole-body (133-kp incl. hands + face + feet, 70.1 COCO-WholeBody AP — better
     # than the DWPose 66.5 it replaced); ~0.26s/image on Apple-Silicon CPU. NOT MLX (no
@@ -1627,7 +1627,7 @@ class Eye:
         (best-effort: a missing skeleton never fails a landed Moment)."""
         image_path = Path(image_path)
         if not image_path.exists():
-            print(f"openiris.see_pose: no such image {image_path}", file=sys.stderr)
+            print(f"iris.see_pose: no such image {image_path}", file=sys.stderr)
             return {}
         return self._see_pose_rtmw(image_path, with_keypoints=with_keypoints)
 
@@ -1638,7 +1638,7 @@ class Eye:
         if self._pose_rtmw is None:
             from rtmlib import Wholebody          # lazy: heavy import, onnxruntime
             device = str(config.get("pose", "device") or "cpu")
-            print(f"  openiris: loading RTMW whole-body pose (rtmlib/onnxruntime, "
+            print(f"  iris: loading RTMW whole-body pose (rtmlib/onnxruntime, "
                   f"device={device}) ...", file=sys.stderr)
             self._pose_rtmw = Wholebody(mode="performance", to_openpose=False,
                                         backend="onnxruntime", device=device)
@@ -1655,11 +1655,11 @@ class Eye:
             model = self._load_pose_rtmw()
             img = cv2.imread(str(image_path))       # BGR ndarray (rtmlib's input format)
             if img is None:
-                print(f"openiris.see_pose: cv2 could not read {image_path}", file=sys.stderr)
+                print(f"iris.see_pose: cv2 could not read {image_path}", file=sys.stderr)
                 return {}
             keypoints, scores = model(img)          # (N,133,2) xy, (N,133) conf
         except Exception as e:
-            print(f"openiris.see_pose: rtmw pose failed ({type(e).__name__}: "
+            print(f"iris.see_pose: rtmw pose failed ({type(e).__name__}: "
                   f"{str(e)[:160]})", file=sys.stderr)
             return {}
         result = {}
@@ -1671,7 +1671,7 @@ class Eye:
             if ok:
                 result["skeleton_png_b64"] = base64.b64encode(buf.tobytes()).decode("ascii")
         except Exception as e:                      # skeleton draw is best-effort; keypoints matter more
-            print(f"openiris.see_pose: skeleton draw failed ({type(e).__name__})", file=sys.stderr)
+            print(f"iris.see_pose: skeleton draw failed ({type(e).__name__})", file=sys.stderr)
         if with_keypoints:
             # pack per-person [x,y,c] lists — the shape record_pose/_pack_keypoints expects
             poses = []

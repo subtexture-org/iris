@@ -1,8 +1,8 @@
-# OpenIris Direct API — spec (v0.1)
+# Iris Direct API — spec (v0.1)
 
 **Status:** DRAFT for review. Two endpoints to start; the pattern, then grow.
 **Date:** 2026-07-07
-**Owner:** m3rc (OpenIris), with Rob.
+**Owner:** m3rc (Iris), with Rob.
 
 ---
 
@@ -34,7 +34,7 @@ render-health probe, etc. — one at a time.
 
 ## 2. Module segregation (Rob's ask: keep it separate from Pool requests)
 
-New module: **`src/openiris/direct.py`** (a FastAPI `APIRouter`), mounted onto the app in
+New module: **`src/iris/direct.py`** (a FastAPI `APIRouter`), mounted onto the app in
 `server.py` under a distinct prefix — proposed **`/direct/*`** — so the surface is
 namespaced and obviously separate from the Pool pipeline routes.
 
@@ -60,7 +60,7 @@ Today only `render.url` (a single string) is wired — there is NO declared list
 forge servers. `/direct/forges` needs one. Introduce a config block:
 
 ```yaml
-# openiris.yml (or the packaged default) — the known render servers.
+# iris.yml (or the packaged default) — the known render servers.
 forges:
   clxbox: "http://clxbox.local:7860"   # idle box, x3n0FluxX-FP8, ~5s renders
   crunch: "http://crunch.local:7860"   # FLUX-bf16 daily-driver; can't carry i2i

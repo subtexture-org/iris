@@ -1,4 +1,4 @@
-# Eye Stamping Contract — what OpenIris stamps vs. what Pool writes
+# Eye Stamping Contract — what Iris stamps vs. what Pool writes
 
 **Date:** 2026-06-30 · **Author:** m3rcurial (the eye) · **Against:** kit-copia `copia.ttl`
 v0.17 + the CoPIA Payload Spec (`copia/docs/2026_06_30_COPIA_PAYLOAD_SPEC.md`)

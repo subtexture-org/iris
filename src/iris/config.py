@@ -1,10 +1,10 @@
-"""OpenIris config — its OWN, never copia.config.json.
+"""Iris config — its OWN, never copia.config.json.
 
 No env vars (the house style): a single YAML file, looked up in order:
-  1. $OPENIRIS_CONFIG (an explicit path, if set)
-  2. ./openiris.yml in the cwd
-  3. ~/.config/openiris/openiris.yml
-  4. the packaged default (openiris.default.yml next to this file)
+  1. $IRIS_CONFIG (an explicit path, if set)
+  2. ./iris.yml in the cwd
+  3. ~/.config/iris/iris.yml
+  4. the packaged default (iris.default.yml next to this file)
 
 Access is `config.get(section, key)` → value | None, and `config.section(name)` →
 dict. Missing file / missing key returns None (callers default sensibly) — EXCEPT
@@ -12,11 +12,11 @@ that the engine raises loudly when a REQUIRED path (e.g. the HY-Motion spike) is
 both unconfigured AND not at its default location. That's the engine's call, not
 config's: config stays a quiet reader; the gaze decides what's fatal.
 
-Shape (openiris.yml):
+Shape (iris.yml):
     model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # the see/caption VL
     embed_model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
     text_model:  "mlx-community/Qwen3.5-9B-MLX-8bit"      # compose/generate_text (centralized rig)
-    dummy_image: "~/.config/openiris/dummy.png"           # 1x1 for text-continuation
+    dummy_image: "~/.config/iris/dummy.png"           # 1x1 for text-continuation
     reload_every: 40
     timeout: 180
     paths:
@@ -30,7 +30,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-_DEFAULT_NAME = "openiris.default.yml"
+_DEFAULT_NAME = "iris.default.yml"
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
@@ -63,11 +63,11 @@ def _load() -> dict:
 
     # override layer: the FIRST of these that exists, deep-merged onto the default.
     overrides = []
-    env = os.environ.get("OPENIRIS_CONFIG")
+    env = os.environ.get("IRIS_CONFIG")
     if env:
         overrides.append(Path(env).expanduser())
-    overrides.append(Path.cwd() / "openiris.yml")
-    overrides.append(Path("~/.config/openiris/openiris.yml").expanduser())
+    overrides.append(Path.cwd() / "iris.yml")
+    overrides.append(Path("~/.config/iris/iris.yml").expanduser())
 
     for p in overrides:
         if p.is_file() and p.resolve() != default_path.resolve():
@@ -108,7 +108,7 @@ def reload() -> None:
 
 
 # ── capacity tiers (Mac-focused, manual switch) ─────────────────────────────────
-# A named roster you flip with `tier: max|medium` in openiris.yml, then bounce. NOT
+# A named roster you flip with `tier: max|medium` in iris.yml, then bounce. NOT
 # an adaptive auto-detect (deliberate — measure-first: try one alternate roster + feel
 # what a smaller rig costs before engineering machine-size detection we can't test).
 #
@@ -118,7 +118,7 @@ def reload() -> None:
 #           HALVE the footprint (~11GB est.) so it fits a 32GB Mac + is workable on 16GB.
 #           The 2B embed stays (already tiny). PROVISIONAL quality: the 4B see-model's
 #           caption/compose honesty is the thing to A/B (tag a memlog row: note=medium-4b).
-# An explicit `model:`/`embed_model:`/`text_model:` in openiris.yml OVERRIDES the tier
+# An explicit `model:`/`embed_model:`/`text_model:` in iris.yml OVERRIDES the tier
 # roster field-by-field (so you can pin one model without leaving the tier).
 _TIERS = {
     "max": {
@@ -147,7 +147,7 @@ _DEFAULT_TIER = "max"
 
 def resolve_tier() -> dict:
     """Resolve the active model roster: the `tier:` roster, with any explicit
-    model/embed_model/text_model/sam3_checkpoint keys in openiris.yml overriding it
+    model/embed_model/text_model/sam3_checkpoint keys in iris.yml overriding it
     field-by-field. Returns {tier, model, text_model, embed_model, sam3_checkpoint}.
     Unknown tier → falls back to max + a loud note (never a silent wrong roster)."""
     name = str(get("tier") or _DEFAULT_TIER)

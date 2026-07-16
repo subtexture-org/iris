@@ -140,7 +140,7 @@ manifest = {
         "CID = 'sha256:' + sha256(decoded pixel buffer normalized to 8-bit RGB, "
         "no alpha, row-major top-to-bottom, 3 bytes/pixel in R,G,B order).hexdigest()"
     ),
-    "eye_source": "openiris/src/openiris/eye.py:280  sha256(Image.open(png).convert('RGB').tobytes())",
+    "eye_source": "iris/src/iris/eye.py:280  sha256(Image.open(png).convert('RGB').tobytes())",
     "pool_must_replicate": "png-crate decode -> normalize to RGB8 (strip alpha, expand palette, downsample 16->8) -> sha256",
     "cross_check": "For each fixture, decode via png crate, normalize, sha256, assert == expected_cid.",
     "load_bearing": "rgba8.expected_cid MUST equal rgb8.expected_cid — if they differ, alpha leaked into the hash.",

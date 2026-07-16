@@ -1,6 +1,6 @@
 export const meta = {
-  name: 'openiris-cleanup-audit',
-  description: 'Audit OpenIris (eye.py + server.py) for dead code, redundancy, and standalone-seam violations; adversarially verify each finding',
+  name: 'iris-cleanup-audit',
+  description: 'Audit Iris (eye.py + server.py) for dead code, redundancy, and standalone-seam violations; adversarially verify each finding',
   phases: [
     { title: 'Find', detail: 'parallel readers, one per cruft category' },
     { title: 'Verify', detail: 'adversarial skeptic per finding — prove it is really safe to cut' },
@@ -8,11 +8,11 @@ export const meta = {
   ],
 }
 
-const REPO = '/Users/rob/repos/shoresinger/openiris'
-const FILES = `${REPO}/src/openiris/eye.py (1592 lines) and ${REPO}/src/openiris/server.py (979 lines), plus ${REPO}/src/openiris/config.py (77) and __init__.py (25)`
+const REPO = '/Users/rob/repos/shoresinger/iris'
+const FILES = `${REPO}/src/iris/eye.py (1592 lines) and ${REPO}/src/iris/server.py (979 lines), plus ${REPO}/src/iris/config.py (77) and __init__.py (25)`
 
 const CONTEXT = `
-OpenIris is an MLX-first FastAPI perception+render server ("the eye") for CoPIA (an on-device AI art pipeline). It is a SINGLE uvicorn process, single event loop. Key architectural facts you MUST respect when judging "dead" or "redundant":
+Iris is an MLX-first FastAPI perception+render server ("the eye") for CoPIA (an on-device AI art pipeline). It is a SINGLE uvicorn process, single event loop. Key architectural facts you MUST respect when judging "dead" or "redundant":
 - server.py routes are FastAPI @app.post/@app.get endpoints. A route with no in-repo caller is NOT dead — external callers (the Rust Pool worker, CoPIA, curl) hit it over HTTP. Only flag a ROUTE as dead if it is clearly superseded/unreachable, and say so explicitly.
 - The eye is deliberately being kept STANDALONE/generic: perception+render engine generic, CoPIA-specifics (copia: predicate names, the mode/kind enum, the §4 bundle, XMP-as-copia-RDF) ideally segregated. "copia-specific logic leaking into a generic-looking primitive" is a real finding for the 'seam' category.
 - The img2img MODE is being RETIRED: i2i is now a FIELD (source_image on render_see/compose_render_see, handled in the shared _render() helper in server.py). So _run_img2img() in server.py and the "img2img" entry in _KINDS are on a deprecation path — a prime redundancy candidate (its body duplicates compose + render + pixel_source logic that _render already does).
@@ -45,7 +45,7 @@ const CATEGORIES = [
 
 const findings = await parallel(CATEGORIES.map(c => () =>
   agent(
-    `${CONTEXT}\n\nYou are the '${c.key}' auditor for an OpenIris cleanup pass.\n\n${c.prompt}\n\nReturn a JSON object with a "findings" array. Each finding: {id, category:"${c.key}", title, file, lines, detail, evidence (grep results / who-references), confidence:"high"|"medium"|"low", suggested_action}. Be concrete and grep to back claims — do not guess. If a category turns up little, return few findings; do not pad.`,
+    `${CONTEXT}\n\nYou are the '${c.key}' auditor for an Iris cleanup pass.\n\n${c.prompt}\n\nReturn a JSON object with a "findings" array. Each finding: {id, category:"${c.key}", title, file, lines, detail, evidence (grep results / who-references), confidence:"high"|"medium"|"low", suggested_action}. Be concrete and grep to back claims — do not guess. If a category turns up little, return few findings; do not pad.`,
     { label: `find:${c.key}`, phase: 'Find', schema: {
       type: 'object',
       properties: {
@@ -70,7 +70,7 @@ phase('Verify')
 // Adversarially verify each finding: a skeptic tries to PROVE it's wrong/unsafe.
 const verified = await parallel(flat.map(f => () =>
   agent(
-    `${CONTEXT}\n\nYou are an ADVERSARIAL verifier. Another auditor claims this cleanup finding about OpenIris. Your job is to try to REFUTE it — prove it is WRONG or UNSAFE to act on. Actually read the code at ${REPO}/src/openiris/ and grep for real usages (over HTTP too — remember routes have external callers; remember see()/see_resident() are BOTH live; remember the eye is a live production server).\n\nFINDING:\n${JSON.stringify(f, null, 2)}\n\nDecide: is this finding REAL and SAFE to act on, or is it a false positive / unsafe? A finding is UNSAFE if acting on it would break an HTTP caller, remove a live path, delete load-bearing history, or change behavior. Default to skepticism — if you cannot confirm it is safe, mark it not-safe. Classify tier: "safe-now" (verified dead/redundant, low-risk mechanical removal), "needs-care" (real but needs a coordinated change / has a caller to update / touches the live path), or "defer" (real but not worth it now / risky / is actually load-bearing). Give a one-line verdict reason.`,
+    `${CONTEXT}\n\nYou are an ADVERSARIAL verifier. Another auditor claims this cleanup finding about Iris. Your job is to try to REFUTE it — prove it is WRONG or UNSAFE to act on. Actually read the code at ${REPO}/src/iris/ and grep for real usages (over HTTP too — remember routes have external callers; remember see()/see_resident() are BOTH live; remember the eye is a live production server).\n\nFINDING:\n${JSON.stringify(f, null, 2)}\n\nDecide: is this finding REAL and SAFE to act on, or is it a false positive / unsafe? A finding is UNSAFE if acting on it would break an HTTP caller, remove a live path, delete load-bearing history, or change behavior. Default to skepticism — if you cannot confirm it is safe, mark it not-safe. Classify tier: "safe-now" (verified dead/redundant, low-risk mechanical removal), "needs-care" (real but needs a coordinated change / has a caller to update / touches the live path), or "defer" (real but not worth it now / risky / is actually load-bearing). Give a one-line verdict reason.`,
     { label: `verify:${f.category}/${f.id}`, phase: 'Verify', schema: {
       type: 'object',
       properties: {
@@ -89,7 +89,7 @@ log(`Verify phase: ${confirmed.length}/${flat.length} findings survived adversar
 phase('Synthesize')
 
 const report = await agent(
-  `${CONTEXT}\n\nYou are the lead engineer writing the final OpenIris cleanup report for Rob (the repo owner, who values GOOD ARCHITECTURE and wants the eye kept standalone/generic). Below are ${confirmed.length} adversarially-VERIFIED findings (each carries a verdict with tier: safe-now / needs-care / defer).\n\nVERIFIED FINDINGS:\n${JSON.stringify(confirmed.map(f => ({ category: f.category, title: f.title, file: f.file, lines: f.lines, detail: f.verdict?.corrected_detail || f.detail, tier: f.verdict?.tier, reason: f.verdict?.verdict_reason, action: f.suggested_action })), null, 2)}\n\nWrite a concise, ranked markdown report:\n1. A 2-3 sentence executive summary (overall health — this is a well-cared-for 2673-LOC codebase, so be honest if there's little true rot).\n2. **Safe now** — mechanical removals/merges, low risk, grouped. For each: what + where + one-line why-safe + rough LOC saved.\n3. **Needs care** — real cleanups that touch the live path or need a coordinated change (e.g. the img2img-mode retirement with W4R3Z). What + the coordination needed.\n4. **Defer / leave alone** — things that look like cruft but are load-bearing, plus known-debt markers (LFI note, no-failure-sink TODO) to keep visible.\n5. **Standalone-seam map** — one short paragraph: where the generic/CoPIA seam is already clean vs where it's leaked, tied to Rob's standalone goal.\nBe specific with file:line. Do not invent findings not in the list. Do not recommend deleting load-bearing history comments.`,
+  `${CONTEXT}\n\nYou are the lead engineer writing the final Iris cleanup report for Rob (the repo owner, who values GOOD ARCHITECTURE and wants the eye kept standalone/generic). Below are ${confirmed.length} adversarially-VERIFIED findings (each carries a verdict with tier: safe-now / needs-care / defer).\n\nVERIFIED FINDINGS:\n${JSON.stringify(confirmed.map(f => ({ category: f.category, title: f.title, file: f.file, lines: f.lines, detail: f.verdict?.corrected_detail || f.detail, tier: f.verdict?.tier, reason: f.verdict?.verdict_reason, action: f.suggested_action })), null, 2)}\n\nWrite a concise, ranked markdown report:\n1. A 2-3 sentence executive summary (overall health — this is a well-cared-for 2673-LOC codebase, so be honest if there's little true rot).\n2. **Safe now** — mechanical removals/merges, low risk, grouped. For each: what + where + one-line why-safe + rough LOC saved.\n3. **Needs care** — real cleanups that touch the live path or need a coordinated change (e.g. the img2img-mode retirement with W4R3Z). What + the coordination needed.\n4. **Defer / leave alone** — things that look like cruft but are load-bearing, plus known-debt markers (LFI note, no-failure-sink TODO) to keep visible.\n5. **Standalone-seam map** — one short paragraph: where the generic/CoPIA seam is already clean vs where it's leaked, tied to Rob's standalone goal.\nBe specific with file:line. Do not invent findings not in the list. Do not recommend deleting load-bearing history comments.`,
   { label: 'synthesize', phase: 'Synthesize' }
 )
 

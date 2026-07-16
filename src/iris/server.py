@@ -1,4 +1,4 @@
-"""OpenIris HTTP service — the FastAPI skin over the Eye engine.
+"""Iris HTTP service — the FastAPI skin over the Eye engine.
 
 ONE Eye singleton per process (models load once, stay resident where they should).
 Each gaze is a route. Input is generic (an uploaded image, or a path the server can
@@ -7,9 +7,9 @@ artifact paths, a pose). NOTHING application-specific — the caller (CoPIA, ano
 agent) decides what the perception means and where it goes (its own Pool).
 
 Run:
-    openiris                       # uvicorn on :1215 (script entry; IRIS encoded)
-    python -m openiris.server      # same
-    uvicorn openiris.server:app    # explicit ASGI
+    iris                       # uvicorn on :1215 (script entry; IRIS encoded)
+    python -m iris.server      # same
+    uvicorn iris.server:app    # explicit ASGI
 
 Routes:
   perception (generic, application-agnostic):
@@ -57,7 +57,7 @@ from . import config
 from .eye import Eye, SeePassError, RenderUnavailableError
 
 app = FastAPI(
-    title="OpenIris",
+    title="Iris",
     version="0.1.0",
     description="On-device, MLX-first perception service for Apple Silicon.",
 )
@@ -114,7 +114,7 @@ def _ensure_dummy_image(path: Path) -> Path:
 
 
 def eye() -> Eye:
-    """Singleton. Built from openiris config; ALL models loaded eagerly at daemon
+    """Singleton. Built from iris config; ALL models loaded eagerly at daemon
     boot (see _boot_load_models below) and kept resident — this is a dedicated
     perception daemon, it holds its models hot. The lazy `_load_*` guards remain as
     a safety net (first-gaze fallback if a model wasn't pre-loaded, e.g. a debug
@@ -122,7 +122,7 @@ def eye() -> Eye:
     global _EYE
     if _EYE is None:
         # Resolve the capacity TIER roster (max | medium; an explicit model/embed_model/
-        # text_model in openiris.yml overrides field-by-field). This is the manual switch
+        # text_model in iris.yml overrides field-by-field). This is the manual switch
         # — flip `tier:` + bounce. The roster's model ids already carry the right
         # defaults, so a config miss still boots a coherent rig, not a stale one.
         roster = config.resolve_tier()
@@ -131,13 +131,13 @@ def eye() -> Eye:
         text_model = roster["text_model"] or "mlx-community/Qwen3.5-9B-MLX-8bit"
         sam3_checkpoint = roster["sam3_checkpoint"]   # None → hub-default full SAM3
         if roster.get("_unknown_tier"):
-            print(f"  openiris.boot: unknown tier {roster['_unknown_tier']!r} — falling "
+            print(f"  iris.boot: unknown tier {roster['_unknown_tier']!r} — falling "
                   f"back to `max`", file=sys.stderr)
-        print(f"  openiris.boot: tier={roster['tier']} ({roster.get('_note','')}) — "
+        print(f"  iris.boot: tier={roster['tier']} ({roster.get('_note','')}) — "
               f"see/text={model.split('/')[-1]}, embed={embed_model.split('/')[-1]}, "
               f"sam3={(sam3_checkpoint or 'hub-default').split('/')[-1]}", file=sys.stderr)
         dummy = _ensure_dummy_image(Path(
-            config.get("dummy_image") or "~/.config/openiris/dummy.png"))
+            config.get("dummy_image") or "~/.config/iris/dummy.png"))
         reload_every = int(config.get("reload_every", default=40) or 40)
         timeout = int(config.get("timeout", default=180) or 180)
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
@@ -169,9 +169,9 @@ def _assert_timeout_ordering():
         raise RuntimeError(
             f"render-timeout ordering VIOLATED: eye render.timeout_secs={eye_t} must be "
             f"< render.worker_client_timeout_secs={worker_t} (else a wedged forge stacks "
-            f"zombie renders — see openiris.yml). Lower the eye timeout or raise the "
+            f"zombie renders — see iris.yml). Lower the eye timeout or raise the "
             f"documented worker value to match the worker's actual reqwest timeout.")
-    print(f"  openiris.boot: render-timeout ordering OK (eye {eye_t}s < worker {worker_t}s)",
+    print(f"  iris.boot: render-timeout ordering OK (eye {eye_t}s < worker {worker_t}s)",
           file=sys.stderr)
 
 
@@ -194,9 +194,9 @@ def _boot_load_models():
                        ("sam3", e._load_sam3), ("text", e._load_text_llm)):
         try:
             load()
-            print(f"  openiris.boot: {name} resident", file=sys.stderr)
+            print(f"  iris.boot: {name} resident", file=sys.stderr)
         except Exception as ex:
-            print(f"  openiris.boot: {name} load FAILED (lazy fallback on first "
+            print(f"  iris.boot: {name} load FAILED (lazy fallback on first "
                   f"use): {type(ex).__name__}: {str(ex)[:160]}", file=sys.stderr)
     # start the memory sampler AFTER models load, so the first sample captures the real
     # resident footprint. Runs IN-PROCESS (the only place MLX unified-mem is readable —
@@ -205,7 +205,7 @@ def _boot_load_models():
         from . import memlog
         memlog.start_sampler()
     except Exception as ex:
-        print(f"  openiris.boot: memlog sampler not started "
+        print(f"  iris.boot: memlog sampler not started "
               f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
     # WARM the family-default recipe cache from the render server's /options (Rob+Selkie,
     # 2026-07-12): read the loaded family's t2i/i2i recipe so bare {prompt} renders get the
@@ -215,7 +215,7 @@ def _boot_load_models():
         from . import neoforge_proxy
         neoforge_proxy.refresh_recipes(force=True)
     except Exception as ex:
-        print(f"  openiris.boot: recipe warm skipped "
+        print(f"  iris.boot: recipe warm skipped "
               f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
 
 
@@ -232,7 +232,7 @@ class _TempImage:
     async def __aenter__(self) -> Path:
         if self.upload is not None:
             suffix = Path(self.upload.filename or "img.png").suffix or ".png"
-            fd, name = tempfile.mkstemp(suffix=suffix, prefix="openiris_")
+            fd, name = tempfile.mkstemp(suffix=suffix, prefix="iris_")
             self._tmp = Path(name)
             import os
             with os.fdopen(fd, "wb") as f:
@@ -269,14 +269,14 @@ def _eye_owned_tempfile(data: bytes, suffix: str = ".png"):
     """Yield a path to a PRIVATE, eye-owned tempfile holding `data`, unlinked on exit.
     The output-side twin of _TempImage: /run's stamp step (blink/record_*) is file-based
     (XMP into a PNG on disk), but the eye RETURNS bytes — Pool never reads this file. So
-    we write the render bytes to an openiris_-prefixed temp, let blink stamp XMP in place
+    we write the render bytes to an iris_-prefixed temp, let blink stamp XMP in place
     (it only touches the XMP chunk, can't move the pixel cid), read the FINAL stamped
     bytes back, return them, unlink. Private + never-a-handoff + read-back-then-unlink =
     inside containment (same logic that's made _TempImage safe since day one; confirmed
-    Selkie Day 92). The openiris_ prefix lets an orphan-temp sweep find a crash-skipped
+    Selkie Day 92). The iris_ prefix lets an orphan-temp sweep find a crash-skipped
     file by name."""
     import os
-    fd, name = tempfile.mkstemp(suffix=suffix, prefix="openiris_")
+    fd, name = tempfile.mkstemp(suffix=suffix, prefix="iris_")
     p = Path(name)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -690,7 +690,7 @@ async def record_pose(req: dict = Body(...)):
             "poses": len(pose_result.get("keypoints") or [])}
 
 
-# ── POST /run — the orchestrator-flip endpoint (Pool↔OpenIris package contract) ──
+# ── POST /run — the orchestrator-flip endpoint (Pool↔Iris package contract) ──
 #
 # THE INVERSION (contract §2.5/§4): today the Pool worker sequences the eye's stage
 # primitives (/compose → /render → /see_embed → …). /run flips that: the worker makes
@@ -1267,12 +1267,12 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
 
 
 def main():
-    """Script entry (`openiris`). Reads host/port from config, defaults :1215
+    """Script entry (`iris`). Reads host/port from config, defaults :1215
     (IRIS encoded: i→1 r→2 i→1 s→5)."""
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
     port = int(config.get("server", "port", default=1215) or 1215)
-    print(f"OpenIris serving on http://{host}:{port}  (config: {config.source()})")
+    print(f"Iris serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
 
 

@@ -2,13 +2,13 @@
 
 **Status:** DIRECTIONAL (not scheduled). A design to build *toward*, not a change to make now.
 **Date:** 2026-07-01
-**Owner:** m3rc (OpenIris), coordinated with the ontology owner (Selkie/lUX, git-lex-kit-copia) when pursued.
+**Owner:** m3rc (Iris), coordinated with the ontology owner (Selkie/lUX, git-lex-kit-copia) when pursued.
 
 ---
 
 ## The problem this fixes
 
-OpenIris is *almost* a standalone, application-agnostic perception+render engine. The
+Iris is *almost* a standalone, application-agnostic perception+render engine. The
 seam is clean where it counts — the eye is graph-blind (Pool resolves chevrons + the soul
 graph; the eye receives already-resolved prose + bytes), and the value-typed XMP shaping,
 polygon/keypoint math, and cid gate are genuinely generic.
@@ -55,7 +55,7 @@ Ontology-first makes both fail **loud** at the boundary instead of shipping sile
 
 ---
 
-## The facility: OpenIris reads an application ontology (`.ttl`)
+## The facility: Iris reads an application ontology (`.ttl`)
 
 **Rob's framing (the key distinction):** loading a `.ttl` to understand the vocabulary
 well enough to emit **well-formed data conforming to a standard** is NOT "reaching out to
@@ -76,7 +76,7 @@ containment line stays exactly where it was (no soul-graph reads, no chevron res
 - **Anything that STAMPS requires an ontology:** the graph-writing verbs (`/blink`,
   `/record_regions`, `/record_pose`, and the stamp tail of `/run`) need a loaded vocabulary,
   because "stamp well-formed data" is meaningless without the standard it conforms to.
-  → **OpenIris REQUIRES an application ontology for stamping use, beyond straight
+  → **Iris REQUIRES an application ontology for stamping use, beyond straight
   perception requests.** (Same posture as git-lex: a kit defines the vocabulary you write.)
 
 ### What loading the `.ttl` buys
@@ -97,7 +97,7 @@ containment line stays exactly where it was (no soul-graph reads, no chevron res
   documented as a generic, consumer-remappable table with a generic fallback and no import.
   The leaked seams should be parameterized the same way.
 - **`git-lex-kit-copia`** (the `.ttl` in that repo) is the reference "application-specific
-  ontology" — the shape OpenIris would load. copia.ttl IS a git-lex kit; the eye reading it
+  ontology" — the shape Iris would load. copia.ttl IS a git-lex kit; the eye reading it
   is the same move as any git-lex tool honoring its installed kit.
 
 ---
@@ -105,7 +105,7 @@ containment line stays exactly where it was (no soul-graph reads, no chevron res
 ## Proposed shape (when pursued — NOT now)
 
 ```yaml
-# openiris.yml — stamp vocabulary comes from a loaded ontology, not code literals
+# iris.yml — stamp vocabulary comes from a loaded ontology, not code literals
 stamp_ontology: "~/…/git-lex-kit-copia/copia.ttl"   # the app kit; REQUIRED for stamping verbs
 # (bare perception verbs work with this unset)
 ```

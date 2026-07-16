@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "openiris"
+name = "iris"
 version = "0.1.0"
-description = "OpenIris — an opinionated, on-device, MLX-first perception service for Apple Silicon. Words→image, image→words, image→vector, image→regions, text→motion, image→pose. The seeing eye as a standalone service: every agent can drop a screenshot/PDF and get back generic facts + an embedding, without running a full application. Extracted from CoPIA's Iris (Day 66)."
+description = "Iris — an opinionated, on-device, MLX-first perception service for Apple Silicon. Words→image, image→words, image→vector, image→regions, text→motion, image→pose. The seeing eye as a standalone service: every agent can drop a screenshot/PDF and get back generic facts + an embedding, without running a full application. Extracted from CoPIA's Iris (Day 66)."
 readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -14,7 +14,7 @@ keywords = ["mlx", "apple-silicon", "vision", "perception", "embeddings", "on-de
 
 # The ENGINE subset of CoPIA's deps — pinned to the exact known-good versions the
 # running Iris uses (copia/pyproject.toml, Day 38 freeze). Nothing copia-app-specific
-# (no pyoxigraph, no fastembed text-door, no playwright) — OpenIris is perception only.
+# (no pyoxigraph, no fastembed text-door, no playwright) — Iris is perception only.
 dependencies = [
     # --- the eye (vision + ML) ---
     "mlx-vlm==0.6.1",          # see/watch — Qwen3-VL via mlx (invoked as `mlx_vlm.generate`)
@@ -30,7 +30,7 @@ dependencies = [
     "fastapi>=0.136,<0.138",   # the HTTP front
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
-    "pyyaml==6.0.3",           # OpenIris's OWN config (openiris.yml)
+    "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
     "requests==2.34.2",        # see_pose → forge /controlnet/detect
     # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
     #   sam3 (segment) — lazy; install in the deploy env when /segment is used.
@@ -49,7 +49,7 @@ pose = [
 ]
 
 [project.scripts]
-openiris = "openiris.server:main"
+iris = "iris.server:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/openiris"]
+packages = ["src/iris"]

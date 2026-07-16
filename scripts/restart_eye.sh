@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# restart_eye.sh — bounce the live OpenIris eye SAFELY (Day 92, m3rc).
+# restart_eye.sh — bounce the live Iris eye SAFELY (Day 92, m3rc).
 #
 # Replicates copia-up's start_iris/stop_iris, but GATES the start on full port
 # release. The hazard (learned the hard way Day 92): SIGTERM returns before the OS
@@ -13,7 +13,7 @@ set -euo pipefail
 
 IRIS_DIR="${IRIS_DIR:-/Users/rob/repos/repolex-ai/iris}"
 # Log in ~/.iris (runtime dir, OUTSIDE the repo — logs don't belong in code). Robust to
-# repo moves + the copia/ reorg that vanished the old copia/.openiris.log (2026-07-16).
+# repo moves + the copia/ reorg that vanished the old copia/.iris.log (2026-07-16).
 # Created below if missing. Override with $IRIS_LOG.
 IRIS_LOG="${IRIS_LOG:-$HOME/.iris/iris.log}"
 mkdir -p "$(dirname "$IRIS_LOG")"
@@ -22,7 +22,7 @@ PORT=1215
 port_held() { lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; }
 
 echo "restart_eye: stopping current eye (if any)..."
-pkill -f "$IRIS_DIR/.venv/bin/openiris" 2>/dev/null || pkill -f "bin/openiris" 2>/dev/null || true
+pkill -f "$IRIS_DIR/.venv/bin/iris" 2>/dev/null || pkill -f "bin/iris" 2>/dev/null || true
 
 # GATE: wait for the OS to actually free the port (old pid may be draining a render).
 i=0
@@ -33,7 +33,7 @@ if port_held; then
 fi
 echo "restart_eye: port $PORT free after ${i}s — starting fresh eye."
 
-( cd "$IRIS_DIR" && nohup .venv/bin/openiris >> "$IRIS_LOG" 2>&1 & disown )
+( cd "$IRIS_DIR" && nohup .venv/bin/iris >> "$IRIS_LOG" 2>&1 & disown )
 
 # wait for /health to report all 4 models resident
 i=0

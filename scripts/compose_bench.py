@@ -7,7 +7,7 @@ Phase 1 of the Composer experiment: who writes the better scene prompt?
 
   {compose model} × {VRAM-ish via load_s, tok/s, prompt quality (the pixels)}
 
-Runs against a LIVE OpenIris (:1215) via /compose2 (the bench seam, off the live
+Runs against a LIVE Iris (:1215) via /compose2 (the bench seam, off the live
 /compose) and renders via /render (whatever render-backend.json points at — flip
 to 'remote' to visualize on the 9B). Each brief is resolved through copia's REAL
 brief_resolve.expand so the bench composes from the true worker-shape brief, not a
@@ -25,7 +25,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-OPENIRIS = "http://127.0.0.1:1215"
+IRIS = "http://127.0.0.1:1215"
 
 # The bench roster. Baseline first (the incumbent), then the two probes.
 MODELS = [
@@ -53,7 +53,7 @@ def _post(path: str, body: dict, params: dict | None = None,
     (FastAPI binds non-Body function args from the query, NOT the body — sending
     compose_model in the body would make it part of `brief` and silently blank the
     real brief; render-truth caught exactly that, Day 81)."""
-    url = OPENIRIS + path
+    url = IRIS + path
     if params:
         from urllib.parse import urlencode
         url += "?" + urlencode(params)
@@ -66,7 +66,7 @@ def _post(path: str, body: dict, params: dict | None = None,
 
 def _resolve_brief(chevron: str) -> dict:
     """The true worker-shape brief for this chevron. NOTE: we do NOT import copia
-    here — copia's graph stack (pyoxigraph etc.) isn't in the openiris venv, and the
+    here — copia's graph stack (pyoxigraph etc.) isn't in the iris venv, and the
     bench only needs the BRIEF DATA, not the resolver. To bench against a REAL
     resolved brief, run `copia-gen`-side brief_resolve.expand once and paste the
     {must_have, descriptions, conversation} dict into BRIEFS below. For now the

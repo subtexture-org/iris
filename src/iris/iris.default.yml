@@ -1,6 +1,6 @@
-# OpenIris default config — packaged fallback. Override by placing an openiris.yml
-# in the cwd, at ~/.config/openiris/openiris.yml, or via $OPENIRIS_CONFIG.
-# OpenIris reads ONLY this file family — never copia.config.json.
+# Iris default config — packaged fallback. Override by placing an iris.yml
+# in the cwd, at ~/.config/iris/iris.yml, or via $IRIS_CONFIG.
+# Iris reads ONLY this file family — never copia.config.json.
 
 # --- capacity tier (Mac-focused, MANUAL switch — flip + bounce) ---
 # The eye's model roster is chosen by TIER (config.py:_TIERS). max = the current
@@ -22,7 +22,7 @@ tier: max                                                   # max | medium
 
 # 1x1 placeholder image (mlx_vlm wants an --image even for text-continuation use).
 # Resolved on first use; if missing, the server writes one here at startup.
-dummy_image:  "~/.config/openiris/dummy.png"
+dummy_image:  "~/.config/iris/dummy.png"
 
 # --- server ---
 server:
@@ -41,7 +41,7 @@ timeout:      180     # per-call subprocess timeout (seconds)
 # GET /meminfo (?append=true&note=<tag> to also write a row). interval_s: 0 disables.
 memlog:
   interval_s: 300                              # 5min; 0 disables the sampler
-  path: "~/.config/openiris/memlog.csv"        # where the CSV baseline lives
+  path: "~/.config/iris/memlog.csv"        # where the CSV baseline lives
 
 # --- external engines (optional gazes) ---
 paths:

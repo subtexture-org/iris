@@ -2,18 +2,18 @@
 
 **Status:** DIRECTIONAL (not scheduled). A standalone-seam gap to close someday, NOT a memory-tier concern.
 **Date:** 2026-07-05
-**Owner:** m3rc (OpenIris)
+**Owner:** m3rc (Iris)
 
 ---
 
 ## The gap
 
-Pose is the ONE gaze in OpenIris that is **not standalone.** Every other gaze —
+Pose is the ONE gaze in Iris that is **not standalone.** Every other gaze —
 see / embed / segment / generate_text — runs fully on-device (MLX). Pose alone
 reaches OUT to the forge: `see_pose` (eye.py ~1553) POSTs the image to the forge's
 `/controlnet/detect` (`dw_openpose_full`) over HTTP and gets back the skeleton PNG +
 BODY_133 keypoints. **The pose model (DWPose) lives on the forge box (clxbox), not in
-the eye.** A squaddie running just OpenIris with no forge reachable gets pose failures;
+the eye.** A squaddie running just Iris with no forge reachable gets pose failures;
 every other perception still works.
 
 This is a DELIBERATE trade, documented in the code (eye.py ~1542-1552): DWPose is the

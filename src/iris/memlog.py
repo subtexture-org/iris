@@ -1,4 +1,4 @@
-"""OpenIris memory logger — footprint over time, the baseline instrument.
+"""Iris memory logger — footprint over time, the baseline instrument.
 
 WHY: on Apple Silicon, MLX model weights live in UNIFIED (GPU) memory, which the
 OS under-reports in a process's RSS — `ps` shows the eye as ~1GB while it actually
@@ -142,9 +142,9 @@ def _logfile() -> Path:
     p = config.get("memlog", "path")
     if p:
         return Path(str(p)).expanduser()
-    # default: the config dir (~/.config/openiris). Set memlog.path to relocate (e.g.
+    # default: the config dir (~/.config/iris). Set memlog.path to relocate (e.g.
     # ~/.iris/ alongside the runtime log).
-    return Path("~/.config/openiris/memlog.csv").expanduser()
+    return Path("~/.config/iris/memlog.csv").expanduser()
 
 
 def _append(row: dict) -> None:
@@ -172,7 +172,7 @@ def start_sampler(interval_s: int | None = None) -> None:
     if interval_s is None:
         interval_s = int(config.get("memlog", "interval_s") or 300)
     if interval_s <= 0:                     # 0/negative disables it
-        print("  openiris.memlog: sampler disabled (interval_s<=0)", file=sys.stderr)
+        print("  iris.memlog: sampler disabled (interval_s<=0)", file=sys.stderr)
         return
 
     def _loop():
@@ -181,14 +181,14 @@ def start_sampler(interval_s: int | None = None) -> None:
             try:
                 _append(snapshot())
             except Exception as ex:
-                print(f"  openiris.memlog: sample failed ({type(ex).__name__}: "
+                print(f"  iris.memlog: sample failed ({type(ex).__name__}: "
                       f"{str(ex)[:120]})", file=sys.stderr)
             time.sleep(interval_s)
 
-    t = threading.Thread(target=_loop, name="openiris-memlog", daemon=True)
+    t = threading.Thread(target=_loop, name="iris-memlog", daemon=True)
     t.start()
     _sampler_started = True
-    print(f"  openiris.memlog: sampler started (every {interval_s}s → {_logfile()})",
+    print(f"  iris.memlog: sampler started (every {interval_s}s → {_logfile()})",
           file=sys.stderr)
 
 
@@ -198,7 +198,7 @@ def _fmt_snapshot(s: dict) -> str:
         v = s.get(k)
         return f"{v:.2f}" if isinstance(v, (int, float)) else "n/a"
     lines = [
-        f"OpenIris memory snapshot  ({s.get('iso')})",
+        f"Iris memory snapshot  ({s.get('iso')})",
         f"  hardware total:      {g('hw_total_gb')} GB",
         f"  --- the eye (MLX unified mem, in-process truth) ---",
         f"  mlx active:          {g('mlx_active_gb')} GB   (the resident model footprint)",
@@ -216,8 +216,8 @@ def _fmt_snapshot(s: dict) -> str:
 
 
 def main() -> None:
-    """CLI: `python -m openiris.memlog` → one-shot snapshot to stdout.
-    `python -m openiris.memlog --append [note]` → also write a row to the memlog."""
+    """CLI: `python -m iris.memlog` → one-shot snapshot to stdout.
+    `python -m iris.memlog --append [note]` → also write a row to the memlog."""
     args = sys.argv[1:]
     note = ""
     do_append = False

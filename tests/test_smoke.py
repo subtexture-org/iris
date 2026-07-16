@@ -1,16 +1,16 @@
-"""OpenIris smoke tests — prove the package imports + the service stands up, WITHOUT
+"""Iris smoke tests — prove the package imports + the service stands up, WITHOUT
 loading any heavy model. (Model-loading gazes are exercised separately / manually;
 these run in CI-time and verify the skin, the config, and the routing.)"""
 from pathlib import Path
 
 
 def test_import_eye():
-    from openiris import Eye
+    from iris import Eye
     assert Eye is not None
 
 
 def test_config_reads_default():
-    from openiris import config
+    from iris import config
     # the packaged default must resolve, and the TIER must yield a full model roster.
     # (model/embed_model/text_model now come from the `tier:` roster — the top-level
     # model: keys are commented out behind it — so assert via resolve_tier, not the
@@ -26,7 +26,7 @@ def test_config_reads_default():
 
 def test_eye_constructs_without_loading_models(tmp_path):
     """Constructing Eye must NOT load weights (lazy) — so this is instant + offline."""
-    from openiris import Eye
+    from iris import Eye
     dummy = tmp_path / "dummy.png"
     dummy.write_bytes(b"\x89PNG\r\n\x1a\n")  # not a real PNG; never opened here
     e = Eye(model="test/model", dummy_image=dummy)
@@ -37,7 +37,7 @@ def test_eye_constructs_without_loading_models(tmp_path):
 
 
 def test_app_has_all_routes():
-    from openiris.server import app
+    from iris.server import app
     paths = {r.path for r in app.routes}
     for expected in ("/health", "/see", "/embed", "/segment", "/move",
                      "/see_pose", "/generate_text"):
@@ -47,9 +47,9 @@ def test_app_has_all_routes():
 def test_health_endpoint(monkeypatch, tmp_path):
     """/health returns shape WITHOUT loading models (Eye is built but lazy)."""
     from fastapi.testclient import TestClient
-    from openiris.server import app
+    from iris.server import app
     # point dummy_image at a writable temp so _ensure_dummy_image can create it
-    monkeypatch.setenv("OPENIRIS_CONFIG", "")  # use packaged default
+    monkeypatch.setenv("IRIS_CONFIG", "")  # use packaged default
     client = TestClient(app)
     r = client.get("/health")
     assert r.status_code == 200
@@ -103,7 +103,7 @@ def test_record_regions_groups_ordinal_on_slug_not_raw(tmp_path):
     then reads copia:hasRegion back off the written XMP."""
     import shutil
     from PIL import Image
-    from openiris.eye import Eye, _xmp_read_field_list, _XMP_CHUNK
+    from iris.eye import Eye, _xmp_read_field_list, _XMP_CHUNK
     # a real PNG to stamp into (reuse the committed pixel-cid fixture)
     src = Path(__file__).parent / "fixtures" / "pixelcid" / "rgb8.png"
     png = tmp_path / "regions.png"
@@ -134,10 +134,10 @@ def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
     """A PARTIAL override must inherit un-named keys from the packaged default — it must
     NOT shadow the whole default (the 2026-07-06 footgun: a tier-only override dropped
     render.url → the eye rendered at 127.0.0.1). Deep-merge is the single clear path."""
-    from openiris import config
-    over = tmp_path / "openiris.yml"
+    from iris import config
+    over = tmp_path / "iris.yml"
     over.write_text("tier: medium\n")            # names ONLY tier
-    monkeypatch.setenv("OPENIRIS_CONFIG", str(over))
+    monkeypatch.setenv("IRIS_CONFIG", str(over))
     config.reload()
     assert config.resolve_tier()["tier"] == "medium"       # from the override
     assert config.get("render", "url")                      # INHERITED from the default

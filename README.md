@@ -1,4 +1,4 @@
-# OpenIris
+# Iris
 
 **An opinionated, on-device, MLX-first perception service for Apple Silicon.**
 
@@ -9,7 +9,7 @@ the result is yours to file wherever you keep your memory.
 
 Extracted from [CoPIA](https://github.com/shoresinger/copia)'s `Iris` (Day 66, 2026).
 The "art director" half (turning perception into an application's domain objects)
-stays in the consumer; OpenIris answers the generic question.
+stays in the consumer; Iris answers the generic question.
 
 ## The gazes
 
@@ -38,20 +38,20 @@ Image routes accept EITHER a multipart `image` upload OR a server-readable
 
 ```bash
 uv sync
-uv run openiris            # serves on http://127.0.0.1:1215  (IRIS: i1 r2 i1 s5)
+uv run iris            # serves on http://127.0.0.1:1215  (IRIS: i1 r2 i1 s5)
 # or
-uv run uvicorn openiris.server:app --port 1215
+uv run uvicorn iris.server:app --port 1215
 ```
 
 ## Config
 
-OpenIris reads its OWN config (never another app's). Lookup order:
-`$OPENIRIS_CONFIG` → `./openiris.yml` → `~/.config/openiris/openiris.yml` →
-the packaged `openiris.default.yml`. See that file for the shape.
+Iris reads its OWN config (never another app's). Lookup order:
+`$IRIS_CONFIG` → `./iris.yml` → `~/.config/iris/iris.yml` →
+the packaged `iris.default.yml`. See that file for the shape.
 
 ## Why
 
 Perception is 1:many — every agent should be able to drop a screenshot into its own
 memory. A generative-design *application* is 1:1. You can't serve the first with
-copies of the second. OpenIris is the perception substrate; the application is the
-consumer. (See `docs/2026_06_17_OPENIRIS_AND_THE_THREE_ONTOLOGY_STACK.md` in CoPIA.)
+copies of the second. Iris is the perception substrate; the application is the
+consumer. (See `docs/2026_06_17_IRIS_AND_THE_THREE_ONTOLOGY_STACK.md` in CoPIA.)

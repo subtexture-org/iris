@@ -7,8 +7,8 @@ dist/
 build/
 motion_out/
 *.npz
-openiris.yml
+iris.yml
 scratch/
 
 # runtime log (lives in ~/.iris, never in the repo)
-.openiris.log
+.iris.log

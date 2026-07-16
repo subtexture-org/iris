@@ -19,7 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-OPENIRIS = "http://127.0.0.1:1215"
+IRIS = "http://127.0.0.1:1215"
 NINE_B = "mlx-community/Qwen3.5-9B-MLX-8bit"
 VL_8B = "mlx-community/Qwen3-VL-8B-Instruct-8bit"
 
@@ -36,7 +36,7 @@ BRIEF = ("MUST-HAVE (binding): Sylkie — a selkie woman with heterochromic eyes
 
 
 def _post(path, body, params=None, timeout=600):
-    url = OPENIRIS + path
+    url = IRIS + path
     if params:
         from urllib.parse import urlencode
         url += "?" + urlencode(params)
@@ -55,7 +55,7 @@ def _clean(t):
 
 
 def _dummy():
-    p = Path("/tmp/openiris_compose_dummy.png")
+    p = Path("/tmp/iris_compose_dummy.png")
     if not p.exists():
         from PIL import Image
         Image.new("RGB", (1, 1), (255, 255, 255)).save(p)

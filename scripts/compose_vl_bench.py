@@ -22,7 +22,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-OPENIRIS = "http://127.0.0.1:1215"
+IRIS = "http://127.0.0.1:1215"
 
 MODELS = [
     ("VL-8B (current compose)", "mlx-community/Qwen3-VL-8B-Instruct-8bit"),
@@ -52,7 +52,7 @@ BRIEFS = [
 
 
 def _post(path, body, params=None, timeout=600):
-    url = OPENIRIS + path
+    url = IRIS + path
     if params:
         from urllib.parse import urlencode
         url += "?" + urlencode(params)
@@ -65,7 +65,7 @@ def _post(path, body, params=None, timeout=600):
 
 def _dummy_image() -> str:
     """A 1x1 white PNG on disk (mlx_vlm wants an --image even text-only)."""
-    p = Path("/tmp/openiris_compose_dummy.png")
+    p = Path("/tmp/iris_compose_dummy.png")
     if not p.exists():
         from PIL import Image
         Image.new("RGB", (1, 1), (255, 255, 255)).save(p)
