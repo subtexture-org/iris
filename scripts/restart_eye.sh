@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# restart_eye.sh — bounce the live Iris eye SAFELY (Day 92, m3rc).
+# restart_eye.sh — bounce the live Iris eye SAFELY.
 #
-# Replicates copia-up's start_iris/stop_iris, but GATES the start on full port
-# release. The hazard (learned the hard way Day 92): SIGTERM returns before the OS
-# frees port 1215 if the old pid is mid-render (the render holds the socket through
-# uvicorn's graceful shutdown). Starting while the old one drains → the new process
-# fails to bind → the eye ends up DOWN. So: stop → WAIT for port-free → start →
-# wait for /health all-models-ready. Every eye bounce blips the live conv path
-# (worker RetryBackoff absorbs in-flight tickets, no Moment lost), so bounce sparingly
-# — batch multiple changes into ONE restart.
+# Wraps the single startup command (`iris start`) but GATES the start on full port
+# release. The hazard (learned the hard way): SIGTERM returns before the OS frees port
+# 1215 if the old pid is mid-render (the render holds the socket through uvicorn's
+# graceful shutdown). Starting while the old one drains → the new process fails to bind
+# → the eye ends up DOWN. So: stop → WAIT for port-free → `iris start` → wait for /health
+# all-models-ready. Every eye bounce blips the live conv path (worker RetryBackoff absorbs
+# in-flight tickets, no Moment lost), so bounce sparingly — batch changes into ONE restart.
 set -euo pipefail
 
 IRIS_DIR="${IRIS_DIR:-/Users/rob/repos/repolex-ai/iris}"
@@ -33,7 +32,7 @@ if port_held; then
 fi
 echo "restart_eye: port $PORT free after ${i}s — starting fresh eye."
 
-( cd "$IRIS_DIR" && nohup .venv/bin/iris >> "$IRIS_LOG" 2>&1 & disown )
+( cd "$IRIS_DIR" && nohup .venv/bin/iris start >> "$IRIS_LOG" 2>&1 & disown )
 
 # wait for /health to report all 4 models resident
 i=0

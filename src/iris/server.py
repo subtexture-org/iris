@@ -1266,14 +1266,27 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
     return stamped_meta, sidecars, moment_id, final_png
 
 
-def main():
-    """Script entry (`iris`). Reads host/port from config, defaults :1215
+def _serve():
+    """Start the Iris server (blocking). Host/port from config, defaults :1215
     (IRIS encoded: i→1 r→2 i→1 s→5)."""
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
     port = int(config.get("server", "port", default=1215) or 1215)
     print(f"Iris serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
+
+
+def main():
+    """THE single Iris CLI entry point (`iris`). ONE command for now — `iris start` —
+    which boots the server. No other subcommands, no flags (deliberately minimal for the
+    basic install; CLI options come later). Anything else prints usage."""
+    import sys
+    args = sys.argv[1:]
+    if args == ["start"]:
+        _serve()
+    else:
+        print("usage: iris start", file=sys.stderr)
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
