@@ -31,10 +31,9 @@ dependencies = [
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
-    "requests==2.34.2",        # see_pose → forge /controlnet/detect
     # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
-    #   sam3 (segment) — lazy; install in the deploy env when /segment is used.
-    #   opencv (segment polygon) — lazy with sam3.
+    #   sam3 (segment) — the `segment` extra pulls it as a path dep (tool.uv.sources).
+    #   opencv (segment polygon) — lazy with sam3, in the `segment` extra.
     #   HY-Motion lives in its OWN venv (torch-2.5/py3.12), driven by subprocess —
     #   never co-imported, so it is NOT a dependency of this package.
     "torch>=2.12.1",
@@ -42,11 +41,22 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-segment = ["opencv-python==4.13.0.92"]  # SAM3 polygon extraction (sam3 itself is hub/path-installed)
+# segment = SAM3 (mlx). mlx-sam3 is a LOCAL path dep (see tool.uv.sources) — NOT on PyPI.
+# Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
+# (2026-07-16: sam3 was manually pip-installed → dropped on every uv sync → /segment
+# broke silently after a rename resync. Now tracked so it survives.)
+segment = [
+    "mlx-sam3",
+    "opencv-python==4.13.0.92",  # SAM3 polygon extraction
+]
 pose = [
     "onnxruntime>=1.27.0",
     "rtmlib>=0.0.15",
 ]
+
+# LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
+[tool.uv.sources]
+mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
 
 [project.scripts]
 iris = "iris.server:main"
