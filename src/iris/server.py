@@ -421,6 +421,26 @@ async def see(image: Optional[UploadFile] = File(None),
         return fn(p, max_tokens=max_tokens)
 
 
+@app.post("/aes")
+async def aes(image: Optional[UploadFile] = File(None),
+              image_path: Optional[str] = Form(None)):
+    """DUMB MODEL-RUNNER: image → ERNIE-Image-Aes aesthetic score.
+    Returns {"score": <float 0-100>, "scale": "0-100", "model": <id>} — the canonical
+    ArtiMuse protocol (single 448px tile, one forward pass, softmax-expectation over the
+    101 score tokens). Deterministic: same image → same score. No prompt parameter —
+    the scoring question is the fixed string the model was trained against.
+
+    LAZY: the FIRST call loads the 16GB bf16 model onto torch/MPS (~1-2 min) — it is
+    NOT in the /health ready gate and not warmup-loaded, so eye bounces stay cheap when
+    nobody is scoring. Loaded, it runs INLINE like every gaze (calls serialize).
+    Built for Selkie's aesthetic baseline (2026-07-21); she owns the score testing."""
+    async with _TempImage(image, image_path) as p:
+        result = eye().aes(p)
+        if not result:
+            raise HTTPException(422, "aes: unreadable image")
+        return result
+
+
 @app.post("/vl")
 async def vl(image: Optional[UploadFile] = File(None),
              image_path: Optional[str] = Form(None),

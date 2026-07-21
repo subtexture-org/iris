@@ -75,6 +75,20 @@ render:
                                 # The CONTRACT value the eye asserts under — keep in sync
                                 # with the worker; if W4R3Z changes theirs, change this.
 
+# --- aes (aesthetic-score gaze) ---
+# ERNIE-Image-Aes (baidu): purpose-built image-aesthetics scorer (InternVL-chat 8B,
+# ArtiMuse-initialized, pairwise-Swiss-tournament trained — SRCC 0.74 on ERIA-1K vs 0.29
+# LAION-AES; category-balanced incl. AI-generated content). Runs the FULL bf16 original
+# on torch/MPS (no MLX conversion exists) — ~16GB resident, LAZY-loaded on the first
+# /aes call (NOT in the /health ready gate, not warmup-loaded; a bounce doesn't pay the
+# 16GB load until someone scores). Scoring = the canonical ArtiMuse protocol: single
+# 448px tile, ONE forward pass, softmax-expectation over the 101 two-letter score tokens
+# (aa..ey ↦ 0..100) → continuous score. Deterministic, no sampling. Deps: the `aes` extra
+# (transformers/einops/timm — uv sync --extra aes).
+aes:
+  model: "baidu/ERNIE-Image-Aes"
+  device: "mps"       # torch device: mps (Apple GPU) | cpu
+
 # --- pose (see_pose gaze) ---
 # LOCAL, in-process (task #28): RTMW whole-body pose via rtmlib + onnxruntime — no forge
 # dependency, every gaze on-device. RTMW-x-l = SOTA open-source whole-body (133-kp incl.

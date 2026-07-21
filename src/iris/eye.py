@@ -410,6 +410,7 @@ class Eye:
         self._spike_root_cached = None  # resolved hy-motion-spike/HY-Motion-1.0 path
         self.text_model = text_model
         self._text_llm = None     # (model, tokenizer) tuple once loaded
+        self._aes = None          # (model, tokenizer, model_id, device) once loaded — ERNIE-Image-Aes
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def reload(self) -> None:
@@ -707,6 +708,139 @@ class Eye:
             fields["sceneObjects"] = objects
         fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
         return fields
+
+    # ── gaze: AES (image → ERNIE-Image-Aes aesthetic score, 0–100) ────────────
+    #
+    # The scoring protocol is ArtiMuse's canonical `score()` (ERNIE-Image-Aes is an
+    # ArtiMuse-initialized InternVL-chat finetune; Baidu's README defers to the ArtiMuse
+    # repo for inference). Scores 0–100 are encoded as 101 TWO-LETTER text codes
+    # (aa..az / ca..cy / da..dy / ea..ey) so each score is exactly ONE vocab token; the
+    # score is the softmax-EXPECTATION over those 101 token logits at the first answer
+    # position — one forward pass, no generation loop, fully deterministic. The prompt
+    # below is copied VERBATIM from ArtiMuse modeling_artimuse.py score() (including its
+    # indentation — the model was trained/evaled against this exact string; do not tidy).
+
+    # Explicit concatenation (not a triple-quote) so the trailing spaces on the first
+    # three lines — present in the ArtiMuse source — can't be silently stripped by an
+    # editor. Byte-for-byte the string score() builds.
+    _AES_SCORE_QUESTION = (
+        "\n"
+        "        Rate the aesthetics score of the image in 0-100. \n"
+        "        In the output format, numbers are replaced by 2 corresponding letters, \n"
+        "        and the mapping relationship is: \n"
+        "        score 0 to 25: 0-aa, 1-ab, 2-ac, 3-ad, ... , 25-az,\n"
+        "        score 26 to 50: 26-ca, 27-cb, 28-cc, 29-cd, ..., 50-cy,\n"
+        "        score 51 to 75: 51-da, 52-db, 53-dc, 54-dd, ..., 75-dy,\n"
+        "        score 76 to 100: 76-ea, 77-eb, 78-ec, 79-ed, ..., 100-ey.\n"
+        "\n"
+        "        The answer only outputs 2 corresponding letters.\n"
+        "        "
+    )
+
+    @staticmethod
+    def _aes_token_list() -> list[str]:
+        """The 101 score tokens, 0..100 in order (ArtiMuse aes_tokens.py verbatim)."""
+        out = []
+        for n in range(101):
+            if n <= 25:
+                first, offset = "a", n
+            elif n <= 50:
+                first, offset = "c", n - 26
+            elif n <= 75:
+                first, offset = "d", n - 51
+            else:
+                first, offset = "e", n - 76
+            out.append(first + chr(ord("a") + offset))
+        return out
+
+    def _load_aes(self):
+        """Lazy-load ERNIE-Image-Aes (bf16, torch/MPS — the one torch-GPU model; RTMW is
+        the one ONNX one, everything else MLX). ~16GB resident; first /aes call pays it."""
+        if self._aes is None:
+            import torch
+            from transformers import AutoTokenizer
+            from transformers.dynamic_module_utils import get_class_from_dynamic_module
+            from . import config as _cfg
+            model_id = _cfg.get("aes", "model", default="baidu/ERNIE-Image-Aes")
+            device = _cfg.get("aes", "device", default="mps")
+            print(f"  iris: loading AES model {model_id} (bf16, {device}) ...",
+                  file=sys.stderr)
+            # Fetch the remote-code class DIRECTLY (what AutoModel would resolve) so we
+            # can shim it BEFORE weight loading: the InternVL remote code predates the
+            # transformers-5 tied-weights API (`all_tied_weights_keys`, a dict, is read
+            # during load: modeling_utils._move_missing_keys_from_meta_to_device), and
+            # this venv is pinned UP by mlx-vlm (transformers>=5.5) so we can't pin down.
+            # Safe here because the checkpoint has NO tied weights (lm_head is present +
+            # tie_word_embeddings=false top and llm — verified 2026-07-21) → the honest
+            # answer for this model is the empty mapping.
+            cls = get_class_from_dynamic_module(
+                "modeling_internvl_chat.InternVLChatModel", model_id)
+            if not hasattr(cls, "all_tied_weights_keys"):
+                cls.all_tied_weights_keys = {}   # transformers-5 API shim (no tied weights)
+            model = cls.from_pretrained(
+                model_id, torch_dtype=torch.bfloat16, low_cpu_mem_usage=True,
+                use_flash_attn=False).eval().to(device)
+            tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True,
+                                                use_fast=False)
+            # chat() normally sets this; we drive generate() directly, so set it once.
+            model.img_context_token_id = tok.convert_tokens_to_ids("<IMG_CONTEXT>")
+            self._aes = (model, tok, model_id, device)
+        return self._aes
+
+    def aes(self, image_path: "Path | str") -> dict:
+        """image → {"score": float 0–100, "scale", "model"}; {} on unreadable image.
+        Single 448px tile (ArtiMuse eval_image.py uses NO dynamic tiling for scoring),
+        one forward, expectation over the 101 score-token logits."""
+        image_path = Path(image_path)
+        if not image_path.exists():
+            print(f"iris.aes: no such image {image_path}", file=sys.stderr)
+            return {}
+        import torch
+        import torchvision.transforms as T
+        from torchvision.transforms.functional import InterpolationMode
+        from PIL import Image as _PILImage
+        model, tok, model_id, device = self._load_aes()
+        try:
+            img = _PILImage.open(image_path).convert("RGB")
+        except Exception as e:
+            print(f"iris.aes: unreadable image ({type(e).__name__}: {e})", file=sys.stderr)
+            return {}
+        transform = T.Compose([
+            T.Resize((448, 448), interpolation=InterpolationMode.BICUBIC),
+            T.ToTensor(),
+            T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+        ])
+        pixel_values = transform(img).unsqueeze(0).to(torch.bfloat16).to(device)
+
+        # Build the query exactly as ArtiMuse score() does, using the model's OWN
+        # remote-code conversation module (no second copy of the template logic here).
+        mod = sys.modules[type(model).__module__]
+        template = mod.get_conv_template(model.template)
+        template.system_message = model.system_message
+        question = "<image>\n" + self._AES_SCORE_QUESTION
+        template.append_message(template.roles[0], question)
+        template.append_message(template.roles[1], None)
+        query = template.get_prompt()
+        image_tokens = "<img>" + "<IMG_CONTEXT>" * model.num_image_token + "</img>"
+        query = query.replace("<image>", image_tokens, 1)
+        inputs = tok(query, return_tensors="pt")
+        with torch.no_grad():
+            out = model.generate(
+                pixel_values=pixel_values,
+                input_ids=inputs["input_ids"].to(device),
+                attention_mask=inputs["attention_mask"].to(device),
+                max_new_tokens=1, do_sample=False,
+                output_scores=True, return_dict_in_generate=True,
+                pad_token_id=tok.eos_token_id,
+            )
+        logits = out.scores[0]                    # (1, vocab) — first answer token
+        ids = [tok.convert_tokens_to_ids(t) for t in self._aes_token_list()]
+        if any(i is None or i == tok.unk_token_id for i in ids):
+            print("iris.aes: WARNING — some score tokens missing from vocab", file=sys.stderr)
+        sel = logits[0, ids].float()
+        score = float(torch.softmax(sel, -1)
+                      @ torch.arange(101, dtype=torch.float32, device=sel.device))
+        return {"score": round(score, 2), "scale": "0-100", "model": model_id}
 
     # ── gaze: VL (image + ARBITRARY prompt → raw text) — the dumb model-runner ─
     def vl(self, image_path: "Path | str", prompt: str, *, max_tokens: int = 320,

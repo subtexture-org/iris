@@ -53,6 +53,13 @@ pose = [
     "onnxruntime>=1.27.0",
     "rtmlib>=0.0.15",
 ]
+# aes = ERNIE-Image-Aes (baidu, InternVL-chat 8B, bf16 on torch/MPS — the one torch-GPU
+# model; torch itself is already a core dep). Lazy-loaded on first /aes call.
+aes = [
+    "transformers>=4.51",
+    "einops>=0.8",
+    "timm>=1.0",
+]
 
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]
