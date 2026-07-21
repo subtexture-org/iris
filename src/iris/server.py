@@ -421,6 +421,23 @@ async def see(image: Optional[UploadFile] = File(None),
         return fn(p, max_tokens=max_tokens)
 
 
+@app.post("/vl")
+async def vl(image: Optional[UploadFile] = File(None),
+             image_path: Optional[str] = Form(None),
+             prompt: str = Form(...),
+             max_tokens: int = Form(320),
+             temperature: float = Form(0.3)):
+    """DUMB MODEL-RUNNER: image + the CALLER'S prompt → the resident VL's raw text.
+    No parsing, no schema, no orchestration — {"text": ..., "model": ...} and done;
+    the caller owns the prompt and the parse (empty text = unreadable image or model
+    error → caller retries/skips). /see remains the fixed caption contract; this is
+    the bare model. Runs INLINE on the event loop (MLX main-thread law), so calls
+    naturally serialize — send one at a time. First of the 'dumber endpoints'
+    (Rob, 2026-07-16); first consumer: Selkie's aesthetic pass (2026-07-21)."""
+    async with _TempImage(image, image_path) as p:
+        return eye().vl(p, prompt, max_tokens=max_tokens, temperature=temperature)
+
+
 @app.post("/see_embed")
 async def see_embed(image: Optional[UploadFile] = File(None),
                     image_path: Optional[str] = Form(None),

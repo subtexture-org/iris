@@ -427,6 +427,15 @@ class Eye:
     _resident = None  # (model, processor) once loaded
     _see_template = None
 
+    @property
+    def _vl_prompt_templates(self) -> dict:
+        """Per-prompt chat-template cache for the /vl dumb runner (lazy instance dict —
+        a class-level {} would be shared mutable state across instances)."""
+        d = self.__dict__.get("_vl_tmpl_cache")
+        if d is None:
+            d = self.__dict__["_vl_tmpl_cache"] = {}
+        return d
+
     def _load_vl(self):
         if self._resident is None:
             from mlx_vlm import load as _vl_load  # lazy: heavy import
@@ -698,6 +707,56 @@ class Eye:
             fields["sceneObjects"] = objects
         fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
         return fields
+
+    # ── gaze: VL (image + ARBITRARY prompt → raw text) — the dumb model-runner ─
+    def vl(self, image_path: "Path | str", prompt: str, *, max_tokens: int = 320,
+           temperature: float = 0.3) -> dict:
+        """DUMB MODEL-RUNNER (the first of Rob's 'dumber endpoints', 2026-07-16):
+        run the resident VL over ONE image with the CALLER'S prompt and return the
+        raw text. No parsing, no schema, no scene-tag extraction, no orchestration —
+        the caller owns the prompt AND the parse. /see stays the fixed anti-flattery
+        caption contract; this is the bare model. First consumer: Selkie's aesthetic
+        scoring pass (technical/appeal 1–10 over the Pool corpus, 2026-07-21).
+
+        Returns {"text": <raw>, "model": <id>} — text may be "" (unreadable image /
+        model error). The resident-model degenerate net stays armed: garbage output
+        triggers the reactive VL reload (protects the SHARED resident model), but the
+        raw text is returned regardless — a failed parse on the caller's side is
+        their retry signal, and the retry lands on the freshly reloaded model."""
+        image_path = Path(image_path)
+        if not image_path.exists():
+            print(f"iris.vl: no such image {image_path}", file=sys.stderr)
+            return {"text": "", "model": self.model}
+        model, processor = self._load_vl()
+        # Per-prompt chat template, cached: a 50k-image batch reuses ONE prompt, so
+        # templating it once matters; the dict stays tiny (bounded: cleared at 32).
+        tmpl = self._vl_prompt_templates.get(prompt)
+        if tmpl is None:
+            from mlx_vlm.prompt_utils import apply_chat_template
+            # enable_thinking=False — same law as see_resident/compose: Qwen3.5 is a
+            # thinking model; without this the template opens a <think> block and the
+            # chain-of-thought eats the answer (Day 90).
+            tmpl = apply_chat_template(processor, model.config, prompt, num_images=1,
+                                       enable_thinking=False)
+            if len(self._vl_prompt_templates) >= 32:
+                self._vl_prompt_templates.clear()
+            self._vl_prompt_templates[prompt] = tmpl
+        try:
+            from mlx_vlm import generate as _vl_generate
+            r = _vl_generate(model, processor, prompt=tmpl, image=str(image_path),
+                             max_tokens=max_tokens, temperature=temperature,
+                             verbose=False)
+            raw = _strip_think(self._strip_footer(r.text if hasattr(r, "text") else str(r))).strip()
+        except Exception as e:
+            print(f"iris.vl: qwen FAILED ({type(e).__name__}: {str(e)[:160]})",
+                  file=sys.stderr)
+            return {"text": "", "model": self.model}
+        finally:
+            self._call_count += 1
+        if _is_degenerate(raw):
+            print(f"iris.vl: DEGENERATE (reloading VL): {raw[:30]!r}", file=sys.stderr)
+            self._reload_resident()
+        return {"text": raw, "model": self.model}
 
     # ── gaze: EMBED (image|text → recall vector) ──────────────────────────────
     def _load_embed(self):
