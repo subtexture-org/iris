@@ -32,7 +32,9 @@ if port_held; then
 fi
 echo "restart_eye: port $PORT free after ${i}s — starting fresh eye."
 
-( cd "$IRIS_DIR" && nohup .venv/bin/iris start >> "$IRIS_LOG" 2>&1 & disown )
+# uv run, ALWAYS (Rob, 2026-07-22): resolves the env from pyproject/uv.lock (re-syncs if
+# drifted) — never invoke .venv/bin/iris directly, it bypasses that guarantee.
+( cd "$IRIS_DIR" && nohup uv run iris start >> "$IRIS_LOG" 2>&1 & disown )
 
 # wait for /health to report all 4 models resident
 i=0
