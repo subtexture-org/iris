@@ -21,7 +21,9 @@ PORT=1215
 port_held() { lsof -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; }
 
 echo "restart_eye: stopping current eye (if any)..."
-pkill -f "$IRIS_DIR/.venv/bin/iris" 2>/dev/null || pkill -f "bin/iris" 2>/dev/null || true
+# The process cmdline is `<venv>/python3 .venv/bin/iris start` (relative arg) — match on
+# "bin/iris start", not an absolute path (proven 2026-07-22: the absolute pattern missed).
+pkill -f "bin/iris start" 2>/dev/null || true
 
 # GATE: wait for the OS to actually free the port (old pid may be draining a render).
 i=0
