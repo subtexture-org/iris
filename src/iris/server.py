@@ -1303,26 +1303,108 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
     return stamped_meta, sidecars, moment_id, final_png
 
 
+def _port() -> int:
+    return int(config.get("server", "port", default=1215) or 1215)
+
+
+def _listener_pid(port: int):
+    """Pid of the process LISTENing on `port`, or None. lsof by port — never a
+    pgrep/pkill cmdline pattern (those miss: the cmdline is `<venv>/python3
+    .venv/bin/iris start`, a relative arg, proven 2026-07-22)."""
+    import subprocess
+    out = subprocess.run(
+        ["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"],
+        capture_output=True, text=True,
+    ).stdout.split()
+    return int(out[0]) if out else None
+
+
 def _serve():
     """Start the Iris server (blocking). Host/port from config, defaults :1215
-    (IRIS encoded: i→1 r→2 i→1 s→5)."""
+    (IRIS encoded: i→1 r→2 i→1 s→5). Refuses cleanly if the port is already
+    held (instead of uvicorn's bind traceback)."""
+    import sys
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
-    port = int(config.get("server", "port", default=1215) or 1215)
+    port = _port()
+    pid = _listener_pid(port)
+    if pid is not None:
+        print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`", file=sys.stderr)
+        raise SystemExit(1)
     print(f"Iris serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
 
 
+def _stop() -> bool:
+    """SIGTERM the listener and WAIT for the OS to free the port. The gate matters:
+    SIGTERM returns before the port frees if the old pid is mid-render (the render
+    holds the socket through uvicorn's graceful shutdown); starting during that
+    drain fails to bind and the eye ends up DOWN. Returns True once the port is
+    free, False if it never freed."""
+    import os
+    import signal
+    import sys
+    import time
+    port = _port()
+    pid = _listener_pid(port)
+    if pid is None:
+        print(f"iris: nothing listening on :{port}")
+        return True
+    print(f"iris: stopping pid {pid} on :{port}...")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    for waited in range(60):
+        if _listener_pid(port) is None:
+            print(f"iris: port {port} free after {waited}s")
+            return True
+        time.sleep(1)
+    print(f"iris: ERROR — port {port} still held after 60s (old render not draining?)", file=sys.stderr)
+    return False
+
+
+def _status():
+    """One-line liveness + /health readiness for the configured port."""
+    import json
+    import sys
+    import urllib.request
+    port = _port()
+    pid = _listener_pid(port)
+    if pid is None:
+        print(f"iris: DOWN — nothing listening on :{port}")
+        raise SystemExit(1)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+            health = json.load(r)
+        ready = health.get("ready", {})
+        tag = "READY" if ready and all(ready.values()) else "LOADING"
+        models = ", ".join(f"{k}={'up' if v else '...'}" for k, v in ready.items())
+        print(f"iris: {tag} on :{port} (pid {pid}, tier {health.get('tier')}) — {models}")
+    except Exception as exc:
+        print(f"iris: UP on :{port} (pid {pid}) but /health failed: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def main():
-    """THE single Iris CLI entry point (`iris`). ONE command for now — `iris start` —
-    which boots the server. No other subcommands, no flags (deliberately minimal for the
-    basic install; CLI options come later). Anything else prints usage."""
+    """THE single Iris CLI entry point (`iris`). Subcommands, no flags (deliberately
+    minimal): start | stop | restart | status. `restart` = stop with the port-drain
+    gate, then serve in THIS terminal — foreground always; daemonizing is the
+    caller's business (nohup/launchd). Anything else prints usage."""
     import sys
     args = sys.argv[1:]
     if args == ["start"]:
         _serve()
+    elif args == ["stop"]:
+        raise SystemExit(0 if _stop() else 1)
+    elif args == ["restart"]:
+        if not _stop():
+            raise SystemExit(1)
+        _serve()
+    elif args == ["status"]:
+        _status()
     else:
-        print("usage: iris start", file=sys.stderr)
+        print("usage: iris start | stop | restart | status", file=sys.stderr)
         raise SystemExit(2)
 
 
