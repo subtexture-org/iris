@@ -63,6 +63,68 @@ app = FastAPI(
 )
 
 
+# ── the live worker timeout, off the wire (kills the twin constant) ─────────────
+# THE HEADER: X-Worker-Timeout: <seconds>. Any driver that calls Iris SHOULD send its
+# own client timeout on every request. Iris asserts the ordering invariant against that
+# LIVE value instead of a documented copy.
+#
+# WHY (2026-08-06, with @nomia building Horae): the invariant is
+# eye render.timeout_secs < caller's client timeout — see _assert_timeout_ordering for
+# the zombie-stacking failure it prevents. Iris used to assert against
+# render.worker_client_timeout_secs in iris.yml: a hand-copied duplicate of a number
+# living in someone else's repo. One twin was already a drift risk; with Pool AND Horae
+# both driving renders it became three copies of one invariant that three people have to
+# remember to change together. A papered seam. The number belongs to the caller, so the
+# caller states it — per request, no copies, nothing to drift.
+#
+# OPT-IN, and deliberately so: header ABSENT → fall back to the documented copy (exactly
+# the old behavior, so Pool keeps working untouched until W4R3Z sends it). Header PRESENT
+# → the live value wins and the config copy is ignored for that request.
+#
+# 422 not 503 on violation: a caller whose timeout sits under the eye's floor is
+# MISCONFIGURED, not unlucky. Retrying cannot fix it, so it must be terminal — a 503 here
+# would have the driver bounce-and-requeue forever against a wall (down ≠ bad, and this is
+# bad). Failing loud at integration time is the whole point; a silently-wrong ordering
+# doesn't show up as an error, it shows up weeks later as phantom eye saturation.
+_WORKER_TIMEOUT_HEADER = "X-Worker-Timeout"
+
+
+@app.middleware("http")
+async def _assert_caller_timeout(request: Request, call_next):
+    """Enforce eye-timeout < caller-timeout per request, using the caller's LIVE number.
+
+    App-level middleware, not a per-route check, for the same reason the 503 handlers are
+    app-level: every current and future route is covered with nothing to forget. A
+    malformed or absent header is simply ignored — this tightens an invariant, it must
+    never become a new way for a good request to fail."""
+    raw = request.headers.get(_WORKER_TIMEOUT_HEADER)
+    if raw is not None:
+        try:
+            caller_t = float(raw)
+        except (TypeError, ValueError):
+            caller_t = 0.0  # unparseable → ignore, fall through to the config copy
+        if caller_t > 0:
+            eye_t = int(config.get("render", "timeout_secs") or 90)
+            if eye_t >= caller_t:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": "timeout_ordering",
+                        "detail": (
+                            f"caller {_WORKER_TIMEOUT_HEADER}={caller_t:g}s must be strictly "
+                            f"GREATER than the eye's render timeout ({eye_t}s). A shorter "
+                            f"caller timeout means you give up and requeue while Iris still "
+                            f"holds its GPU slot — the re-claimed ticket stacks a second "
+                            f"blocked render (zombie accumulation that reads as eye "
+                            f"saturation). Raise your client timeout above {eye_t}s."
+                        ),
+                        "eye_timeout_secs": eye_t,
+                        "caller_timeout_secs": caller_t,
+                    },
+                )
+    return await call_next(request)
+
+
 # ── transient-unavailability → 503 Retry-After (the bounce contract) ────────────
 # App-level so EVERY route is covered uniformly — /render, all six /run kinds, and
 # any future caller — with no per-route try/except to forget. down ≠ bad: a backend
@@ -158,11 +220,15 @@ def _assert_timeout_ordering():
     saturation). Keeping eye < worker means the eye 503s and frees its slot BEFORE the
     worker walks, so they stay in sync (one render attempt per ticket).
 
-    This asserts against a DOCUMENTED copy of the worker's number (render.worker_client
-    _timeout_secs in the config) — the interim until W4R3Z's worker sends its live
-    timeout on the wire (X-Pool-Worker-Timeout), after which the eye keys off the live
-    value and the documented copy goes away (no twin constant to drift). For now the
-    contract is: if W4R3Z changes the worker's 120s, this config value changes too."""
+    This boot check asserts against a DOCUMENTED copy of the worker's number
+    (render.worker_client_timeout_secs) — a hand-maintained duplicate of a constant that
+    lives in someone else's repo. The live replacement now EXISTS: callers send
+    X-Worker-Timeout per request and _assert_caller_timeout enforces the ordering against
+    the real value (see that middleware for the full why). This boot assertion stays as
+    the FLOOR for callers that don't send the header yet — Pool as of 2026-08-06 — and
+    the config copy can be deleted the day every driver sends it. Until then the old
+    contract still holds for them: if W4R3Z changes the worker's 120s, this value changes
+    too."""
     eye_t = int(config.get("render", "timeout_secs") or 90)
     worker_t = int(config.get("render", "worker_client_timeout_secs") or 120)
     if eye_t >= worker_t:
