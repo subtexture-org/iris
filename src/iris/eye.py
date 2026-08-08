@@ -80,7 +80,7 @@ class SeePassError(RuntimeError):
 # Output is byte-identical to copia.base.write_fields (the copia: namespace =
 # the shared Pool vocabulary, so W4R3Z's xmp.rs reads it unchanged).
 _XMP_CHUNK = "XML:com.adobe.xmp"
-_COPIA_URI = "https://repolex.ai/ontology/kit/copia/"
+_COPIA_URI = "https://repolex.ai/ontology/copia/"
 _RDF_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 
 
@@ -1471,7 +1471,7 @@ class Eye:
     # channel — regions are NO LONGER Depictable, so NOT copia:depicts which is now the
     # canon-cast-only channel). Caller passes /segment output; the eye stamps. Identity-
     # binding (woman→sylkie) is a later GRAPH join, never SAM3's job.
-    _REGION_TYPE = "https://repolex.ai/ontology/kit/copia/Sam3Region"
+    _REGION_TYPE = "https://repolex.ai/ontology/copia/Sam3Region"
 
     @staticmethod
     def record_regions(png_path, regions: list) -> str:
@@ -1552,7 +1552,7 @@ class Eye:
     #
     # Predicate shape (W4R3Z + trip.lex, Day 80): pool:hasPoseDetection → a
     # PoseDetection node carrying poseDetector / poseKeypoints / poseSidecar.
-    _POSE_TYPE = "https://repolex.ai/ontology/kit/copia/PoseDetection"
+    _POSE_TYPE = "https://repolex.ai/ontology/copia/PoseDetection"
 
     @staticmethod
     def record_pose(png_path, pose_result: dict, *,
