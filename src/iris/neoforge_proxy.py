@@ -237,10 +237,10 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
     base = active_url()
     url = base + "/" + upstream_path.strip("/")
 
-    def _log(outcome: str, elapsed: float):
+    def _log(outcome: str, elapsed: float, detail: str = ""):
         ts = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="milliseconds")
         print(f"neoforge-req {ts} {method} {upstream_path.strip('/')} {outcome} "
-              f"{elapsed:.2f}s {url}", file=sys.stderr)
+              f"{elapsed:.2f}s {url}{detail}", file=sys.stderr)
 
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     t0 = _time.monotonic()
@@ -250,10 +250,21 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
             _log(f"HTTP{resp.status}", _time.monotonic() - t0)
             return resp.status, payload, resp.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
-        # NeoForge answered with an error status → proxy its EXACT code + body
+        # NeoForge answered with an error status → proxy its EXACT code + body.
+        # LOG THE BODY (2026-08-08, Rob): the render server explains every failure in this
+        # body — errors, tracebacks, the actual reason — and until today Iris read it,
+        # stuffed it in an exception string bound for the CALLER, and never wrote it to
+        # its own log. 1,246 HTTP500s went by with the answer inside them and the log said
+        # only "HTTP500". Debugging blind while the server was talking. Never again: the
+        # upstream's own words land in the log, always, at the moment they arrive.
         ctype = e.headers.get("Content-Type", "application/json") if e.headers else "application/json"
-        _log(f"HTTP{e.code}", _time.monotonic() - t0)
-        return e.code, e.read(), ctype
+        raw = e.read()
+        try:
+            snippet = raw.decode("utf-8", "replace")[:700].replace("\n", " | ")
+        except Exception:
+            snippet = f"<{len(raw)} bytes, undecodable>"
+        _log(f"HTTP{e.code}", _time.monotonic() - t0, f"\n  forge-said: {snippet}")
+        return e.code, raw, ctype
     except _TRANSIENT as e:
         _log(f"FAIL:{type(e).__name__}", _time.monotonic() - t0)
         raise RenderUnavailableError(
@@ -361,6 +372,21 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
     try:
         body_bytes = _json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
+
+        # LOG THE EXACT OUTBOUND PAYLOAD (2026-08-08, Rob). The old `render:` diag printed
+        # the CALLER's pre-fill values, so what actually went on the wire — after the
+        # /options family fill overlaid steps/cfg/sampler/scheduler/dims — was never
+        # recorded anywhere. Every past crash is unreconstructable because of that gap.
+        # This prints the real thing. Base64 blobs are replaced by their size so an
+        # init_image can't bury the line.
+        _loggable = {k: (f"<b64 {len(v[0]) if isinstance(v, list) and v else len(v)} chars>"
+                         if k in ("init_images", "image", "mask") else v)
+                     for k, v in payload.items()}
+        _prompt = _loggable.get("prompt")
+        if isinstance(_prompt, str) and len(_prompt) > 2000:
+            _loggable["prompt"] = _prompt[:2000] + f"…<+{len(_prompt)-2000} chars>"
+        print(f"neoforge-send {what} {endpoint.strip('/')} payload={_json.dumps(_loggable, sort_keys=True)}",
+              file=sys.stderr)
 
         result: dict = {}
         error: list[BaseException] = []
