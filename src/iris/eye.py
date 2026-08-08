@@ -212,7 +212,7 @@ def _slug_descriptor(raw: str) -> str:
 
 def _xmp_read_field_list(xmp: str, field: str) -> list:
     """Read a copia:<field> back as a list — handles both rdf:Bag (multi) and flat
-    (scalar). Used to merge into an existing copia:depicts before re-writing it.
+    (scalar). Used to merge into an existing copia:hasRegionId before re-writing it.
     Returns [] if absent. (The read companion to _xmp_set_field, list side.)"""
     import re as _re2
     m = _re2.search(rf"<copia:{field}>(.*?)</copia:{field}>", xmp, _re2.S)
@@ -1482,18 +1482,18 @@ class Eye:
         Idempotent per id (re-segment overwrites). CID-gated. Returns the cid.
         No-op (returns cid) on empty regions.
 
-        CHANNEL (copia.ttl v0.16, Day 93): regions ride copia:hasRegion, NOT copia:depicts.
+        CHANNEL (copia.ttl v0.16, Day 93): regions ride copia:hasRegionId, NOT copia:depictsId.
         v0.16 removed Sam3Region from copia:Depictable and split pixel-evidence onto its
         own predicate — depicts narrowed to the canon cast (Being/Item/Outfit/Place).
-        A depicts→Sam3Region edge is now an ontology violation (it was the pre-v0.16
+        A depictsId→Sam3Region edge is now an ontology violation (it was the pre-v0.16
         channel — 36k legacy edges in the live graph; a coordinated re-walk re-stamps
         them onto hasRegion). The sub-subject region Descriptions are unchanged — only
         the presence-link channel moved."""
         def _transform(xmp: str, cid: str) -> str:
             if not regions:
                 return xmp
-            # existing hasRegion (parse the Bag/flat we may have written earlier)
-            region_ids = _xmp_read_field_list(xmp, "hasRegion")
+            # existing hasRegionId (parse the Bag/flat we may have written earlier)
+            region_ids = _xmp_read_field_list(xmp, "hasRegionId")
             counters: dict = {}
             objects: list = []
             for r in regions:
@@ -1532,9 +1532,10 @@ class Eye:
                     "regionScore": r.get("score"),
                 }
                 objects.append((region_id, props))
-            # 1) region ids ride copia:hasRegion (the v0.16 pixel-evidence channel,
-            #    distinct from copia:depicts = the canon cast)
-            xmp = _xmp_set_field(xmp, "hasRegion", region_ids)
+            # 1) region ids ride copia:hasRegionId (the v0.16 pixel-evidence channel,
+            #    distinct from copia:depictsId = the canon cast). Names carry the Id
+            #    suffix as of ontology 0.28 (the id-naming wave).
+            xmp = _xmp_set_field(xmp, "hasRegionId", region_ids)
             # 2) each region as its own RDF object node in the same packet
             xmp = _xmp_set_objects(xmp, Eye._REGION_TYPE, objects)
             return xmp

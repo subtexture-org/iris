@@ -765,8 +765,9 @@ async def blink(req: dict = Body(...)):
 async def record_regions(req: dict = Body(...)):
     """Stamp SAM3 regions into a PNG as Sam3Region RDF objects (the segment
     see-pass WRITE side). Body: {image_path, regions:[{prompt|descriptor, bbox,
-    score, polygon}, ...]}. Mints Sam3Region:<descriptor>/<NN>, rides copia:hasRegion
-    (v0.16 — the pixel-evidence channel, NOT copia:depicts), each region its own
+    score, polygon}, ...]}. Mints Sam3Region:<descriptor>/<NN>, rides copia:hasRegionId
+    (v0.16 — the pixel-evidence channel, NOT copia:depictsId; Id suffix per
+    ontology 0.28), each region its own
     rdf:Description. CID-gated. Returns {cid, image_path, regions: <count>}. Decoupled
     from copia — the eye records what it segments."""
     image_path = req["image_path"]
@@ -832,7 +833,7 @@ def _compose_brief_from_spec(brief: dict, render_opts: dict) -> dict:
 
 
 def _stamp_fields_from_brief(brief: dict) -> dict:
-    """The brief's STAMP half: scene_fields (depicts/place/...) + chevron_raw (as
+    """The brief's STAMP half: scene_fields (depictsId/place/...) + chevron_raw (as
     chevronString, provenance-only). These go to blink(), never to compose()."""
     fields = dict(brief.get("scene_fields") or {})
     if brief.get("chevron_raw"):
@@ -1056,7 +1057,7 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     # between the lanes is that we skipped compose(). Direct-chevron carries the stamp data at
     # the TOP LEVEL of the package (NOT in a brief — W4R3Z-confirmed wire shape, serve.rs
     # fold_input_fields + flat to_package): pkg["chevron"] = raw chevron string (literal, not
-    # renamed) → chevronString; pkg["scene_fields"] = the scene object (depicts/place/
+    # renamed) → chevronString; pkg["scene_fields"] = the scene object (depictsId/place/
     # chevronDirection/…, chevron-derived on the direct path) → spread onto XMP identically to
     # composed. A bare direct-PROMPT has neither → {} (nothing to stamp), same as before.
     stamp_fields = dict(pkg.get("scene_fields") or {})
