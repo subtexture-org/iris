@@ -918,7 +918,8 @@ async def run(pkg: dict = Body(...)):
     # invisible). Logs: incoming mode, origin (echoed, not dispatched — invariant #1), and
     # which payload fields are present (prompt/brief/composeText/source_image) so a
     # "renders but ignores my direct prompt" / "422 unknown mode" bug is legible at a glance.
-    _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image")
+    _present = [k for k in ("prompt", "brief", "composeText", "raw_request", "source_image",
+                            "set_id")
                 if pkg.get(k)]
     print(f"run: mode={mode!r} origin={origin!r} fields={_present}", file=sys.stderr)
     # TEMP DIAG (render_payload dual-read, 2026-07-11): show the FULL top-level pkg keys, the
@@ -967,7 +968,7 @@ async def run(pkg: dict = Body(...)):
     raise HTTPException(500, f"mode {mode!r} passed validation but has no handler")
 
 
-def _assemble_render_bundle(e: "Eye", mode: str, png: bytes, provenance: dict,
+def _assemble_render_bundle(e: "Eye", mode: str, pkg: dict, png: bytes, provenance: dict,
                             stamp_fields: dict, dims, stage_status: dict,
                             *, do_seg: bool = True, do_pose: bool = True) -> dict:
     """Shared §4 bundle assembly for every RENDER-producing mode (compose_render_see,
@@ -975,6 +976,30 @@ def _assemble_render_bundle(e: "Eye", mode: str, png: bytes, provenance: dict,
     see+stamp tail, shapes the bundle. Eye stamps into its OWN tempfile, returns bytes;
     Pool writes (containment). moment_id = sha256(final file bytes) — the §6.1 seam."""
     import base64 as _b64
+
+    # ── PACKAGE-LEVEL STAMP FIELDS — read HERE, once, for every render mode ─────
+    # `pkg` is required-positional on purpose. This is the ONE funnel all four
+    # render-producing modes pass through, so a package field that belongs on the
+    # Moment gets read once instead of at each caller. Doing it per-caller is a
+    # convention; doing it here is a structure — and the difference is not academic:
+    # set_id was already handled at three call sites in th34's inventory and _run_raw
+    # was missed, because raw passes its stamp_fields as a bare `{}` inline and never
+    # matched a `stamp_fields =` grep. A fifth mode added later would forget the same
+    # way. With pkg required, forgetting is a TypeError at import-time-ish (loud),
+    # never a silently unstamped field.
+    #
+    # RELAY, NOT MINT (the eye's governing law): the key is the ontology's spelling
+    # and the value is the caller's, untouched. Pool's walker resolves XMP localnames
+    # to predicate IRIs VERBATIM (no fold table), so `inSetId` → copia:inSetId and any
+    # other spelling silently misses the ontology-derived ingest gate.
+    #   copia:inSetId — ObjectProperty, copia.ttl:1237, subPropertyOf inGroupId.
+    #   Declared multi-valued (a Moment may join several Sets); stamping the single
+    #   string the package carries is the correct v1 — one set per burst is all
+    #   coquette mints today.
+    # Absence stays absence: no set_id on the package → no key stamped, never "".
+    if pkg.get("set_id"):
+        stamp_fields = {**stamp_fields, "inSetId": pkg["set_id"]}
+
     stage_status["render"] = "ok"
     bundle_meta, sidecars, moment_id, final_png = _see_and_stamp(
         e, png, stamp_fields, provenance, stage_status, do_seg=do_seg, do_pose=do_pose)
@@ -1027,7 +1052,7 @@ def _run_compose_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         provenance = dict(provenance)
         provenance["promptModel"] = composed["compose_model"]
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
-    return _assemble_render_bundle(e, "compose_render_see", png, provenance,
+    return _assemble_render_bundle(e, "compose_render_see", pkg, png, provenance,
                                    stamp_fields, dims, {})
 
 
@@ -1063,7 +1088,7 @@ def _run_render_see(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     stamp_fields = dict(pkg.get("scene_fields") or {})
     if pkg.get("chevron"):
         stamp_fields["chevronString"] = pkg["chevron"]
-    return _assemble_render_bundle(e, "render_see", png, provenance, stamp_fields, dims, {})
+    return _assemble_render_bundle(e, "render_see", pkg, png, provenance, stamp_fields, dims, {})
 
 
 def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
@@ -1109,7 +1134,7 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         provenance = dict(provenance)
         provenance["pixel_source_cid"] = src["cid"]
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
-    return _assemble_render_bundle(e, "img2img", png, provenance, stamp_fields, dims, {})
+    return _assemble_render_bundle(e, "img2img", pkg, png, provenance, stamp_fields, dims, {})
 
 
 def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
@@ -1144,7 +1169,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         batch_size=raw_request.get("batch_size"),
         negative=raw_request.get("negative_prompt", raw_request.get("negative")),
     )
-    return _assemble_render_bundle(e, "raw", png, provenance, {}, dims, {})
+    return _assemble_render_bundle(e, "raw", pkg, png, provenance, {}, dims, {})
 
 
 def _run_see_pixels(e: "Eye", mode: str, pkg: dict) -> dict:
