@@ -1411,10 +1411,126 @@ def _listener_pid(port: int):
     return int(out[0]) if out else None
 
 
+class _LogFile:
+    """Append-only log with a hard size cap and N rotations.
+
+    ONE shared instance backs BOTH tees on purpose. Two independent handles to the
+    same path would desync the moment one of them rotated — the other keeps writing
+    into the renamed inode, and stderr (where every diagnostic lives) silently
+    vanishes from the file everyone reads. Coordinating rotation in one place is the
+    only way the cap can't eat the evidence.
+
+    UNCONDITIONAL FLUSH is the other half. Iris dies by SIGKILL — jetsam takes the
+    fattest process when the Mac runs out of memory, and at tier `max` that is
+    reliably us (~24GB resident). SIGKILL gives no shutdown, no handler, no drain:
+    a buffered line is lost exactly when it is the only evidence of the death.
+    Buffering is fine for a process that gets to exit. It is useless for one that
+    gets shot."""
+
+    def __init__(self, path, max_bytes: int, keep: int):
+        import os
+        self._os = os
+        self.path, self.max_bytes, self.keep = path, max_bytes, keep
+        self._fh = None
+        self._size = 0
+        self._open()
+
+    def _open(self):
+        os = self._os
+        d = os.path.dirname(self.path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        self._fh = open(self.path, "a", buffering=1, encoding="utf-8", errors="replace")
+        try:
+            self._size = os.path.getsize(self.path)
+        except OSError:
+            self._size = 0
+
+    def _rotate(self):
+        """iris.log → iris.log.1 → … → iris.log.<keep>, oldest dropped."""
+        os = self._os
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+        try:
+            for i in range(self.keep - 1, 0, -1):
+                src = f"{self.path}.{i}"
+                if os.path.exists(src):
+                    os.replace(src, f"{self.path}.{i + 1}")
+            if self.keep > 0:
+                os.replace(self.path, f"{self.path}.1")
+            else:
+                os.remove(self.path)
+        except OSError:
+            pass          # couldn't rotate → just keep appending, never lose the log
+        self._open()
+
+    def write(self, data):
+        try:
+            self._fh.write(data)
+            self._fh.flush()
+            # Approximate: len() counts characters, the cap counts bytes. Logs are
+            # near-ASCII so they agree closely, and a cap does not need to be exact —
+            # calling getsize() or encoding twice per line would cost more than the
+            # precision is worth.
+            self._size += len(data)
+            if self._size >= self.max_bytes:
+                self._rotate()
+        except Exception:
+            pass          # a broken log must never take the server down with it
+
+    def flush(self):
+        try:
+            self._fh.flush()
+        except Exception:
+            pass
+
+
+class _Tee:
+    """Write-through to the original stream AND the shared _LogFile. The console
+    keeps everything, so a foreground run looks exactly as it always did."""
+
+    def __init__(self, stream, logfile: "_LogFile"):
+        self._stream, self._log = stream, logfile
+
+    def write(self, data):
+        n = self._stream.write(data)
+        self._log.write(data)
+        return n
+
+    def flush(self):
+        self._stream.flush()
+        self._log.flush()
+
+    def isatty(self):
+        return self._stream.isatty()
+
+    def fileno(self):
+        return self._stream.fileno()
+
+
+def _log_path():
+    """Where the durable log lives. Config-overridable; defaults ~/.iris/iris.log."""
+    import os
+    p = config.get("server", "log_file") or "~/.iris/iris.log"
+    return os.path.expanduser(str(p))
+
+
 def _serve():
     """Start the Iris server (blocking). Host/port from config, defaults :1215
     (IRIS encoded: i→1 r→2 i→1 s→5). Refuses cleanly if the port is already
-    held (instead of uvicorn's bind traceback)."""
+    held (instead of uvicorn's bind traceback).
+
+    ALWAYS tees stdout+stderr to the durable log, however it was launched. Learned
+    2026-08-14: Iris vanished overnight and left NOTHING behind — the log file had
+    stopped being written on Aug 8 because that instance was started from a terminal,
+    so its output went to a tty that was gone by morning. The death of the service
+    was unrecorded, and we were left dating it from a jetsam report. A log that only
+    exists when someone remembers to redirect is not a log. Same family as
+    `feedback_never_discard_upstream_errors` and `feedback_make_danger_unreachable`:
+    the record has to live in the substrate, not in how somebody typed the command."""
+    import os
     import sys
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
@@ -1423,6 +1539,27 @@ def _serve():
     if pid is not None:
         print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`", file=sys.stderr)
         raise SystemExit(1)
+
+    # Tee BEFORE uvicorn configures logging: its default StreamHandler binds whatever
+    # sys.stderr is at handler-construction time, so installing the tee first is what
+    # captures the access log too, not just our own prints.
+    log_path = _log_path()
+    max_mb = float(config.get("server", "log_max_mb") or 25)
+    keep = int(config.get("server", "log_keep") or 2)
+    try:
+        _lf = _LogFile(log_path, int(max_mb * 1024 * 1024), keep)
+        sys.stdout = _Tee(sys.stdout, _lf)
+        sys.stderr = _Tee(sys.stderr, _lf)
+        import datetime as _dt
+        print(f"=== iris start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
+              f"pid {os.getpid()} → {log_path} "
+              f"(cap {max_mb:g}MB × {keep + 1} files) ===")
+    except OSError as e:
+        # Degraded, not broken: an unwritable log is a one-line report, never a
+        # refusal to serve. The wheels keep turning.
+        print(f"iris: WARNING — cannot open log {log_path} ({e}); console only",
+              file=sys.stderr)
+
     print(f"Iris serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
 

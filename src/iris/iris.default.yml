@@ -28,6 +28,14 @@ dummy_image:  "~/.config/iris/dummy.png"
 server:
   host: "127.0.0.1"
   port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5. The eye's home port.
+  # `iris start` ALWAYS tees stdout+stderr here, however it was launched — the console
+  # still gets everything, so a foreground run looks unchanged. Every line is flushed
+  # on write, because Iris dies by SIGKILL: jetsam takes the fattest process when the
+  # Mac runs out of memory, and at tier max that is reliably us (~24GB resident). A
+  # buffered line is lost exactly when it is the only record of the death.
+  log_file:   "~/.iris/iris.log"
+  log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
+  log_keep:   2     # how many rotations to keep. Worst case on disk = max_mb*(keep+1)
 
 # --- lifecycle ---
 reload_every: 40      # mlx_vlm state-creep guard (goes empty ~50 calls); 0 disables
