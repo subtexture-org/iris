@@ -243,9 +243,42 @@ def _logfile() -> Path:
     return Path("~/.config/iris/memlog.csv").expanduser()
 
 
+def _roll_on_header_change(fp: Path) -> None:
+    """If the existing CSV's header doesn't match _FIELDS, move it aside and start a
+    fresh file. Never deletes: the old rows keep their own correct header in a dated
+    sidecar, so the historical baseline stays readable.
+
+    WHY (found the hard way, Day 20): DictWriter writes values in _FIELDS order and
+    only writes a header when the file is NEW. Adding the gpu_regions columns meant
+    16-value rows appending under a 13-column header — every row after the upgrade
+    silently misaligned, and gpu_regions read as `note`. Append-safety across restarts
+    was the original design goal here; it holds only while the columns don't change,
+    and nothing enforced that. Now something does."""
+    if not fp.exists():
+        return
+    try:
+        with fp.open("r", newline="") as f:
+            existing = next(csv.reader(f), None)
+    except Exception:
+        return                                   # unreadable — leave it alone
+    if existing is None or existing == _FIELDS:
+        return                                   # empty or already current
+    import datetime as _dt
+    stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    old = fp.with_suffix(f".{stamp}.csv")
+    try:
+        fp.rename(old)
+        print(f"  iris.memlog: columns changed — previous baseline preserved at {old.name}",
+              file=sys.stderr)
+    except Exception as ex:
+        print(f"  iris.memlog: WARNING could not roll {fp} ({ex}); "
+              f"rows may misalign with the old header", file=sys.stderr)
+
+
 def _append(row: dict) -> None:
     fp = _logfile()
     fp.parent.mkdir(parents=True, exist_ok=True)
+    _roll_on_header_change(fp)
     new = not fp.exists()
     with fp.open("a", newline="") as f:
         w = csv.DictWriter(f, fieldnames=_FIELDS, extrasaction="ignore")
