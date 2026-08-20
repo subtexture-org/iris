@@ -618,10 +618,18 @@ async def see_pose(image: Optional[UploadFile] = File(None),
 async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
                         no_think: bool = Form(True),
                         system: Optional[str] = Form(None)):
-    """plain text generation via the resident text LLM. `system` rides the chat
-    template as a TRUE system role — instruction-heavy callers (external composers
-    like iprompt) need this; inlined instructions get echoed back instead of
-    followed (the Day-82 compose regression, see eye.generate_text)."""
+    """plain text generation via the resident text LLM.
+
+    `system` is a ONE-OFF for the iprompt tool test (Rob, 2026-08-20): it rides
+    the chat template as a TRUE system role, which an external composer needs —
+    inlined instructions get echoed back instead of followed (the Day-82 compose
+    regression, see eye.generate_text). No Iris-internal caller uses it. REMOVE
+    the param if iprompt is retired or goes standalone (its own mlx_lm load) —
+    tracked as a task; do not let it grow more callers.
+
+    PRIVACY NOTE (why iprompt can use this at all): nothing on this path logs
+    request bodies — uvicorn's access line is method+path+status only, so prompts
+    never land in iris.log."""
     return {"text": eye().generate_text(prompt, system=system,
                                         max_tokens=max_tokens,
                                         no_think=no_think)}
