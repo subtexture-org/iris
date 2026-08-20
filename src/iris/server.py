@@ -616,9 +616,14 @@ async def see_pose(image: Optional[UploadFile] = File(None),
 
 @app.post("/generate_text")
 async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
-                        no_think: bool = Form(True)):
-    """plain text generation via the resident Qwen3.5-9B."""
-    return {"text": eye().generate_text(prompt, max_tokens=max_tokens,
+                        no_think: bool = Form(True),
+                        system: Optional[str] = Form(None)):
+    """plain text generation via the resident text LLM. `system` rides the chat
+    template as a TRUE system role — instruction-heavy callers (external composers
+    like iprompt) need this; inlined instructions get echoed back instead of
+    followed (the Day-82 compose regression, see eye.generate_text)."""
+    return {"text": eye().generate_text(prompt, system=system,
+                                        max_tokens=max_tokens,
                                         no_think=no_think)}
 
 
