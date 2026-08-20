@@ -71,6 +71,67 @@ class SeePassError(RuntimeError):
     why this went unnoticed until the gallery gap (TODO: a shared failure sink)."""
 
 
+# ── THE ABORT GUARD: always mx.eval() BEFORE numpy touches an MLX array ──────────
+def _mx_settle(x, *, where: str):
+    """Force MLX evaluation before handing `x` to numpy. Returns `x` unchanged.
+
+    WHY THIS EXISTS — the Day-20 crash (2026-08-20), which killed Iris four times in
+    five days and took the whole server down each time, mid-request:
+
+    MLX is LAZY. `np.asarray(mlx_array)` is what actually runs the GPU work, and it
+    runs it from inside CPython's buffer-protocol slot — a C boundary with no C++
+    handler above it. When MLX's allocator throws in there (Metal resource limit,
+    oversize buffer, …) the exception finds NO CATCH, hits std::terminate, and
+    SIGABRTs the entire process. Calling mx.eval() first moves the identical throw
+    into a nanobind-wrapped call, which translates it into a normal Python
+    RuntimeError. Same failure; survivable instead of fatal.
+
+    MEASURED BOTH WAYS on the same over-limit allocation (scratchpad/catch3.py):
+        mx.eval(a)     -> RuntimeError("[metal::malloc] …")   process lives
+        np.array(a)    -> libc++abi: terminating due to uncaught exception  ABORT
+
+    READ THIS BEFORE DELETING A `_mx_settle` CALL: wrapping the numpy conversion in
+    `try/except Exception` does NOT protect it. It cannot — the process dies at the
+    C++ level and no Python exception is ever raised. eye.py's segment() had exactly
+    such a try/except around `np.array(state["masks"])` and it caught nothing. The
+    guard has to be the eval, not the except. Eval first, always.
+
+    This does NOT fix the underlying buffer leak (task #45) — it converts a total
+    outage into one failed request, which the Pool worker requeues without burning
+    an attempt (confirmed with @th34 against ticket 30228).
+    """
+    # Only MLX arrays need settling. SAM3/embed sometimes hand back plain numpy or a
+    # list already — evaluating those is a no-op at best and a surprise at worst, so
+    # narrow by the value's own module rather than guessing from the call site.
+    def _is_mlx(v) -> bool:
+        return type(v).__module__.split(".")[0] == "mlx"
+
+    probe = x[0] if isinstance(x, (list, tuple)) and x else x
+    if not _is_mlx(probe):
+        return x
+    try:
+        import mlx.core as mx
+    except Exception:
+        return x                       # no MLX in this process — nothing to settle
+    try:
+        mx.eval(x)
+    except RuntimeError as e:
+        msg = str(e)
+        if "metal::malloc" in msg or "Resource limit" in msg:
+            # The buffer ceiling (or an oversize request). A bounce clears it, so this
+            # is transient by the worker's contract: 503, requeue, no attempt burned.
+            raise SeePassError(
+                f"{where}: MLX GPU allocator exhausted ({msg[:160]}) — Iris needs a "
+                f"bounce; see task #45"
+            ) from e
+        raise
+    except Exception:
+        # Anything else at eval time is a real compute error — let it surface as-is
+        # rather than being mistranslated into a transient.
+        raise
+    return x
+
+
 # ── BLINK: the universal PNG stamp (Iris writes into the pixels after render) ──
 #
 # SPIKE (Day 79): blink USED to live on copia's Moment object — but conceptually it
@@ -915,7 +976,9 @@ class Eye:
             item = {"image": str(item)} if Path(str(item)).suffix.lower() in {
                 ".png", ".jpg", ".jpeg", ".webp"} else {"text": str(item)}
         model, processor = self._load_embed()
-        out = model.embed([item], processor)
+        # _mx_settle BEFORE np.asarray — an allocator failure inside the numpy
+        # conversion aborts the process instead of raising. See _mx_settle.
+        out = _mx_settle(model.embed([item], processor), where="embed")
         vec = np.asarray(out, dtype=np.float32).ravel()
         return vec
 
@@ -977,7 +1040,11 @@ class Eye:
         Returns (poly_str, n_verts) or (None, 0) if the mask is empty."""
         import numpy as np
         import cv2
-        m = (np.asarray(mask_bool).astype(np.uint8)) * 255
+        # Today's caller hands us an already-settled numpy slice, so this is a no-op —
+        # kept because a future caller passing a raw MLX mask would otherwise abort the
+        # process here, and that danger should be unreachable rather than remembered.
+        m = (np.asarray(_mx_settle(mask_bool, where="mask_to_polygon"))
+             .astype(np.uint8)) * 255
         contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
             return None, 0
@@ -1026,9 +1093,15 @@ class Eye:
             try:
                 proc.reset_all_prompts(state)
                 state = proc.set_text_prompt(state=state, prompt=prompt)
-                masks = np.array(state["masks"])    # (N,1,H,W) bool
-                boxes = np.array(state["boxes"])     # (N,4)
-                scores = np.array(state["scores"])   # (N,)
+                # _mx_settle BEFORE np.array — the except below CANNOT catch an
+                # allocator failure raised inside the numpy conversion; the process
+                # just dies. Settling first is what makes this handler real.
+                masks = np.array(_mx_settle(state["masks"], where="segment.masks"))
+                boxes = np.array(_mx_settle(state["boxes"], where="segment.boxes"))
+                scores = np.array(_mx_settle(state["scores"], where="segment.scores"))
+            except SeePassError:
+                raise            # GPU exhausted — transient, must reach the route as
+                                 # a 503, NOT be swallowed into a silent empty region
             except Exception as e:
                 print(f"iris.segment: prompt {prompt!r} failed "
                       f"({type(e).__name__}: {str(e)[:120]})", file=sys.stderr)

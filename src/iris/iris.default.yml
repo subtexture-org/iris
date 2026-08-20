@@ -50,6 +50,18 @@ timeout:      180     # per-call subprocess timeout (seconds)
 memlog:
   interval_s: 300                              # 5min; 0 disables the sampler
   path: "~/.config/iris/memlog.csv"        # where the CSV baseline lives
+  # gpu_regions — the buffer-COUNT meter (Day 20, task #45). Every OTHER field here is
+  # denominated in BYTES, and the crash that killed Iris four times in five days is a
+  # COUNT limit: mx.device_info()["resource_limit"] caps live Metal buffer objects at
+  # 499,000 on this box. Iris died holding 15.6GB of a 55.7GB allowance — no memory
+  # gauge could ever have shown it coming. (mx.get_active_memory() counts REQUESTED
+  # bytes: 5,000 live 4-byte arrays register as 4 bytes each, so half a million leaked
+  # buffers read as ~zero GB.) MLX exposes no buffer counter, so we proxy it with the
+  # process's IOAccelerator VM-region count — calibrated dead-linear at 170.5 buffers
+  # per region. Read the SLOPE across a run, not the absolute value (big model-weight
+  # buffers get their own regions, so regions*170 is NOT a valid total). Costs ~2.3s
+  # per sample on the memlog daemon thread; set false to disable.
+  gpu_regions: true
 
 # --- external engines (optional gazes) ---
 paths:

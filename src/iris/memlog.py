@@ -20,6 +20,23 @@ lost going smaller, at what GB saving).
 
 MLX-optional: if mlx.core isn't importable (non-Mac / no MLX), the MLX fields are None
 and only the system view is logged — the logger never crashes the eye.
+
+THE BLIND SPOT THIS MODULE USED TO HAVE (Day 20, 2026-08-20 — read this before
+trusting mlx_active_gb):
+Iris died four times in five days and every one of those deaths was INVISIBLE here.
+The fault was `[metal::malloc] Resource limit (499000) exceeded` — a HARDWARE cap on
+the NUMBER of live Metal buffer objects (mx.device_info()["resource_limit"]), which is
+a COUNT, not bytes. At the moment of death Iris held 15.6GB of a 55.7GB allowance:
+~34GB of headroom, no pressure, nothing wrong on any gauge in this file.
+
+The reason it was invisible is specific and worth remembering: mx.get_active_memory()
+counts REQUESTED bytes, not the page-aligned Metal allocation. MEASURED: 5,000 live
+4-byte arrays register as 4 bytes each. So ~499,000 leaked small buffers show up as
+approximately ZERO GB. The crashed run's mlx_active_gb drifted +0.19GB across 15 hours
+and looked perfectly healthy right up to the abort.
+
+So: every byte-denominated field below is structurally incapable of seeing a
+buffer-COUNT exhaustion. That is what gpu_regions is for — see _gpu_regions().
 """
 from __future__ import annotations
 
@@ -46,6 +63,11 @@ _FIELDS = [
     "sys_free_gb",
     "swap_used_gb",    # the tell — nonzero means the working set exceeded phys RAM
     "hw_total_gb",     # physical RAM (constant; handy for headroom math in the sheet)
+    # --- the buffer-COUNT meter (Day 20) — the only field here that can see the
+    # resource-limit crash. Bytes-denominated fields above cannot. See module docstring.
+    "gpu_regions",     # IOAccelerator VM-region count — the live-Metal-buffer PROXY
+    "gpu_regions_gb",  # bytes those regions map (context; the count is the signal)
+    "gpu_buffer_cap",  # mx.device_info()["resource_limit"] — the ceiling that kills us
     "note",            # optional tag (e.g. a model id on a swap) — blank by default
 ]
 
@@ -71,6 +93,78 @@ def _mlx_mem() -> dict:
         }
     except Exception:
         return {"mlx_active_gb": None, "mlx_peak_gb": None, "mlx_cache_gb": None}
+
+
+def _gpu_buffer_cap() -> int | None:
+    """The ceiling that actually kills Iris: the max number of live Metal buffer
+    objects. 499,000 on this M2 Ultra. Constant per machine, logged every row so the
+    CSV is self-describing — a reader six months from now shouldn't have to know it."""
+    try:
+        import mlx.core as mx
+        return int(mx.device_info()["resource_limit"])
+    except Exception:
+        return None
+
+
+def _gpu_regions() -> dict:
+    """Count the process's IOAccelerator VM regions — our PROXY for live GPU buffers.
+
+    WHY A PROXY: MLX exposes no buffer-count getter. Checked exhaustively — mx.* and
+    mx.metal.* offer active/peak/cache memory and the three limit setters, and nothing
+    that counts buffers. So we measure from outside, via the VM map.
+
+    WHY THIS ONE WORKS: Metal sub-allocates buffers out of IOAccelerator regions, so
+    the region count rises with the buffer count. CALIBRATED (2026-08-20, uniform
+    256-byte buffers, scratchpad/linear.py):
+
+        live buffers   IOAccel regions   marginal buffers/region
+            15,000            113                132.7
+            30,000            201                170.5
+            60,000            377                170.5
+            90,000            553                170.5
+           120,000            729                170.5
+
+    Dead linear after warm-up — the marginal rate does not drift. That makes it a
+    trustworthy TREND meter: if the count climbs run-over-run, buffers are leaking.
+
+    THE HONEST CAVEAT, so nobody over-reads this column: 170.5 is the packing ratio
+    for SMALL uniform buffers. Big buffers (model weights) get their own regions, so
+    an absolute regions*170 estimate would be wrong. Do NOT convert this to a
+    percentage-of-499,000 and trust it. Read the SLOPE, not the value. A flat line
+    across a long run means no leak; a rising line means one, and the rate tells you
+    how long the process has.
+
+    COST: ~2.3s against the live 15GB Iris, and it scales with region count — so it
+    gets slower exactly as the problem gets worse. It runs on the memlog daemon
+    thread and subprocess.run drops the GIL while waiting, so the server is unaffected.
+    Set memlog.gpu_regions: false to switch it off.
+    """
+    out: dict[str, float | int | None] = {"gpu_regions": None, "gpu_regions_gb": None}
+    if not config.get("memlog", "gpu_regions", default=True):
+        return out
+    try:
+        import os
+        vm = subprocess.run(["vmmap", "-summary", str(os.getpid())],
+                            capture_output=True, text=True, timeout=120).stdout
+    except Exception:
+        return out                      # best-effort; never break a sample
+    count, byts = 0, 0.0
+    for line in vm.splitlines():
+        if not line.startswith("IOAccelerator"):
+            continue
+        parts = line.split()
+        if len(parts) < 3 or not parts[-1].isdigit():
+            continue
+        count += int(parts[-1])         # last column is REGION COUNT
+        # first size column after the label is VIRTUAL SIZE ("32.0G" / "11.8M" / "0K")
+        for p in parts:
+            if p and p[-1] in "KMG" and p[:-1].replace(".", "", 1).isdigit():
+                byts += float(p[:-1]) * {"K": 1024, "M": 1048576, "G": 1073741824}[p[-1]]
+                break
+    if count:
+        out["gpu_regions"] = count
+        out["gpu_regions_gb"] = round(byts / 1073741824, 3)
+    return out
 
 
 def _proc_rss_gb() -> float:
@@ -131,9 +225,11 @@ def snapshot(note: str = "") -> dict:
            "iso": _dt.datetime.now(_dt.timezone.utc).isoformat(),
            "hw_total_gb": round(_hw_total_gb(), 2),
            "proc_rss_gb": _proc_rss_gb(),
+           "gpu_buffer_cap": _gpu_buffer_cap(),
            "note": note}
     row.update(_mlx_mem())
     row.update(_sys_mem())
+    row.update(_gpu_regions())
     return row
 
 
@@ -188,8 +284,15 @@ def start_sampler(interval_s: int | None = None) -> None:
     t = threading.Thread(target=_loop, name="iris-memlog", daemon=True)
     t.start()
     _sampler_started = True
+    cap = _gpu_buffer_cap()
     print(f"  iris.memlog: sampler started (every {interval_s}s → {_logfile()})",
           file=sys.stderr)
+    if cap:
+        # In the boot banner deliberately: this is the ceiling that killed Iris four
+        # times, and it belongs in the log BEFORE the run that hits it (task #45).
+        print(f"  iris.memlog: GPU live-buffer ceiling = {cap:,} "
+              f"(exceeding it ABORTS the process — watch gpu_regions for the ramp)",
+              file=sys.stderr)
 
 
 def _fmt_snapshot(s: dict) -> str:
@@ -205,6 +308,12 @@ def _fmt_snapshot(s: dict) -> str:
         f"  mlx peak:            {g('mlx_peak_gb')} GB   (max since boot — catches inference spikes)",
         f"  mlx cache:           {g('mlx_cache_gb')} GB   (reclaimable pool)",
         f"  proc rss (ps):       {g('proc_rss_gb')} GB   (UNDER-reports MLX — for reference)",
+        f"  --- GPU buffer COUNT (the resource-limit meter — see module docstring) ---",
+        f"  IOAccel regions:     {s.get('gpu_regions') if s.get('gpu_regions') is not None else 'n/a'}"
+        f"   (proxy for live Metal buffers; watch the SLOPE, not the value)",
+        f"  regions map:         {g('gpu_regions_gb')} GB",
+        f"  buffer ceiling:      {s.get('gpu_buffer_cap') or 'n/a'}"
+        f"   (live-buffer cap; exceeding it ABORTS the process)",
         f"  --- the box ---",
         f"  system wired:        {g('sys_wired_gb')} GB",
         f"  system active:       {g('sys_active_gb')} GB",
