@@ -1083,6 +1083,16 @@ class Eye:
             image = _Image.open(str(image_path)).convert("RGB")
             proc = Sam3Processor(model, confidence_threshold=confidence)
             state = proc.set_image(image)
+        except RuntimeError as e:
+            if "metal::malloc" in str(e) or "Resource limit" in str(e):
+                # GPU allocator exhausted inside the sam3 backbone — transient,
+                # must surface as 503, never a silent empty result (task #45)
+                raise SeePassError(
+                    f"segment: MLX GPU allocator exhausted in sam3 setup "
+                    f"({str(e)[:160]}) — Iris needs a bounce; see task #45") from e
+            print(f"iris.segment: setup failed (RuntimeError: "
+                  f"{str(e)[:160]})", file=sys.stderr)
+            return []
         except Exception as e:
             print(f"iris.segment: setup failed ({type(e).__name__}: "
                   f"{str(e)[:160]})", file=sys.stderr)
@@ -1102,6 +1112,18 @@ class Eye:
             except SeePassError:
                 raise            # GPU exhausted — transient, must reach the route as
                                  # a 503, NOT be swallowed into a silent empty region
+            except RuntimeError as e:
+                if "metal::malloc" in str(e) or "Resource limit" in str(e):
+                    # allocator exhausted INSIDE sam3 (set_text_prompt runs the
+                    # grounding pass; its mx.eval — the death-#5 fix in
+                    # sam3_image_processor — raises this catchably now). Same
+                    # transient contract as the _mx_settle sites above.
+                    raise SeePassError(
+                        f"segment: MLX GPU allocator exhausted in sam3 grounding "
+                        f"({str(e)[:160]}) — Iris needs a bounce; see task #45") from e
+                print(f"iris.segment: prompt {prompt!r} failed "
+                      f"(RuntimeError: {str(e)[:120]})", file=sys.stderr)
+                continue
             except Exception as e:
                 print(f"iris.segment: prompt {prompt!r} failed "
                       f"({type(e).__name__}: {str(e)[:120]})", file=sys.stderr)
