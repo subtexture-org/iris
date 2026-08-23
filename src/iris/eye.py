@@ -1376,8 +1376,30 @@ class Eye:
         # surprises you. The prompt is the only unconditional field (there is no render
         # without it). If the forge's batch default yields >1 image, the return path below
         # surfaces it LOUD rather than silently keeping [0] (no silent drop, no hidden 1).
+        # DEFUSE FORGE'S PROMPT KEYWORDS (Rob, 2026-08-23 — the OOM that looked like
+        # everything else). In A1111/forge, a STANDALONE UPPERCASE `AND` is the
+        # composable-diffusion operator: it splits the prompt into separate
+        # conditionings that are each sampled and then combined, so one AND roughly
+        # DOUBLES the conditioning batch. `BREAK` is the same family — it pads to a
+        # fresh 75-token chunk. On a card already holding ~18GB of models at
+        # 1536x1536, that extra conditioning is exactly the few hundred MB that turns
+        # a working render into `torch.OutOfMemoryError`. Worse than a clean failure:
+        # forge partially unloads weights and KEEPS SAMPLING, so the image that comes
+        # back is quietly garbage rather than an error.
+        #
+        # Ordinary prose triggers it — "SUBJECT: a woman AND a man" is a control
+        # sequence to forge and a sentence to everyone else. So neutralise the case
+        # (forge only honors these uppercase; "And"/"Break" are plain words) and say
+        # so out loud — a silent rewrite of someone's prompt would be its own trap.
+        # \b keeps HANDS / GRAND / ANDROID / BREAKFAST untouched.
+        clean_prompt, n_defused = _re.subn(
+            r"\b(AND|BREAK)\b", lambda m: m.group(1).capitalize(), prompt)
+        if n_defused:
+            print(f"  iris.render: defused {n_defused} forge keyword(s) "
+                  f"(AND/BREAK → And/Break) — uppercase forms add conditioning and "
+                  f"OOM the forge", file=sys.stderr)
         payload = {
-            "prompt": prompt + lora_tags,
+            "prompt": clean_prompt + lora_tags,
         }
         if width is not None:
             payload["width"] = int(width)
