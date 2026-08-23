@@ -299,7 +299,10 @@ def start_sampler(interval_s: int | None = None) -> None:
     if _sampler_started:
         return
     if interval_s is None:
-        interval_s = int(config.get("memlog", "interval_s") or 300)
+        # no `or 300` — `interval_s: 0` MEANS disable, and 0 or 300 is 300
+        # (the same falsy-clobber that re-enabled reload_every and cost six
+        # hours of render time on 2026-08-23; see server.py's Eye construction)
+        interval_s = int(config.get("memlog", "interval_s", default=300))
     if interval_s <= 0:                     # 0/negative disables it
         print("  iris.memlog: sampler disabled (interval_s<=0)", file=sys.stderr)
         return

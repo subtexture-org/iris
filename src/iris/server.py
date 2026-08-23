@@ -200,8 +200,14 @@ def eye() -> Eye:
               f"sam3={(sam3_checkpoint or 'hub-default').split('/')[-1]}", file=sys.stderr)
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/iris/dummy.png"))
-        reload_every = int(config.get("reload_every", default=40) or 40)
-        timeout = int(config.get("timeout", default=180) or 180)
+        # NO `or <default>` HERE — it clobbers a deliberate 0. `reload_every: 0`
+        # MEANS "disable the state-creep reload", and `0 or 40` is 40, so the
+        # feature ran anyway: it fired ~250 times on 2026-08-23 and the last one
+        # HUNG mid-reload, taking Iris off the air for six hours (Rob's queue).
+        # config.get already returns `default` when the key is absent, so the
+        # fallback is pure redundancy that can only do harm. Same for `timeout`.
+        reload_every = int(config.get("reload_every", default=40))
+        timeout = int(config.get("timeout", default=180))
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
                    timeout=timeout, embed_model=embed_model, text_model=text_model,
                    sam3_checkpoint=sam3_checkpoint)
