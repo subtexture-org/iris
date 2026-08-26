@@ -1546,54 +1546,6 @@ class Eye:
         # drop None so a sparse forge response never stamps blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
 
-        # ── PER-IMAGE RECEIPTS (@nomia, 2026-08-26) ───────────────────────────────
-        # A batch rolls a DIFFERENT SEED PER IMAGE, so a single receipt is true of
-        # exactly one of them. Copying one receipt across N images stamps a seed that
-        # did not make that picture — a Moment that lies about its own provenance, and
-        # lies in the one field you would use to reproduce it. Not a rounding error: a
-        # re-render from a wrong seed silently produces a different image and the
-        # receipt still looks right.
-        #
-        # forge already answers this — its info blob carries `all_seeds` (and
-        # `all_subseeds`), one entry per image, in the same order as `images`. So the
-        # honest version is nearly free: clone the shared receipt per image and
-        # overwrite the seed from all_seeds[i].
-        #
-        # RELAY, NEVER INVENT: if all_seeds is missing, short, or unparseable, the
-        # per-image receipt keeps the shared seed and is marked `seedShared: true`
-        # rather than guessing — a consumer can then refuse to claim a seed it cannot
-        # stand behind. Absence stays absence.
-        all_seeds = info.get("all_seeds")
-        all_subseeds = info.get("all_subseeds")
-        provenances = []
-        for i in range(len(pngs)):
-            per = dict(provenance)
-            if isinstance(all_seeds, list) and i < len(all_seeds) and all_seeds[i] is not None:
-                per["seed"] = all_seeds[i]
-            elif len(pngs) > 1:
-                per["seedShared"] = True     # loud: this seed is NOT this image's
-            if isinstance(all_subseeds, list) and i < len(all_subseeds) \
-                    and all_subseeds[i] is not None:
-                per["genSubseed"] = all_subseeds[i]
-            if len(pngs) > 1:
-                # batch position ONLY on a real batch. On a single render these would
-                # be two invented fields on the receipt Pool stamps — a code-minted
-                # value the caller never asked for, on the path carrying production
-                # traffic. "batchIndex: 0, batchCount: 1" is not a fact about the
-                # image, it is an artifact of the code that produced it.
-                per["batchIndex"] = i
-                per["batchCount"] = len(pngs)
-            provenances.append(per)
-        # provenance (singular) stays image[0]'s receipt, and for a single render it is
-        # byte-identical to what it was before this change. A caller that ignores the
-        # list still gets a receipt TRUE of the image it also gets from png_b64 — the
-        # two agree by construction rather than by the caller being careful.
-        provenance = provenances[0]
-        if len(pngs) > 1 and not isinstance(all_seeds, list):
-            print(f"  iris.render: batch of {len(pngs)} but forge sent no all_seeds — "
-                  f"per-image receipts carry seedShared=true (seed is image[0]'s)",
-                  file=sys.stderr)
-
         # ── THE RENDER LOG (Rob, 2026-08-26): METADATA, never CONTENTS ─────────────
         # Iris is the one door every render leaves through, so it is the only place a
         # complete performance record can be kept — this line is that record.
@@ -1622,21 +1574,6 @@ class Eye:
               f"loras={len(norm)} bytes={sum(len(p) for p in pngs)} "
               f"backend={neoforge_proxy.active_url()} endpoint={endpoint}",
               file=sys.stderr)
-        # perImage rides ON the shared receipt so the (pngs, provenance) return shape
-        # is unchanged — every existing caller keeps working untouched, and a batch
-        # caller reads provenance["perImage"][i] for the receipt actually true of
-        # images[i]. One return, no second door.
-        #
-        # ONLY ON A REAL BATCH. A single render's provenance is byte-identical to what
-        # it was before this change, and that is load-bearing, not tidiness: /run hands
-        # provenance straight to blink(), which stamps every key it finds as an XMP
-        # field. A list-of-dicts under `perImage` would either stamp as garbage or
-        # throw, on the ONE path that is carrying production traffic right now. So the
-        # key does not exist unless there is something for it to say — absence stays
-        # absence, and the batch lane is the only lane that grows a field.
-        if len(pngs) > 1:
-            provenance = dict(provenance)
-            provenance["perImage"] = provenances
         return pngs, provenance
 
     # ── UPSCALE: the forge sits idle between 3s renders — fill it (Day 81) ──────

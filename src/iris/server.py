@@ -777,15 +777,9 @@ def render(req: dict = Body(...)):
     # kind of cutover that fails at 3am on someone else's machine. Both keys, one
     # source, no flag day — a single-image render's response is byte-identical to what
     # it was before this change.
-    # PER-IMAGE RECEIPTS: `provenances[i]` is true of `images[i]` — a batch rolls a
-    # different seed per image, so the shared receipt is only true of the first one
-    # (see eye.render). A consumer stamping image i MUST read provenances[i], not
-    # provenance, or it writes a seed that did not make that picture.
-    _per = provenance.get("perImage") or [provenance]
     return {"images": [_b64.b64encode(p).decode("ascii") for p in pngs],
             "png_b64": _b64.b64encode(pngs[0]).decode("ascii"),   # == images[0]
             "count": len(pngs),
-            "provenances": _per,                                  # [i] ↔ images[i]
             # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
             "width": int(provenance.get("width") or (width or 0)),
             "height": int(provenance.get("height") or (height or 0)),
