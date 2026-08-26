@@ -88,17 +88,28 @@ app = FastAPI(
 # doesn't show up as an error, it shows up weeks later as phantom eye saturation.
 _WORKER_TIMEOUT_HEADER = "X-Worker-Timeout"
 
+# ── #51: the floor is PER-ROUTE (2026-08-26, for @nomia wiring /compose) ────────
+# The ordering invariant the middleware enforces is a RENDER-LANE property: it exists
+# because a caller that walks away while the eye still holds its GPU slot re-claims the
+# ticket and STACKS a second blocked render (the zombie-accumulation bug). That slot
+# only exists on the routes that claim it — /render and /upscale. Applying the render
+# floor to EVERY route meant a caller could never give /compose a compose-sized client
+# timeout (anything ≤ render.timeout_secs → permanent 422 — misconfigured-by-decree on
+# a route with no GPU slot to protect). So: the check fires ONLY on render-lane routes;
+# everywhere else the header is read as documentation and no floor applies. If a
+# compose-stacking failure ever actually shows up, a compose floor gets ADDED here with
+# its own number — per Iris law, guards stay unbuilt until their failure occurs.
+_RENDER_LANE_PATHS = {"/render", "/upscale"}
+
 
 @app.middleware("http")
 async def _assert_caller_timeout(request: Request, call_next):
-    """Enforce eye-timeout < caller-timeout per request, using the caller's LIVE number.
-
-    App-level middleware, not a per-route check, for the same reason the 503 handlers are
-    app-level: every current and future route is covered with nothing to forget. A
-    malformed or absent header is simply ignored — this tightens an invariant, it must
-    never become a new way for a good request to fail."""
+    """Enforce eye-timeout < caller-timeout per request, using the caller's LIVE number
+    — on RENDER-LANE routes only (see _RENDER_LANE_PATHS above; #51). A malformed or
+    absent header is simply ignored — this tightens an invariant, it must never become
+    a new way for a good request to fail."""
     raw = request.headers.get(_WORKER_TIMEOUT_HEADER)
-    if raw is not None:
+    if raw is not None and request.url.path in _RENDER_LANE_PATHS:
         try:
             caller_t = float(raw)
         except (TypeError, ValueError):

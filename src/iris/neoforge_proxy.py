@@ -283,25 +283,29 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
 
 # ── the render call: add-task-to-queue + wait for the image (no poll) ─────────────
 
-# ONE render at a time — full stop (Rob, Day 11). Iris does NOT hold two renders in
-# flight to the render server. Before, the blocking synchronous render POST made Iris
-# STRUCTURALLY serial (the event loop was frozen for the whole render, so a 2nd request
-# couldn't even be processed). The task-poll + asyncio.to_thread offload removed that
-# accidental serialism → two renders could stack on the render server's GPU → OOM/crash
-# (a render server that never crashed on serial 50-step renders died once renders could
-# overlap). This lock restores the invariant EXPLICITLY: a render request that arrives
-# while a render is in flight is REJECTED (RenderUnavailableError → 503), and Pool
-# requeues it with no attempt burned (the bounce-without-burn contract). Iris never
-# queues internally — the queue belongs to Pool + the render server, not the eye.
-_render_in_flight = threading.Lock()
+# N renders in flight, where N = the number of render BOXES (Rob, Day 11 → 2026-08-26).
+# The original invariant was ONE render at a time — full stop: the task-poll +
+# asyncio.to_thread offload had removed Iris's accidental structural serialism → two
+# renders could stack on the ONE render server's GPU → OOM/crash. That per-BOX
+# invariant still holds absolutely, but it moved to where backend selection happens:
+# ARKE holds a one-job lock per backend (arke.relay, v0.2), so no box ever sees two
+# concurrent GPU jobs no matter what Iris admits. What lives HERE is ADMISSION
+# CONTROL: a semaphore sized `render.max_in_flight` (config; DEFAULT 1 = the old
+# behavior exactly — set it to the pool size when Iris points at Arke). A render
+# arriving with all slots claimed is REJECTED (RenderUnavailableError → 503), and the
+# caller requeues it with no attempt burned (the bounce-without-burn contract). Iris
+# never queues internally — the queue belongs to the drivers + the render servers.
+_render_in_flight = threading.BoundedSemaphore(
+    int(config.get("render", "max_in_flight", default=1)))
 
 
 def acquire_gpu_slot(what: str = "render", *, block: bool = False,
                      wait_timeout: float = 30.0) -> None:
-    """Claim the single GPU slot for a forge-bound path that does NOT go through
-    submit_render directly (upscale). MUST be paired with release_gpu_slot() in a finally.
-    This is the one invariant that keeps a second GPU job from stacking on the render
-    server concurrently with a render (the OOM guard) — same lock renders use.
+    """Claim an ADMISSION slot (one of render.max_in_flight; historically the single
+    GPU slot) for a forge-bound path that does NOT go through submit_render directly
+    (upscale). MUST be paired with release_gpu_slot() in a finally. The per-BOX
+    no-two-concurrent-GPU-jobs invariant (the OOM guard) is enforced in Arke's
+    per-backend locks; this semaphore caps how many jobs Iris holds in flight total.
 
     Two contention policies:
     - block=False (DEFAULT, render/upscale): NON-BLOCKING. Slot busy → raise
