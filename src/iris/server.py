@@ -777,9 +777,24 @@ def render(req: dict = Body(...)):
     # kind of cutover that fails at 3am on someone else's machine. Both keys, one
     # source, no flag day — a single-image render's response is byte-identical to what
     # it was before this change.
+    # ── `info` — FORGE'S OWN BLOB, VERBATIM (Rob, 2026-08-26) ─────────────────────
+    # Iris does not interpret it, split it, reorder it, or derive anything from it.
+    # It is what the render server said, handed over unchanged.
+    #
+    # WHY THIS IS A RULE AND NOT A SHORTCUT: batches return one seed per image in
+    # here (all_seeds). I built a splitter that fanned those out per image, and Rob
+    # killed it — correctly. Horae already knows what seed it sent, forge reports
+    # what it rolled, and anything Iris computes in between is a third version of
+    # the truth that nobody asked for. Three months from now the question is "why is
+    # this seed changing", and the answer would have been a transformation buried in
+    # a passthrough. A gateway that edits the payload is not a gateway.
+    #
+    # So: consumers read `info` and decide for themselves. `provenance` remains the
+    # pre-existing re-keyed receipt /run depends on — untouched, and NOT extended.
     return {"images": [_b64.b64encode(p).decode("ascii") for p in pngs],
             "png_b64": _b64.b64encode(pngs[0]).decode("ascii"),   # == images[0]
             "count": len(pngs),
+            "info": provenance.get("_forge_info"),                # forge's own, verbatim
             # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
             "width": int(provenance.get("width") or (width or 0)),
             "height": int(provenance.get("height") or (height or 0)),
@@ -1433,7 +1448,15 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
             # names (eye.py:1094); blink writes each verbatim. Non-homed extras (genModelHash,
             # genGuidance, genSampler) ride inert per the gate — harmless. scene_fields/
             # caption below win on key-collision (the see-pass is the fresher read).
-            flat.update({k: v for k, v in (provenance or {}).items() if v not in (None, [], "")})
+            # UNDERSCORE = TRANSPORT-ONLY, NEVER STAMPED. Everything in provenance is
+            # written into the PNG verbatim, so any key added for a CALLER's benefit
+            # would silently become an XMP field on the live /run path — a real trap I
+            # walked into within the hour, adding a batch receipt that would have
+            # stamped as garbage. Making it a naming rule means the next person cannot
+            # make the mistake by forgetting; a guard you have to remember is not a
+            # guard (see: the second sdapi door). `_forge_info` is the first user.
+            flat.update({k: v for k, v in (provenance or {}).items()
+                         if v not in (None, [], "") and not k.startswith("_")})
             flat.update({k: v for k, v in (stamped_meta.get("scene_fields") or {}).items()})
             if stamped_meta.get("caption"):
                 flat["caption"] = stamped_meta["caption"]

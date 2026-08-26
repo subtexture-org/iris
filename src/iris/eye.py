@@ -1546,6 +1546,24 @@ class Eye:
         # drop None so a sparse forge response never stamps blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
 
+        # ── FORGE'S OWN INFO BLOB, VERBATIM (Rob, 2026-08-26) ─────────────────────
+        # Handed over unchanged. Not split, not reordered, nothing derived from it.
+        #
+        # A batch reports one seed per image in here (all_seeds), and reading that is
+        # the CALLER's job, not mine. Horae knows what it sent; forge reports what it
+        # rolled; anything Iris computes between the two is a third version of the
+        # truth nobody asked for. I built exactly that — a per-image seed splitter —
+        # and Rob killed it, correctly: three months from now the question is "why is
+        # this seed changing" and the answer would have been a transformation buried
+        # inside something everyone reads as a passthrough. A gateway that edits the
+        # payload is not a gateway.
+        #
+        # The leading underscore is LOAD-BEARING, not style: every key in provenance
+        # gets written into the PNG verbatim on the /run path, and `_`-prefixed keys
+        # are skipped there (see _see_and_stamp). That is what lets this reach callers
+        # without ever touching an image.
+        provenance["_forge_info"] = info
+
         # ── THE RENDER LOG (Rob, 2026-08-26): METADATA, never CONTENTS ─────────────
         # Iris is the one door every render leaves through, so it is the only place a
         # complete performance record can be kept — this line is that record.
