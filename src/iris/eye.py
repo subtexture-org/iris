@@ -1347,6 +1347,7 @@ class Eye:
         import base64
         import datetime as _dt
         import json as _json          # info-blob parsing (submit itself is neoforge_proxy)
+        import time as _time          # render-span timing for the metadata log
 
         # render_url / timeout are legacy params — the render POST now goes through
         # neoforge_proxy, which resolves the ACTIVE render server itself (active_url) and
@@ -1455,21 +1456,49 @@ class Eye:
         # proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
         # unreachable/5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
         from . import neoforge_proxy
-        body = neoforge_proxy.submit_render(endpoint, payload, what="render")
+        # Metadata-only outbound log — the params, never the prompt. Paired with the
+        # OK/FAIL line below so a render is legible as a span (sent → outcome) rather
+        # than a single event, which is what makes a STALL distinguishable from a
+        # slow render: a sent line with no outcome line is a render still in flight.
+        _t0 = _time.monotonic()
+        _sent = {k: v for k, v in payload.items()
+                 if k not in ("prompt", "negative_prompt", "init_images")}
+        print(f"  iris.render: → {endpoint} {_sent} "
+              f"loras={len(norm)} backend={neoforge_proxy.active_url()}",
+              file=sys.stderr)
+        try:
+            body = neoforge_proxy.submit_render(endpoint, payload, what="render")
+        except Exception as _ex:
+            # NEVER DISCARD AN UPSTREAM ERROR (the 1,246-HTTP-500 lesson): log the
+            # failure WITH the outbound params at the moment it happens. Relaying the
+            # exception to the caller is NOT logging — the caller may swallow it, and
+            # then the only record of what we sent is gone. The exception text carries
+            # the upstream's own body (neoforge_proxy attaches it); this line carries
+            # what we sent, and the pair is what makes a failure diagnosable later.
+            print(f"  iris.render: FAIL after {_time.monotonic() - _t0:.1f}s "
+                  f"{type(_ex).__name__}: {_ex} "
+                  f"| sent {_sent} endpoint={endpoint} "
+                  f"backend={neoforge_proxy.active_url()}", file=sys.stderr)
+            raise
 
         images = body.get("images") or []
         if not images:
             raise RuntimeError(f"forge returned no images (keys={list(body.keys())})")
-        # The eye's return contract is ONE PNG. We no longer pin batch_size, so if the forge's
-        # own batch default produces >1, don't silently keep [0] — surface it so the caller
-        # can set batch_size explicitly (a value on the wire = an intentional choice).
-        if len(images) > 1:
-            raise RuntimeError(
-                f"forge returned {len(images)} images but the render contract is one PNG — "
-                f"the forge's batch default is >1; pass an explicit batch_size to resolve")
-        png = base64.b64decode(images[0])
-        if png[:8] != b"\x89PNG\r\n\x1a\n":
-            raise RuntimeError(f"forge image[0] not a PNG ({len(png)} bytes)")
+        # BATCH (Rob, 2026-08-26): the eye returns EVERY image the forge produced, in
+        # forge's own order. This used to RAISE on len>1 — the contract was one PNG, and
+        # silently keeping [0] would have hidden a forge batch default nobody asked for.
+        # Horae now sends deliberate batch requests (batch_size / n_iter) and splits the
+        # result itself before handing images to Pool, so >1 is an expected outcome rather
+        # than a misconfiguration. The list is ALWAYS the shape; single-image callers
+        # take [0]. NB the two knobs differ in cost: batch_size renders simultaneously
+        # (multiplies VRAM — the scarce thing on clxbox), n_iter renders sequentially
+        # (costs wall-clock only). The eye passes both through and pins neither.
+        pngs = []
+        for i, b64 in enumerate(images):
+            raw = base64.b64decode(b64)
+            if raw[:8] != b"\x89PNG\r\n\x1a\n":
+                raise RuntimeError(f"forge image[{i}] not a PNG ({len(raw)} bytes)")
+            pngs.append(raw)
 
         # ── THE RECEIPT (#135): read forge's own `info` JSON for resolved truth ──
         # forge returns info as a JSON-encoded STRING. The resolved seed lives here
@@ -1516,7 +1545,36 @@ class Eye:
         }
         # drop None so a sparse forge response never stamps blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
-        return png, provenance
+
+        # ── THE RENDER LOG (Rob, 2026-08-26): METADATA, never CONTENTS ─────────────
+        # Iris is the one door every render leaves through, so it is the only place a
+        # complete performance record can be kept — this line is that record.
+        #
+        # PARAMETERS ONLY, NO PROMPT TEXT. Deliberate, and the reason is not privacy:
+        # the prompt is already stored in THREE places that outlive this log — Horae's
+        # ticket, the Pool Moment, and forge's own `parameters` chunk inside the PNG.
+        # A fourth copy in a log file is duplication that ages badly (logs rotate, the
+        # Moment does not) and it buries the numbers we actually read this line for.
+        # `renderPrompt` / `renderRequest` still ride in the RETURNED provenance — that
+        # is data for Pool to stamp, a different thing from an operator log.
+        #
+        # WHAT'S HERE AND WHY: elapsed + steps + dims + batch are the throughput
+        # numbers (seconds-per-image is the figure that tells us whether a config change
+        # helped); backend names WHICH box served it, which becomes load-bearing the day
+        # capacity is more than one machine; bytes catches a silently-truncated image.
+        _elapsed = _time.monotonic() - _t0
+        _n = len(pngs)
+        print(f"  iris.render: OK {_n} image(s) in {_elapsed:.1f}s "
+              f"({_elapsed / max(_n, 1):.1f}s/img) "
+              f"dims={provenance.get('width')}x{provenance.get('height')} "
+              f"steps={provenance.get('genSteps')} "
+              f"sampler={provenance.get('genSampler')} "
+              f"batch_size={payload.get('batch_size')} n_iter={payload.get('n_iter')} "
+              f"seed={provenance.get('seed')} model={provenance.get('genModel')} "
+              f"loras={len(norm)} bytes={sum(len(p) for p in pngs)} "
+              f"backend={neoforge_proxy.active_url()} endpoint={endpoint}",
+              file=sys.stderr)
+        return pngs, provenance
 
     # ── UPSCALE: the forge sits idle between 3s renders — fill it (Day 81) ──────
     #

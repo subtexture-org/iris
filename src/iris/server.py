@@ -662,8 +662,39 @@ async def compose2(brief: dict = Body(...),
     return eye().compose2(brief, compose_model=compose_model, max_tokens=max_tokens)
 
 
+# ── THE NETWORK LANE (Rob, 2026-08-26) ────────────────────────────────────────────
+# `def`, NOT `async def`, and that one word is the whole change. FastAPI runs a SYNC
+# route on a worker thread; an ASYNC route runs on the single event loop. Every route
+# in Iris used to be `async def` doing blocking work inline, which made the whole
+# server strictly one-request-at-a-time — a caption blocked the next render and a
+# render blocked the next caption.
+#
+# THE SEAM IS LOCAL-GPU vs NETWORK, not render-vs-model. Render is pure HTTP to clxbox
+# and touches ZERO GPU on this Mac (verified: eye.render is urllib + PIL, no mx.*). So
+# it has no business holding the one lane while it waits on another machine. Captioning,
+# embedding, segmenting and composing are MLX and MUST stay on the main thread — MLX
+# binds its Metal command stream to the creating thread, and a model call on a worker
+# thread dies with an uncatchable C++ abort that kills the daemon (the 9694 crash).
+#
+# THIS IS THE NARROW VERSION OF THE REVERT. My 7fc1f1b offload moved EVERYTHING off the
+# main thread, including MLX, and had to be reverted. The correct split moves only the
+# lane that never touches Metal. Same idea, right blast radius.
+#
+# THE ONE-RENDER LOCK STILL HOLDS. Concurrency here does NOT mean concurrent renders:
+# neoforge_proxy's threading.Lock (:296) still admits exactly one GPU job to the render
+# server, and a second arrival gets 503 → the caller requeues with no attempt burned.
+# That lock is what keeps clxbox alive; making it a real threading.Lock rather than an
+# accident of the blocking event loop is precisely why this move is now safe.
+#
+# KNOWN REMAINING LIMIT (task #37, the real service split): the MLX routes are still
+# `async def` blocking the event loop, so while a caption runs, a finished render's
+# RESPONSE waits for the loop to free even though the render itself already overlapped.
+# The GPU work overlaps; the handoff still queues. Fixing that means running every model
+# call on ONE dedicated thread that also LOADS the models (MLX binds to the loader's
+# thread — moving execution without moving the load is exactly the 9694 crash again).
+# That is a boot-order change, not a one-word change, and it is not tonight's.
 @app.post("/render")
-async def render(req: dict = Body(...)):
+def render(req: dict = Body(...)):
     """render request → PNG (base64) + provenance receipt. The headless paint pass
     (SPIKE Day 79) — self-contained forge sdapi, NO copia, NO UI armed-tray read.
     LoRAs come ONLY from req['loras'] (conversational sends [] → base). Body:
@@ -715,12 +746,11 @@ async def render(req: dict = Body(...)):
           f"w={width!r} h={height!r} seed={seed!r} batch={batch_size!r} n_iter={n_iter!r}",
           file=sys.stderr)
 
-    # INLINE on the main thread (NOT offloaded). eye.render is pure HTTP to clxbox (no
-    # MLX), but the /run/see tail IS MLX and MLX must never leave the main thread (the
-    # ticket-9694 Stream(gpu,N) crash — see /run). Keeping the whole path inline is the
-    # revert of my 7fc1f1b offload: /health blocks for the render's duration, accepted for
-    # now (the render-service/model-service split is Rob's forward-design work).
-    png, provenance = eye().render(
+    # ON A WORKER THREAD (2026-08-26) — this route is sync `def`, see the block above it.
+    # eye.render is pure HTTP to clxbox with zero MLX, so it is safe off the main thread
+    # and has no business blocking it for ~18s while another machine does the work.
+    # /health and the perception routes now stay answerable during a render.
+    pngs, provenance = eye().render(
         prompt,
         loras=req.get("loras"),
         width=int(width) if width is not None else None,
@@ -737,7 +767,19 @@ async def render(req: dict = Body(...)):
         reference_b64=req.get("reference_b64"),
         reference_strength=_pick("denoising_strength", "reference_strength"),
     )
-    return {"png_b64": _b64.b64encode(png).decode("ascii"),
+    # ── BATCH RESPONSE (Rob, 2026-08-26) ──────────────────────────────────────────
+    # `images` is the real shape: EVERY png the forge produced, in its order. A batch
+    # request (batch_size / n_iter) returns >1 and the CALLER splits them — Horae hands
+    # each image to Pool separately, so Iris never has to know how a batch is divided.
+    #
+    # `png_b64` stays as images[0], and is NOT deprecated-by-stealth: iprompt and any
+    # single-render caller reads it, and silently changing a live response shape is the
+    # kind of cutover that fails at 3am on someone else's machine. Both keys, one
+    # source, no flag day — a single-image render's response is byte-identical to what
+    # it was before this change.
+    return {"images": [_b64.b64encode(p).decode("ascii") for p in pngs],
+            "png_b64": _b64.b64encode(pngs[0]).decode("ascii"),   # == images[0]
+            "count": len(pngs),
             # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
             "width": int(provenance.get("width") or (width or 0)),
             "height": int(provenance.get("height") or (height or 0)),
@@ -745,7 +787,7 @@ async def render(req: dict = Body(...)):
 
 
 @app.post("/upscale")
-async def upscale(req: dict = Body(...)):
+def upscale(req: dict = Body(...)):          # NETWORK LANE — sync `def`, see /render
     """PNG → upscaled PNG via the forge's learned upscaler (no diffusion). Fills the
     idle GPU window the PoolRenderQueue freed up (Day 81). Body: {image_path, scale?,
     upscaler?}. Same-box: pass a path, the eye reads it. Returns {png_b64, width, height}
@@ -1130,7 +1172,7 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     else:
         raise HTTPException(422, "img2img needs one of brief / composeText / prompt")
     dims = render_opts.get("dims")
-    png, provenance = e.render(
+    pngs, provenance = e.render(          # LIST since 2026-08-26; /run takes [0] (see _render)
         prompt, loras=render_opts.get("loras") or [],
         width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
         steps=render_opts.get("steps"), seed=render_opts.get("seed"),
@@ -1153,7 +1195,7 @@ def _run_img2img(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         provenance = dict(provenance)
         provenance["pixel_source_cid"] = src["cid"]
     stamp_fields = _stamp_fields_from_brief(brief) if brief else {}
-    return _assemble_render_bundle(e, "img2img", pkg, png, provenance, stamp_fields, dims, {})
+    return _assemble_render_bundle(e, "img2img", pkg, pngs[0], provenance, stamp_fields, dims, {})
 
 
 def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
@@ -1176,7 +1218,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     # e.render's kwargs (sampler_name→sampler, distilled_cfg_scale→guidance,
     # negative_prompt→negative), passing through only keys the caller SET (unset → OMIT,
     # forge default holds). Accept the OLD spellings too for any legacy raw caller.
-    png, provenance = e.render(
+    pngs, provenance = e.render(          # LIST since 2026-08-26; /run takes [0] (see _render)
         prompt, loras=raw_request.get("loras"),
         width=raw_request.get("width"), height=raw_request.get("height"),
         steps=raw_request.get("steps"), seed=raw_request.get("seed"),
@@ -1188,7 +1230,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
         batch_size=raw_request.get("batch_size"),
         negative=raw_request.get("negative_prompt", raw_request.get("negative")),
     )
-    return _assemble_render_bundle(e, "raw", pkg, png, provenance, {}, dims, {})
+    return _assemble_render_bundle(e, "raw", pkg, pngs[0], provenance, {}, dims, {})
 
 
 def _run_see_pixels(e: "Eye", mode: str, pkg: dict) -> dict:
@@ -1261,7 +1303,12 @@ def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
     edge. The stamp logic NEVER checks the mode — only whether the field was set."""
     src = source_image or {}
     src_b64 = src.get("bytes")
-    png, provenance = e.render(
+    # eye.render returns a LIST (batch support, 2026-08-26). /run's chains are
+    # single-Moment by contract — one render, one caption, one stamp — so this funnel
+    # takes the first image. A batch belongs on the /render lane, where the CALLER
+    # splits it; folding N images into a chain that stamps one Moment would silently
+    # discard N-1 renders. Loud single-take here, real batch there.
+    pngs, provenance = e.render(
         prompt, loras=loras,
         width=int(dims[0]) if dims else None, height=int(dims[1]) if dims else None,
         steps=render_opts.get("steps"), seed=render_opts.get("seed"),
@@ -1281,7 +1328,7 @@ def _render(e: "Eye", prompt: str, loras: list, dims, render_opts: dict,
     if src_b64 and src.get("cid"):
         provenance = dict(provenance)
         provenance["pixel_source_cid"] = src["cid"]   # → copia:pixelSource (Pool writes)
-    return png, provenance
+    return pngs[0], provenance
 
 
 def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
