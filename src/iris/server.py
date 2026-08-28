@@ -258,6 +258,67 @@ def _assert_timeout_ordering():
           file=sys.stderr)
 
 
+# ── managed Arke: iris start brings the perimeter up, iris stop takes it down ────
+#
+# WHY (Rob, 2026-08-27, the power-outage reboot): render.url points THROUGH Arke
+# (:1216) as of task #40, so an Iris that boots without Arke serves a broken render
+# lane — exactly what happened after the outage (Iris came back, Arke didn't, every
+# render 503'd until a human noticed). Iris depends on Arke, so Iris's lifecycle
+# now carries it: `iris start` ensures Arke is up (spawns it detached if not);
+# `iris stop` stops it too, so `iris restart` cycles the pair. Managed ONLY when
+# render.ensure_arke_cmd is configured AND render.url is local — a remote Arke is
+# somebody else's lifecycle.
+
+def _managed_arke():
+    """(base_url, port) of the Arke THIS Iris manages, or None when unmanaged —
+    ensure_arke_cmd unset, or render.url not a local address."""
+    import urllib.parse
+    cmd = str(config.get("render", "ensure_arke_cmd", default="") or "").strip()
+    if not cmd:
+        return None
+    parsed = urllib.parse.urlparse(str(config.get("render", "url") or ""))
+    if parsed.hostname not in ("127.0.0.1", "localhost") or not parsed.port:
+        print("  iris.boot: ensure_arke_cmd set but render.url is not a local "
+              "host:port — arke left unmanaged", file=sys.stderr)
+        return None
+    return f"{parsed.scheme}://{parsed.hostname}:{parsed.port}", parsed.port
+
+
+def _arke_healthy(base: str) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(base + "/health", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+@app.on_event("startup")
+def _ensure_arke():
+    """Spawn Arke (detached, its own log) if the managed perimeter isn't answering.
+    Registered BEFORE the model load on purpose: Arke boots in parallel with the
+    ~minute of MLX loading, so it's healthy by the time the first render arrives.
+    Degraded-not-broken: if Arke won't come up, Iris STILL serves — renders 503
+    into the bounce-no-burn requeue until the perimeter appears."""
+    import os
+    import subprocess
+    managed = _managed_arke()
+    if not managed:
+        return
+    base, _ = managed
+    if _arke_healthy(base):
+        print(f"  iris.boot: arke already up at {base}", file=sys.stderr)
+        return
+    cmd = str(config.get("render", "ensure_arke_cmd")).strip()
+    log_path = os.path.expanduser("~/.config/arke/arke.log")
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    with open(log_path, "a") as lf:
+        subprocess.Popen(cmd.split(), stdout=lf, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    print(f"  iris.boot: arke not answering at {base} — spawned `{cmd}` "
+          f"(log: {log_path})", file=sys.stderr)
+
+
 @app.on_event("startup")
 def _boot_load_models():
     """Load every heavy model into memory at daemon start and KEEP them resident.
@@ -1664,12 +1725,36 @@ def _serve():
     uvicorn.run(app, host=host, port=port)
 
 
+def _stop_managed_arke() -> None:
+    """`iris stop` takes the managed perimeter down with it (Rob, 2026-08-27) —
+    Iris owns Arke's lifecycle now, so stop stops the pair and restart cycles the
+    pair. No-op when unmanaged (ensure_arke_cmd unset / render.url remote). Found
+    by PORT, never by cmdline pattern (same lsof law as _listener_pid)."""
+    import os
+    import signal
+    managed = _managed_arke()
+    if not managed:
+        return
+    _, arke_port = managed
+    pid = _listener_pid(arke_port)
+    if pid is None:
+        print(f"iris: managed arke — nothing listening on :{arke_port}")
+        return
+    print(f"iris: stopping managed arke pid {pid} on :{arke_port}...")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+
 def _stop() -> bool:
     """SIGTERM the listener and WAIT for the OS to free the port. The gate matters:
     SIGTERM returns before the port frees if the old pid is mid-render (the render
     holds the socket through uvicorn's graceful shutdown); starting during that
     drain fails to bind and the eye ends up DOWN. Returns True once the port is
-    free, False if it never freed."""
+    free, False if it never freed. Also stops the managed Arke (see
+    _stop_managed_arke) — Iris first (its in-flight render dies with it anyway),
+    then the perimeter behind it."""
     import os
     import signal
     import sys
@@ -1678,6 +1763,7 @@ def _stop() -> bool:
     pid = _listener_pid(port)
     if pid is None:
         print(f"iris: nothing listening on :{port}")
+        _stop_managed_arke()
         return True
     print(f"iris: stopping pid {pid} on :{port}...")
     try:
@@ -1687,6 +1773,7 @@ def _stop() -> bool:
     for waited in range(60):
         if _listener_pid(port) is None:
             print(f"iris: port {port} free after {waited}s")
+            _stop_managed_arke()
             return True
         time.sleep(1)
     print(f"iris: ERROR — port {port} still held after 60s (old render not draining?)", file=sys.stderr)

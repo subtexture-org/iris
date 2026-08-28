@@ -91,6 +91,13 @@ render:
   # violated — so the ordering can't silently re-invert when a clock is tuned later.
   timeout_secs: 90              # eye gives up on the forge here. ~2.5x a normal 25-35s
                                 # render (headroom for slow ones), safely under the worker.
+
+  # Managed Arke (2026-08-27): Iris depends on the render perimeter, so Iris's
+  # lifecycle can carry it — `iris start` spawns this command (detached) if the
+  # local render.url isn't answering /health, and `iris stop` SIGTERMs whatever
+  # listens on render.url's port. Empty = unmanaged (default: Arke is somebody
+  # else's lifecycle). Only honored when render.url is a local host:port.
+  ensure_arke_cmd: ""
   worker_client_timeout_secs: 120   # the Pool worker's reqwest timeout (worker.rs, W4R3Z).
                                 # The CONTRACT value the eye asserts under — keep in sync
                                 # with the worker; if W4R3Z changes theirs, change this.
