@@ -145,10 +145,38 @@ async def _assert_caller_timeout(request: Request, call_next):
 @app.exception_handler(RenderUnavailableError)
 async def _render_unavailable_handler(request: Request, exc: RenderUnavailableError):
     """Forge/render backend unreachable or 5xx → 503. The worker keys on the STATUS
-    CODE; the body names what's down for its last_error breadcrumb."""
+    CODE; the body names what's down for its last_error breadcrumb.
+
+    EVERY 503 carries an explicit `reason`, one of:
+      "admission"    — Iris is full; the fleet is fine. Also carries
+                       `admission: {max_in_flight, current_in_flight}` so one probe
+                       teaches @nomia the whole ceiling instead of one bit (her ask,
+                       2026-08-29: a bare refusal cost a 5-15 min climb per change).
+      "busy"         — a box exists that could do this, none is free right now.
+      "backend_down" — no reachable box, or the chosen one failed. Somebody look.
+
+    BUSY IS NOT DOWN (@nomia, 2026-08-29, and she was right — this was a live defect
+    for one afternoon): a saturated but perfectly healthy fleet was reporting
+    "backend_down" several times a minute, which trains everyone to ignore the word
+    and makes a real outage look like a busy Tuesday.
+
+    The discriminator is a VALUE, not the presence of a key. @nomia rejected
+    key-presence and she was right: an absent key cannot be distinguished from one a
+    serializer dropped, a proxy stripped, or an older version never sent — it fails
+    silently and in the safe-LOOKING direction. Same family as the one-name-two-
+    contracts bug that cost 120 renders on 2026-08-29. Callers assert on the string
+    and should fail LOUDLY on a value they do not recognise."""
+    admission = getattr(exc, "admission", None)
+    body: dict = {
+        "unavailable": "render_server",
+        "reason": getattr(exc, "reason", "backend_down"),
+        "detail": str(exc),
+    }
+    if admission:
+        body["admission"] = admission
     return JSONResponse(
         status_code=503,
-        content={"unavailable": "render_server", "detail": str(exc)},
+        content=body,
         headers={"Retry-After": "10"},
     )
 

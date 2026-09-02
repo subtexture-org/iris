@@ -48,7 +48,32 @@ class RenderUnavailableError(RuntimeError):
 
     The one rule (W4R3Z's spec): down ≠ bad. Backend's the problem → 503; request's
     the problem → 4xx. Detection keys off config.render.url (the sole forge talker),
-    never a hardcoded host."""
+    never a hardcoded host.
+
+    `admission` (2026-08-29, @nomia's ask): when the refusal is ADMISSION CONTROL
+    rather than a dead backend, the raiser attaches {"max_in_flight": N,
+    "current_in_flight": M} and the 503 handler copies it into the body. Reason:
+    Horae discovers our concurrency ceiling by probing — one refusal used to teach
+    it exactly one bit ("that was too deep"), so climbing 2→6 cost four separate
+    successful probes and 5-15 min of partly-idle fleet after every change. With
+    the ceiling stated in the refusal, one probe teaches the whole number.
+    This is ENRICHMENT of an answer we already send, never a feed anyone
+    subscribes to — Horae keeps exactly one scheduler, and the concurrency number
+    stays a reading it takes, never a setting we push (Rob's law)."""
+
+    #: Set ONLY on an admission refusal — {max_in_flight, current_in_flight}.
+    admission: dict | None = None
+
+    #: The DISCRIMINATOR, always emitted as an explicit value in the 503 body, never
+    #: inferred from which keys are present (@nomia's ruling, 2026-08-29: an absent
+    #: key cannot be told apart from one a serializer dropped or an old version never
+    #: sent — it fails silently and in the safe-LOOKING direction):
+    #:   "admission"    — Iris is full. The fleet is fine; come back in seconds.
+    #:   "busy"         — a box exists that could do this, none is free right now.
+    #:   "backend_down" — no reachable box, or the chosen one failed. Somebody look.
+    #: Default is the conservative reading, so a path that forgets to set it never
+    #: quietly downgrades a real outage into "just busy".
+    reason: str = "backend_down"
 
 
 class SeePassError(RuntimeError):

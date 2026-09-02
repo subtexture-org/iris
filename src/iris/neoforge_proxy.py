@@ -295,8 +295,22 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
 # arriving with all slots claimed is REJECTED (RenderUnavailableError → 503), and the
 # caller requeues it with no attempt burned (the bounce-without-burn contract). Iris
 # never queues internally — the queue belongs to the drivers + the render servers.
-_render_in_flight = threading.BoundedSemaphore(
-    int(config.get("render", "max_in_flight", default=1)))
+_RENDER_MAX_IN_FLIGHT = int(config.get("render", "max_in_flight", default=1))
+_render_in_flight = threading.BoundedSemaphore(_RENDER_MAX_IN_FLIGHT)
+
+# Occupancy is tracked alongside the semaphore purely so a REFUSAL can state the
+# ceiling (see RenderUnavailableError.admission). The semaphore remains the only
+# thing that grants or denies — this counter never gates anything, so it can never
+# become a second source of truth about capacity.
+_in_flight_n = 0
+_in_flight_lock = threading.Lock()
+
+
+def admission_state() -> dict:
+    """{max_in_flight, current_in_flight} — what a 503 tells Horae so one probe
+    teaches the whole ceiling instead of one bit."""
+    with _in_flight_lock:
+        return {"max_in_flight": _RENDER_MAX_IN_FLIGHT, "current_in_flight": _in_flight_n}
 
 
 def acquire_gpu_slot(what: str = "render", *, block: bool = False,
@@ -316,20 +330,32 @@ def acquire_gpu_slot(what: str = "render", *, block: bool = False,
       silently drop the skeleton just because a later render grabbed the GPU. Bounded wait
       (~one render); on timeout, raise RenderUnavailableError so the caller's best-effort
       contract (see_pose → {}) still holds rather than hanging /run forever."""
+    global _in_flight_n
+
+    def _refuse(msg: str) -> RenderUnavailableError:
+        err = RenderUnavailableError(msg)
+        err.reason = "admission"            # we are full; the fleet is fine
+        err.admission = admission_state()   # ceiling in the refusal — @nomia, 2026-08-29
+        return err
+
     if block:
         if not _render_in_flight.acquire(blocking=True, timeout=wait_timeout):
-            raise RenderUnavailableError(
+            raise _refuse(
                 f"GPU slot busy > {wait_timeout:.0f}s — {what} gave up waiting "
                 f"(best-effort, no burn)")
-        return
-    if not _render_in_flight.acquire(blocking=False):
-        raise RenderUnavailableError(
-            f"render already in flight — Iris runs one GPU job at a time; {what} rejected "
-            f"(Pool requeues, no burn)")
+    elif not _render_in_flight.acquire(blocking=False):
+        raise _refuse(
+            f"admission full — Iris holds {_RENDER_MAX_IN_FLIGHT} render(s) in flight; "
+            f"{what} rejected (Pool requeues, no burn)")
+    with _in_flight_lock:
+        _in_flight_n += 1
 
 
 def release_gpu_slot() -> None:
     """Release the render slot claimed by acquire_gpu_slot()."""
+    global _in_flight_n
+    with _in_flight_lock:
+        _in_flight_n = max(0, _in_flight_n - 1)
     _render_in_flight.release()
 
 
@@ -400,8 +426,18 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
                 status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
                                            headers=headers, timeout=timeout)
                 if status >= 500:
-                    error.append(RenderUnavailableError(
-                        f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}"))
+                    err = RenderUnavailableError(
+                        f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}")
+                    # Arke states WHY it refused; relay its word rather than calling a
+                    # saturated-but-healthy fleet "down" (@nomia, 2026-08-29). Unknown
+                    # or absent → backend_down, the conservative reading.
+                    try:
+                        upstream_reason = _json.loads(raw).get("reason")
+                    except Exception:
+                        upstream_reason = None
+                    if upstream_reason in ("busy", "backend_down"):
+                        err.reason = upstream_reason
+                    error.append(err)
                 elif status >= 400:
                     error.append(RuntimeError(f"forge {what} HTTP {status}: {raw.decode()[:200]}"))
                 else:
