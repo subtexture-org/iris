@@ -96,7 +96,7 @@ def _mlx_base() -> str:
 # §5.2 item 4 of the 08-25 doc: the 2026-08-23 six-hour stall was invisible partly
 # because health blocked too. This one answers in milliseconds whatever irisd is doing.
 # The irisd probe distinguishes three states by HOW it fails: connect refused → down;
-# connected but no answer inside 2s → up and BUSY (its loop is inside a gaze — that is
+# connected but no answer inside 0.5s → up and BUSY (its loop is inside a gaze — that is
 # the exact condition this split exists for, and it is normal, not an alarm); answered
 # → up, and its readiness is cached so a busy tick still reports the last true roster.
 _last_mlx: dict = {}
@@ -109,8 +109,12 @@ def health():
     base = _mlx_base()
     mlx: dict = {"url": base, "up": False, "busy": False}
     try:
+        # read=0.5: an idle irisd answers /health in 10-170ms (measured 2026-09-01), so
+        # half a second is generous — and it is the CEILING on this route's latency
+        # whenever irisd is in a gaze. At 2.0 the door's health sat at 2.06s median
+        # under load, all of it this wait. Cut it and the door answers in ~0.5s worst case.
         r = httpx.get(base + "/health",
-                      timeout=httpx.Timeout(connect=1.0, read=2.0, write=2.0, pool=1.0))
+                      timeout=httpx.Timeout(connect=1.0, read=0.5, write=1.0, pool=1.0))
         if r.status_code == 200:
             _last_mlx, _last_mlx_at = r.json(), time.time()
             mlx["up"] = True
