@@ -31,6 +31,7 @@ dependencies = [
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
+    "httpx>=0.28,<0.29",       # the door's relay to irisd (already in the lock via mlx-vlm; now ours on purpose)
     # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
     #   sam3 (segment) — the `segment` extra pulls it as a path dep (tool.uv.sources).
     #   opencv (segment polygon) — lazy with sam3, in the `segment` extra.
@@ -66,7 +67,8 @@ aes = [
 mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
 
 [project.scripts]
-iris = "iris.server:main"
+iris  = "iris.door:main"     # the DOOR (:1215) — the whole rig: raises Arke + irisd, serves renders
+irisd = "iris.server:main"   # the MODEL process (:1218) — MLX, main-thread-bound, reached via the door
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/iris"]

@@ -1,4 +1,12 @@
-"""Iris HTTP service — the FastAPI skin over the Eye engine.
+"""irisd — the MODEL process: the FastAPI skin over the Eye engine, on :1218.
+
+THE SPLIT (2026-09-01, see door.py for the measurement and the why): this process
+owns the models and the main thread they are bound to. It is reached ONLY through
+the door (iris, :1215), which serves the render lane itself and forwards every
+gaze here verbatim. A gaze blocking this loop now blocks nothing but other gazes.
+Every route below still exists here — /render included — so /run's in-process
+chain is unchanged; the public /render is the door's, and nothing outside this
+box should address :1218 directly.
 
 ONE Eye singleton per process (models load once, stay resident where they should).
 Each gaze is a route. Input is generic (an uploaded image, or a path the server can
@@ -7,9 +15,9 @@ artifact paths, a pose). NOTHING application-specific — the caller (CoPIA, ano
 agent) decides what the perception means and where it goes (its own Pool).
 
 Run:
-    iris                       # uvicorn on :1215 (script entry; IRIS encoded)
-    python -m iris.server      # same
-    uvicorn iris.server:app    # explicit ASGI
+    iris start                 # the DOOR on :1215 — raises Arke and irisd, serves renders
+    irisd start                # THIS process alone, on :1218 (script entry)
+    python -m iris.server      # same as irisd start
 
 Routes:
   perception (generic, application-agnostic):
@@ -321,9 +329,11 @@ def _arke_healthy(base: str) -> bool:
         return False
 
 
-@app.on_event("startup")
 def _ensure_arke():
     """Spawn Arke (detached, its own log) if the managed perimeter isn't answering.
+    NOT a startup hook of THIS process any more (2026-09-01): the door calls it,
+    because the door is what renders — an `irisd restart` for a tier change must
+    never cycle the perimeter under live renders. Kept here so one body serves both.
     Registered BEFORE the model load on purpose: Arke boots in parallel with the
     ~minute of MLX loading, so it's healthy by the time the first render arrives.
     Degraded-not-broken: if Arke won't come up, Iris STILL serves — renders 503
@@ -470,6 +480,7 @@ def health():
     # persists across reboots (~/.cache/huggingface), so cold-download is once-ever.
     return {
         "ok": True,
+        "role": "mlx",
         "config_source": config.source(),
         "tier": config.get("tier") or "max",
         "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model,
@@ -1585,7 +1596,8 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
 
 
 def _port() -> int:
-    return int(config.get("server", "port", default=1215) or 1215)
+    """irisd's port (mlx.port). The door owns server.port (:1215)."""
+    return int(config.get("mlx", "port", default=1218) or 1218)
 
 
 def _listener_pid(port: int):
@@ -1700,9 +1712,10 @@ class _Tee:
 
 
 def _log_path():
-    """Where the durable log lives. Config-overridable; defaults ~/.iris/iris.log."""
+    """Where irisd's durable log lives (mlx.log_file); defaults ~/.iris/irisd.log.
+    The door logs to server.log_file — two processes, two files, no interleaving."""
     import os
-    p = config.get("server", "log_file") or "~/.iris/iris.log"
+    p = config.get("mlx", "log_file") or "~/.iris/irisd.log"
     return os.path.expanduser(str(p))
 
 
@@ -1726,7 +1739,7 @@ def _serve():
     port = _port()
     pid = _listener_pid(port)
     if pid is not None:
-        print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`", file=sys.stderr)
+        print(f"irisd: already running on :{port} (pid {pid}) — use `irisd restart`", file=sys.stderr)
         raise SystemExit(1)
 
     # Tee BEFORE uvicorn configures logging: its default StreamHandler binds whatever
@@ -1740,7 +1753,7 @@ def _serve():
         sys.stdout = _Tee(sys.stdout, _lf)
         sys.stderr = _Tee(sys.stderr, _lf)
         import datetime as _dt
-        print(f"=== iris start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
+        print(f"=== irisd start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
               f"pid {os.getpid()} → {log_path} "
               f"(cap {max_mb:g}MB × {keep + 1} files) ===")
     except OSError as e:
@@ -1749,7 +1762,7 @@ def _serve():
         print(f"iris: WARNING — cannot open log {log_path} ({e}); console only",
               file=sys.stderr)
 
-    print(f"Iris serving on http://{host}:{port}  (config: {config.source()})")
+    print(f"irisd (models) serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
 
 
@@ -1777,12 +1790,11 @@ def _stop_managed_arke() -> None:
 
 def _stop() -> bool:
     """SIGTERM the listener and WAIT for the OS to free the port. The gate matters:
-    SIGTERM returns before the port frees if the old pid is mid-render (the render
-    holds the socket through uvicorn's graceful shutdown); starting during that
-    drain fails to bind and the eye ends up DOWN. Returns True once the port is
-    free, False if it never freed. Also stops the managed Arke (see
-    _stop_managed_arke) — Iris first (its in-flight render dies with it anyway),
-    then the perimeter behind it."""
+    SIGTERM returns before the port frees if the old pid is mid-gaze (uvicorn's
+    graceful shutdown lets it finish); starting during that drain fails to bind and
+    the eye ends up DOWN. Returns True once the port is free, False if it never
+    freed. Stops irisd ONLY — the door owns Arke's lifecycle (2026-09-01), so a
+    models-only restart never lowers the perimeter under live renders."""
     import os
     import signal
     import sys
@@ -1790,21 +1802,19 @@ def _stop() -> bool:
     port = _port()
     pid = _listener_pid(port)
     if pid is None:
-        print(f"iris: nothing listening on :{port}")
-        _stop_managed_arke()
+        print(f"irisd: nothing listening on :{port}")
         return True
-    print(f"iris: stopping pid {pid} on :{port}...")
+    print(f"irisd: stopping pid {pid} on :{port}...")
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    for waited in range(60):
+    for waited in range(150):
         if _listener_pid(port) is None:
-            print(f"iris: port {port} free after {waited}s")
-            _stop_managed_arke()
+            print(f"irisd: port {port} free after {waited}s")
             return True
         time.sleep(1)
-    print(f"iris: ERROR — port {port} still held after 60s (old render not draining?)", file=sys.stderr)
+    print(f"irisd: ERROR — port {port} still held after 150s (gaze not draining?)", file=sys.stderr)
     return False
 
 
@@ -1816,7 +1826,7 @@ def _status():
     port = _port()
     pid = _listener_pid(port)
     if pid is None:
-        print(f"iris: DOWN — nothing listening on :{port}")
+        print(f"irisd: DOWN — nothing listening on :{port}")
         raise SystemExit(1)
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
@@ -1824,17 +1834,17 @@ def _status():
         ready = health.get("ready", {})
         tag = "READY" if ready and all(ready.values()) else "LOADING"
         models = ", ".join(f"{k}={'up' if v else '...'}" for k, v in ready.items())
-        print(f"iris: {tag} on :{port} (pid {pid}, tier {health.get('tier')}) — {models}")
+        print(f"irisd: {tag} on :{port} (pid {pid}, tier {health.get('tier')}) — {models}")
     except Exception as exc:
-        print(f"iris: UP on :{port} (pid {pid}) but /health failed: {exc}", file=sys.stderr)
+        print(f"irisd: UP on :{port} (pid {pid}) but /health failed: {exc}", file=sys.stderr)
         raise SystemExit(1)
 
 
 def main():
-    """THE single Iris CLI entry point (`iris`). Subcommands, no flags (deliberately
-    minimal): start | stop | restart | status. `restart` = stop with the port-drain
-    gate, then serve in THIS terminal — foreground always; daemonizing is the
-    caller's business (nohup/launchd). Anything else prints usage."""
+    """The MODEL process CLI (`irisd`): start | stop | restart | status, this process
+    alone. `restart` = stop with the port-drain gate, then serve in THIS terminal —
+    foreground always; daemonizing is the caller's business (the door spawns us
+    detached). The whole rig is `iris ...` (door.py). Anything else prints usage."""
     import sys
     args = sys.argv[1:]
     if args == ["start"]:
@@ -1848,7 +1858,7 @@ def main():
     elif args == ["status"]:
         _status()
     else:
-        print("usage: iris start | stop | restart | status", file=sys.stderr)
+        print("usage: irisd start | stop | restart | status   (whole rig: iris ...)", file=sys.stderr)
         raise SystemExit(2)
 
 

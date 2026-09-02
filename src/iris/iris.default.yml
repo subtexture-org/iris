@@ -24,7 +24,10 @@ tier: max                                                   # max | medium
 # Resolved on first use; if missing, the server writes one here at startup.
 dummy_image:  "~/.config/iris/dummy.png"
 
-# --- server ---
+# --- server: the DOOR (iris) ---
+# Two processes since 2026-09-01 (door.py has the measurement): `iris` on server.port
+# is the one address callers know — it serves /render, /upscale, /neoforge/* itself
+# and forwards every gaze to irisd below. Nothing in the door can block.
 server:
   host: "127.0.0.1"
   port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5. The eye's home port.
@@ -36,6 +39,25 @@ server:
   log_file:   "~/.iris/iris.log"
   log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
   log_keep:   2     # how many rotations to keep. Worst case on disk = max_mb*(keep+1)
+
+# --- mlx: the MODEL process (irisd) ---
+# Owns eye.py and the ~25GB of weights. MLX binds its Metal stream to the thread that
+# made it, so every gaze runs on this process's main thread, one at a time — and now
+# blocks only other gazes, never a render. Reached ONLY via the door; nothing off-box
+# should address this port.
+mlx:
+  host: "127.0.0.1"
+  port: 1218
+  log_file: "~/.iris/irisd.log"     # its own log — two processes, two files
+  # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
+  # takes it down. false = irisd is somebody else's lifecycle (door only forwards).
+  managed: true
+  # ensure_cmd: how the door starts irisd. Empty = the `irisd` script beside the
+  # door's own interpreter (same venv, nothing to hand-maintain). Set only to override.
+  ensure_cmd: ""
+  # The door's read timeout on a forwarded gaze. LONG on purpose: /see is ~55s under
+  # load and /run legitimately runs minutes; shorter would 504 healthy work.
+  proxy_read_timeout_secs: 900
 
 # --- lifecycle ---
 reload_every: 40      # mlx_vlm state-creep guard (goes empty ~50 calls); 0 disables

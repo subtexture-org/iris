@@ -36,11 +36,17 @@ Image routes accept EITHER a multipart `image` upload OR a server-readable
 
 ## Run
 
+Two processes since 2026-09-01 — the models are bound to one main thread, so they
+live in their own process and can no longer block a render (see `src/iris/door.py`
+for the measurement that forced this).
+
 ```bash
 uv sync
-uv run iris            # serves on http://127.0.0.1:1215  (IRIS: i1 r2 i1 s5)
-# or
-uv run uvicorn iris.server:app --port 1215
+uv run iris start      # the DOOR on http://127.0.0.1:1215 (IRIS: i1 r2 i1 s5) —
+                       # raises Arke (:1216) and irisd (:1218), serves renders itself,
+                       # forwards every gaze to irisd. `iris stop|restart|status` = the whole rig.
+uv run irisd start     # the MODEL process alone (:1218) — cycle this for a tier change
+                       # without costing a second of render time. Reached only via the door.
 ```
 
 ## Config

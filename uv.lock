@@ -901,6 +901,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "mlx-embeddings" },
     { name = "mlx-lm" },
     { name = "mlx-vlm" },
@@ -932,6 +933,7 @@ segment = [
 requires-dist = [
     { name = "einops", marker = "extra == 'aes'", specifier = ">=0.8" },
     { name = "fastapi", specifier = ">=0.136,<0.138" },
+    { name = "httpx", specifier = ">=0.28,<0.29" },
     { name = "mlx-embeddings", specifier = "==0.1.0" },
     { name = "mlx-lm", specifier = "==0.31.3" },
     { name = "mlx-sam3", marker = "extra == 'segment'", editable = "/Users/rob/repos/mlx_sam3" },
