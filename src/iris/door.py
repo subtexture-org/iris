@@ -291,10 +291,16 @@ def _stop_port(port: int, label: str, drain_s: int) -> bool:
     return False
 
 
-def _stop() -> bool:
+def _stop(*, door_only: bool = False) -> bool:
     """Door, then irisd, then Arke — the reverse of how they come up. The door goes
-    first so no new render is accepted while the perimeter drains behind it."""
+    first so no new render is accepted while the perimeter drains behind it.
+    `door_only` (the --door-only flag, Rob 2026-09-03): bounce the router and leave
+    the loaded models and the live perimeter standing — a door-code change should
+    not cost a minute of MLX reload or a drain of in-flight renders."""
     ok = _stop_port(_door_port(), "iris", 60)
+    if door_only:
+        print("iris: --door-only — irisd and arke left running")
+        return ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
@@ -375,19 +381,21 @@ def main() -> None:
     """THE Iris CLI (`iris`). start | stop | restart | status — the whole rig.
     For the models alone: `irisd start | stop | restart | status`."""
     args = sys.argv[1:]
+    door_only = "--door-only" in args
+    args = [a for a in args if a != "--door-only"]
     if args == ["start"]:
         _serve()
     elif args == ["stop"]:
-        raise SystemExit(0 if _stop() else 1)
+        raise SystemExit(0 if _stop(door_only=door_only) else 1)
     elif args == ["restart"]:
-        if not _stop():
+        if not _stop(door_only=door_only):
             raise SystemExit(1)
         _serve()
     elif args == ["status"]:
         _status()
     else:
-        print("usage: iris start | stop | restart | status   (models alone: irisd ...)",
-              file=sys.stderr)
+        print("usage: iris start | stop [--door-only] | restart [--door-only] | status"
+              "   (models alone: irisd ...)", file=sys.stderr)
         raise SystemExit(2)
 
 

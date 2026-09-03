@@ -109,3 +109,22 @@ def test_forward_relays_verbatim(monkeypatch):
         assert seen["worker_timeout"] == "30"      # not a render-lane path: passes through, no 422
     finally:
         srv.shutdown()
+
+
+def test_door_only_stop_leaves_irisd_and_arke(monkeypatch):
+    """`iris stop --door-only` must touch ONE port: the door's."""
+    door = _door(monkeypatch, 1)
+    stopped = []
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append(label) or True)
+    assert door._stop(door_only=True) is True
+    assert stopped == ["iris"]
+
+
+def test_full_stop_waits_on_arke_port(monkeypatch):
+    """The 2026-09-03 outage: a full stop must gate on Arke's PORT, not just signal it."""
+    door = _door(monkeypatch, 1)
+    stopped = []
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append(label) or True)
+    monkeypatch.setattr(door._mlx, "_managed_arke", lambda: ("http://127.0.0.1:1216", 1216))
+    assert door._stop() is True
+    assert stopped[0] == "iris" and stopped[-1] == "arke"
