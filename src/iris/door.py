@@ -168,7 +168,7 @@ def _client() -> httpx.AsyncClient:
 def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSONResponse:
     return JSONResponse(
         status_code=status,
-        content={"unavailable": "model_server", "reason": reason, "detail": detail},
+        content={"unavailable": "model_server", "reason": reason, "scope": "fleet", "detail": detail},
         headers={"Retry-After": "10"},
     )
 

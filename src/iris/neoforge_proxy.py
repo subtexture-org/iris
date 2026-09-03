@@ -459,11 +459,18 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
                     # invisible. Absent or malformed → backend_down, the conservative
                     # reading. A reason is a short lowercase token, nothing else.
                     try:
-                        upstream_reason = _json.loads(raw).get("reason")
+                        upstream = _json.loads(raw)
+                        upstream_reason = upstream.get("reason")
+                        upstream_scope = upstream.get("scope")
                     except Exception:
-                        upstream_reason = None
+                        upstream_reason = upstream_scope = None
                     if isinstance(upstream_reason, str) and _REASON_TOKEN.match(upstream_reason):
                         err.reason = upstream_reason
+                    # scope rides along verbatim (@nomia, 2026-09-03): "request" means
+                    # the job itself cannot run as-is; "fleet" means try again shortly.
+                    # Only those two values; anything else → fleet, the loud default.
+                    if upstream_scope in ("request", "fleet"):
+                        err.scope = upstream_scope
                     error.append(err)
                 elif status >= 400:
                     error.append(RuntimeError(f"forge {what} HTTP {status}: {raw.decode()[:200]}"))

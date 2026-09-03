@@ -128,3 +128,18 @@ def test_full_stop_waits_on_arke_port(monkeypatch):
     monkeypatch.setattr(door._mlx, "_managed_arke", lambda: ("http://127.0.0.1:1216", 1216))
     assert door._stop() is True
     assert stopped[0] == "iris" and stopped[-1] == "arke"
+
+
+def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
+    """Arke's word and scope must arrive at Horae untouched (2026-09-03 contract)."""
+    from iris.eye import RenderUnavailableError
+    from iris import server
+    import asyncio
+    exc = RenderUnavailableError("x"); exc.reason = "oversize"; exc.scope = "request"
+    resp = asyncio.run(server._render_unavailable_handler(None, exc))
+    import json
+    body = json.loads(resp.body)
+    assert body["reason"] == "oversize" and body["scope"] == "request"
+    exc2 = RenderUnavailableError("y")
+    body2 = json.loads(asyncio.run(server._render_unavailable_handler(None, exc2)).body)
+    assert body2["reason"] == "backend_down" and body2["scope"] == "fleet"

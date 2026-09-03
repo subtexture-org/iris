@@ -74,6 +74,7 @@ class RenderUnavailableError(RuntimeError):
     #: Default is the conservative reading, so a path that forgets to set it never
     #: quietly downgrades a real outage into "just busy".
     reason: str = "backend_down"
+    scope: str = "fleet"                # "fleet" = retry shortly; "request" = this job cannot run as-is
 
 
 class SeePassError(RuntimeError):

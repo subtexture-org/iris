@@ -181,6 +181,10 @@ async def _render_unavailable_handler(request: Request, exc: RenderUnavailableEr
     body: dict = {
         "unavailable": "render_server",
         "reason": getattr(exc, "reason", "backend_down"),
+        # scope: "fleet" (retry shortly — admission, busy, backend_down and any word
+        # Arke invents about the fleet) or "request" (this job cannot run as-is —
+        # oversize). Horae reads it before its word list (@nomia, 2026-09-03).
+        "scope": getattr(exc, "scope", "fleet"),
         "detail": str(exc),
     }
     if admission:
