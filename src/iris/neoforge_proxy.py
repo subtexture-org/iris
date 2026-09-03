@@ -136,7 +136,16 @@ _RECIPE_FIELD_MAP = {
 
 # Cache: {"family": <forge_preset>, "t2i": {sdapi_field: val}, "i2i": {...}}. Rebuilt on
 # startup and whenever the loaded checkpoint changes (a checkpoint swap = a new family).
+#
+# ...AND EVERY render.recipe_ttl_secs (2026-09-02, Rob's find). Until tonight this was read
+# ONCE at boot and held until the next restart: Rob set krea_t2i_step 10→12 on clxbox, the
+# server said 12, and Iris kept filling 10 for hours — and told him Horae was doing it.
+# The server is the authority; a copy that never re-reads the authority is just a stale
+# default with extra steps. Sixty seconds is the default: one ~1s GET per minute on a
+# render path measured in tens of seconds, and a UI change lands on the next flight.
 _recipe_cache: dict | None = None
+_recipe_read_at: float = 0.0
+_RECIPE_TTL_S = float(config.get("render", "recipe_ttl_secs", default=60) or 60)
 
 
 def _build_recipe(options: dict, family: str, mode: str) -> dict:
@@ -169,9 +178,14 @@ def refresh_recipes(*, force: bool = False) -> dict | None:
     recipes. Returns the cache (or None if /options is unreachable — fill then no-ops, the
     render still goes through with whatever the caller sent). Cheap; call at startup and
     when the loaded checkpoint may have changed. `force` re-reads even if cached."""
-    global _recipe_cache
-    if _recipe_cache is not None and not force:
+    global _recipe_cache, _recipe_read_at
+    import time as _time
+    now = _time.time()
+    if _recipe_cache is not None and not force and (now - _recipe_read_at) < _RECIPE_TTL_S:
         return _recipe_cache
+    # Whatever happens below, don't re-ask a dead /options on every render: the stale
+    # cache (or nothing) stands for one more TTL. Degraded, not broken.
+    _recipe_read_at = now
     try:
         status, raw, _ = _request("sdapi/v1/options", method="GET", timeout=8.0)
         if status >= 400:
@@ -187,14 +201,19 @@ def refresh_recipes(*, force: bool = False) -> dict | None:
     if not family:
         print("neoforge-recipe: no forge_preset in /options — fill disabled", file=sys.stderr)
         return _recipe_cache
-    _recipe_cache = {
+    fresh = {
         "family": family,
         "checkpoint": options.get("sd_model_checkpoint"),
         "t2i": _build_recipe(options, family, "t2i"),
         "i2i": _build_recipe(options, family, "i2i"),
     }
-    print(f"neoforge-recipe: family={family!r} checkpoint={_recipe_cache['checkpoint']!r} "
-          f"t2i={_recipe_cache['t2i']} i2i={_recipe_cache['i2i']}", file=sys.stderr)
+    # Log on first read and on CHANGE only — a line a minute would bury the render log,
+    # and the change is the fact worth a receipt ("who set steps to 12, and when").
+    if fresh != _recipe_cache:
+        print(f"neoforge-recipe: family={family!r} checkpoint={fresh['checkpoint']!r} "
+              f"t2i={fresh['t2i']} i2i={fresh['i2i']}"
+              + ("" if _recipe_cache is None else "  (CHANGED on the server)"), file=sys.stderr)
+    _recipe_cache = fresh
     return _recipe_cache
 
 

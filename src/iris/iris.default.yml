@@ -111,6 +111,11 @@ render:
   # INVARIANT: timeout_secs < worker_client_timeout_secs < (worker stale-reclaim, 600s).
   # The eye ASSERTS the first inequality at startup (server boot) and refuses to start if
   # violated — so the ordering can't silently re-invert when a clock is tuned later.
+  # How long Iris trusts its copy of the server's family recipe (krea_t2i_step etc.,
+  # read from the ACTIVE server's /options and filled into every render that omits a
+  # value). 60 = a UI change on the render server lands on the next flight. Before
+  # 2026-09-02 this was read once at boot and held until restart.
+  recipe_ttl_secs: 60
   timeout_secs: 90              # eye gives up on the forge here. ~2.5x a normal 25-35s
                                 # render (headroom for slow ones), safely under the worker.
 
