@@ -299,7 +299,14 @@ def _stop() -> bool:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
         print("iris: mlx.managed is false — irisd left running")
-    _mlx._stop_managed_arke()
+    managed = _mlx._managed_arke()
+    if managed:
+        # WAIT for the port, not just signal it (2026-09-03): a SIGTERM'd Arke keeps
+        # answering /health while uvicorn drains its in-flight renders, so the boot
+        # that follows a `restart` saw "arke already up", skipped the spawn, and the
+        # perimeter died 2s later. 14 minutes of renders bounced before anyone
+        # noticed. Renders can take ~80s, so give it a real drain.
+        ok = _stop_port(managed[1], "arke", 150) and ok
     return ok
 
 
