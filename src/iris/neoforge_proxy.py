@@ -144,6 +144,8 @@ _RECIPE_FIELD_MAP = {
 # default with extra steps. Sixty seconds is the default: one ~1s GET per minute on a
 # render path measured in tens of seconds, and a UI change lands on the next flight.
 _recipe_cache: dict | None = None
+import re as _re
+_REASON_TOKEN = _re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _recipe_read_at: float = 0.0
 _RECIPE_TTL_S = float(config.get("render", "recipe_ttl_secs", default=60) or 60)
 
@@ -447,14 +449,20 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
                 if status >= 500:
                     err = RenderUnavailableError(
                         f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}")
-                    # Arke states WHY it refused; relay its word rather than calling a
-                    # saturated-but-healthy fleet "down" (@nomia, 2026-08-29). Unknown
-                    # or absent → backend_down, the conservative reading.
+                    # Arke states WHY it refused; relay its word VERBATIM rather than
+                    # calling a saturated-but-healthy fleet "down" (@nomia, 2026-08-29).
+                    # 2026-09-03: ANY word passes, not an allowlist. Horae parks a row
+                    # on a reason it does not know (oversize, unschedulable, ...) and
+                    # retries only on busy/starting/warming/loading — so an allowlist
+                    # here that squashed `oversize` into backend_down would have made
+                    # every impossible job look like an outage and every real reason
+                    # invisible. Absent or malformed → backend_down, the conservative
+                    # reading. A reason is a short lowercase token, nothing else.
                     try:
                         upstream_reason = _json.loads(raw).get("reason")
                     except Exception:
                         upstream_reason = None
-                    if upstream_reason in ("busy", "backend_down"):
+                    if isinstance(upstream_reason, str) and _REASON_TOKEN.match(upstream_reason):
                         err.reason = upstream_reason
                     error.append(err)
                 elif status >= 400:

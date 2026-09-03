@@ -162,6 +162,9 @@ async def _render_unavailable_handler(request: Request, exc: RenderUnavailableEr
                        2026-08-29: a bare refusal cost a 5-15 min climb per change).
       "busy"         — a box exists that could do this, none is free right now.
       "backend_down" — no reachable box, or the chosen one failed. Somebody look.
+      <arke's word>  — whatever Arke said, verbatim (e.g. "oversize": the job fits
+                       no card in the fleet, retrying will not help). Iris does not
+                       translate; Horae keys retry-vs-park on the exact string.
 
     BUSY IS NOT DOWN (@nomia, 2026-08-29, and she was right — this was a live defect
     for one afternoon): a saturated but perfectly healthy fleet was reporting
