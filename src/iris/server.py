@@ -764,7 +764,7 @@ async def compose(brief: dict = Body(...),
 
 @app.post("/compose2")
 async def compose2(brief: dict = Body(...),
-                   compose_model: str = "mlx-community/Qwen3-8B-8bit",
+                   compose_model: str = "mlx-community/Qwen3.5-9B-MLX-8bit",
                    max_tokens: int = 320):
     """EXPERIMENT bench (Day 81) — the SEPARATE compose path for A/B-ing prompt
     writers, off the live /compose. Same brief, swappable mlx_lm model, returns

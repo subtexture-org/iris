@@ -466,18 +466,18 @@ class Eye:
 
     Parameters
     ----------
-    model : str           the mlx-vlm model id (Qwen3-VL-8B-Instruct-8bit)
+    model : str           the mlx-vlm model id (Qwen3.5-9B-MLX-8bit)
     dummy_image : Path    1x1 placeholder for text-continuation use of the VL model
     reload_every : int    state-creep guard (mlx_vlm goes empty after ~50 calls); 0 disables
     timeout : int         per-call subprocess timeout (seconds)
     embed_model : str     the resident embedding model (Qwen3-VL-Embedding-2B-8bit)
-    text_model : str      the plain-text LLM (Qwen3-8B-8bit) for generate_text
+    text_model : str      the plain-text LLM (Qwen3.5-9B-MLX-8bit) for generate_text
     """
 
     def __init__(self, model: str, dummy_image: Path,
                  reload_every: int = 40, timeout: int = 180,
                  embed_model: str = "mlx-community/Qwen3-VL-Embedding-2B-8bit",
-                 text_model: str = "mlx-community/Qwen3-8B-8bit",
+                 text_model: str = "mlx-community/Qwen3.5-9B-MLX-8bit",
                  sam3_checkpoint: str | None = None):
         self.model = model
         self.dummy_image = Path(dummy_image)
