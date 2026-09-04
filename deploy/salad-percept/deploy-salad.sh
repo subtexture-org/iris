@@ -10,7 +10,7 @@
 #   SALAD_API_KEY=<key> SALAD_ORG=repolex-ai SALAD_PROJECT=m3rc-magic \
 #   DOCKERHUB_USER=goodlux DOCKERHUB_TOKEN=<read-only token> \
 #   TS_AUTHKEY=<tag:percept key> PERCEPT_API_AUTH=iris:<secret> \
-#   GROUP_NAME=percept IMAGE=docker.io/goodlux/salad-forge:percept-v1 \
+#   GROUP_NAME=percept IMAGE=docker.io/goodlux/salad-forge:percept-v1.1 \
 #   REPLICAS=3 ./deploy-salad.sh
 set -euo pipefail
 
@@ -43,7 +43,7 @@ curl -sS -X POST "$API" \
     "image_caching": true,
     "resources": {
       "cpu": 4,
-      "memory": 12288,
+      "memory": 24576,
       "shm_size": 64,
       "gpu_classes": ${GPU_CLASSES}
     },
