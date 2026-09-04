@@ -1,0 +1,352 @@
+"""percept — Iris's three non-LLM gazes on a CUDA card, behind the same contract irisd serves.
+
+    POST /segment   prompts=<a,b,c> image=<file> [confidence] [polygon_verts] → {"regions":[…]}
+    POST /embed     image=<file> | text=<str>                               → {"vector":[…],"dim":2048}
+    POST /see_pose  image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
+    GET  /healthz                                                           → 200 once all three are hot, 503 before
+
+Bodies are byte-for-byte what iris/server.py returns for the same routes, so the door (or
+Eye) can hand a gaze here and hand the answer back without translating. Only `image`
+uploads — `image_path` is a Mac path and means nothing on a Salad node.
+
+Every gaze runs under one lock: a single card, one model busy at a time, the same
+serialization irisd's main-thread law gives on the Mac. Uploads land in a tempfile
+because rtmlib wants a path and SAM3 wants a PIL image; both read it once.
+
+The embed path is a transliteration of mlx_embeddings' qwen3_vl (the model the Mac
+runs): same system instruction, same chat-template call with add_generation_prompt,
+same last-non-padding-token pooling, same L2 normalization. The Pool's vectors all
+come from the Mac's 8-bit copy of this model; a node that computed the vector any
+other way would put its Moments in a different space. Verified against the Mac on
+2026-09-04 — see deploy/salad-percept/RUNBOOK.md for the cosine.
+"""
+from __future__ import annotations
+
+import base64
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+
+app = FastAPI(title="percept", description="segment / embed / see_pose on CUDA")
+
+_lock = threading.Lock()
+_models: dict = {}
+_ready = {"pose": False, "sam3": False, "embed": False}
+_boot_error: Optional[str] = None
+
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "Qwen/Qwen3-VL-Embedding-2B")
+EMBED_INSTRUCTION = "Represent the user's input."
+EMBED_MAX_LENGTH = 8192
+# mlx_embeddings.models.qwen3_vl.processor: IMAGE_FACTOR = 32; these ride the image
+# content item exactly as the Mac sends them.
+IMAGE_FACTOR = 32
+MIN_PIXELS = 4 * IMAGE_FACTOR * IMAGE_FACTOR
+MAX_PIXELS = 1800 * IMAGE_FACTOR * IMAGE_FACTOR
+
+
+def _log(msg: str) -> None:
+    print(f"percept: {msg}", file=sys.stderr, flush=True)
+
+
+def _vram(label: str) -> None:
+    try:
+        import torch
+        a = torch.cuda.memory_allocated() / 2**20
+        r = torch.cuda.memory_reserved() / 2**20
+        _log(f"vram after {label}: allocated {a:.0f} MiB, reserved {r:.0f} MiB")
+    except Exception:
+        pass
+
+
+# ── loaders ──────────────────────────────────────────────────────────────────
+def _load_pose():
+    from rtmlib import Wholebody
+    device = os.environ.get("POSE_DEVICE", "cuda")
+    _log(f"loading RTMW whole-body pose (rtmlib/onnxruntime, device={device})")
+    _models["pose"] = Wholebody(mode="performance", to_openpose=False,
+                                backend="onnxruntime", device=device)
+    _ready["pose"] = True
+
+
+def _load_sam3():
+    import torch
+    from sam3.model_builder import build_sam3_image_model
+    ckpt = os.environ.get("SAM3_CHECKPOINT", "/app/models/sam3/sam3.pt")
+    _log(f"loading SAM3 image model from {ckpt}")
+    with torch.inference_mode():
+        _models["sam3"] = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
+    _ready["sam3"] = True
+    _vram("sam3")
+
+
+class _Qwen3VLForEmbedding:
+    """The embedding head is the bare Qwen3-VL trunk: last hidden state, no lm_head.
+    Same weights layout as the checkpoint (model.language_model / model.visual)."""
+
+    def __init__(self, repo: str):
+        import torch
+        from transformers import Qwen3VLProcessor
+        from transformers.models.qwen3_vl.modeling_qwen3_vl import (
+            Qwen3VLConfig, Qwen3VLModel, Qwen3VLPreTrainedModel)
+
+        class _Trunk(Qwen3VLPreTrainedModel):
+            # no `config: Qwen3VLConfig` annotation here: transformers resolves class
+            # annotations at definition time and this class lives inside a function
+            config_class = Qwen3VLConfig
+            _checkpoint_conversion_mapping = {}
+
+            def __init__(self, config):
+                super().__init__(config)
+                self.model = Qwen3VLModel(config)
+                self.post_init()
+
+            def forward(self, **kw):
+                return self.model(**kw).last_hidden_state
+
+        self.model = _Trunk.from_pretrained(repo, dtype=torch.bfloat16).to("cuda").eval()
+        # padding_side right, like mlx_embeddings' prepare_embedding_inputs
+        self.processor = Qwen3VLProcessor.from_pretrained(repo, padding_side="right")
+
+    def embed(self, item: dict) -> np.ndarray:
+        import torch
+        content = []
+        if item.get("image") is not None:
+            content.append({"type": "image", "image": item["image"],
+                            "min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS})
+        if item.get("text"):
+            content.append({"type": "text", "text": item["text"]})
+        if not content:
+            content.append({"type": "text", "text": "NULL"})
+        conv = [{"role": "system", "content": [{"type": "text", "text": EMBED_INSTRUCTION}]},
+                {"role": "user", "content": content}]
+        batch = self.processor.apply_chat_template(
+            [conv], tokenize=True, return_dict=True, return_tensors="pt",
+            add_generation_prompt=True, padding=True, truncation=True,
+            max_length=EMBED_MAX_LENGTH)
+        batch = {k: (v.to("cuda") if hasattr(v, "to") else v) for k, v in batch.items()}
+        with torch.inference_mode():
+            hidden = self.model(**batch)                       # (1, T, D)
+            mask = batch["attention_mask"]
+            last = mask.shape[1] - mask.flip(dims=[1]).argmax(dim=1) - 1
+            pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), last]
+            vec = torch.nn.functional.normalize(pooled.float(), p=2, dim=-1)
+        return vec[0].cpu().numpy().astype(np.float32)
+
+
+def _load_embed():
+    _log(f"loading embed model {EMBED_MODEL} (bf16)")
+    _models["embed"] = _Qwen3VLForEmbedding(EMBED_MODEL)
+    _ready["embed"] = True
+    _vram("embed")
+
+
+def _boot():
+    """Each gaze loads on its own; one failing never hides the others. /healthz stays
+    503 until all three are hot, so a node missing a model is never handed work, but
+    its log says exactly which one and why."""
+    global _boot_error
+    t0 = time.time()
+    errors = []
+    for name, loader in (("pose", _load_pose), ("sam3", _load_sam3), ("embed", _load_embed)):
+        try:
+            loader()
+        except Exception as e:                                 # noqa: BLE001
+            errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
+            _log(f"LOAD FAILED {errors[-1]}")
+    if errors:
+        _boot_error = "; ".join(errors)
+    else:
+        _log(f"all gazes hot in {time.time() - t0:.0f}s")
+
+
+@app.on_event("startup")
+def _startup():
+    threading.Thread(target=_boot, name="percept-boot", daemon=True).start()
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+class _Upload:
+    """The upload as a tempfile path; removed on exit. 400 when no image came."""
+
+    def __init__(self, upload: Optional[UploadFile]):
+        self.upload = upload
+        self.path: Optional[Path] = None
+
+    async def __aenter__(self) -> Path:
+        if self.upload is None:
+            raise HTTPException(400, "image upload required (image_path is not a thing here)")
+        suffix = Path(self.upload.filename or "img.png").suffix or ".png"
+        fd, name = tempfile.mkstemp(suffix=suffix, prefix="percept_")
+        self.path = Path(name)
+        with os.fdopen(fd, "wb") as f:
+            f.write(await self.upload.read())
+        return self.path
+
+    async def __aexit__(self, *exc):
+        if self.path is not None:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
+def _require(name: str):
+    if not _ready[name]:
+        detail = _boot_error or f"{name} still loading"
+        raise HTTPException(503, detail, headers={"Retry-After": "10"})
+    return _models[name]
+
+
+def _mask_to_polygon(mask_bool: np.ndarray, target_verts: int = 16):
+    """Verbatim from iris.eye.Eye._mask_to_polygon: largest external contour,
+    Douglas-Peucker to ~target_verts. (poly_str, n) or (None, 0)."""
+    import cv2
+    m = np.asarray(mask_bool).astype(np.uint8) * 255
+    contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None, 0
+    c = max(contours, key=cv2.contourArea)
+    peri = cv2.arcLength(c, True)
+    lo, hi, best = 0.001, 0.08, c
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        approx = cv2.approxPolyDP(c, mid * peri, True)
+        if len(approx) > target_verts:
+            lo = mid
+        else:
+            hi = mid
+            best = approx
+    pts = best.reshape(-1, 2)
+    return ";".join(f"{int(x)},{int(y)}" for x, y in pts), len(pts)
+
+
+def _np(t) -> np.ndarray:
+    return t.detach().cpu().numpy() if hasattr(t, "detach") else np.asarray(t)
+
+
+# ── routes ───────────────────────────────────────────────────────────────────
+@app.get("/healthz")
+def healthz():
+    ok = all(_ready.values())
+    body = {"ok": ok, "ready": dict(_ready), "role": "percept"}
+    if _boot_error:
+        body["error"] = _boot_error
+    return JSONResponse(body, status_code=200 if ok else 503)
+
+
+@app.post("/segment")
+async def segment(prompts: str = Form(...),
+                  image: Optional[UploadFile] = File(None),
+                  confidence: float = Form(0.4),
+                  polygon_verts: int = Form(16)):
+    model = _require("sam3")
+    prompt_list = [s.strip() for s in prompts.split(",") if s.strip()]
+    async with _Upload(image) as p:
+        with _lock:
+            return {"regions": _segment(model, p, prompt_list, confidence, polygon_verts)}
+
+
+def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts: int) -> list:
+    import torch
+    from PIL import Image
+    from sam3.model.sam3_image_processor import Sam3Processor
+    regions: list = []
+    try:
+        image = Image.open(str(path)).convert("RGB")
+        proc = Sam3Processor(model, confidence_threshold=confidence)
+        with torch.inference_mode():
+            state = proc.set_image(image)
+    except Exception as e:                                     # noqa: BLE001
+        _log(f"segment: setup failed ({type(e).__name__}: {str(e)[:160]})")
+        return []
+    for prompt in prompts:
+        try:
+            with torch.inference_mode():
+                proc.reset_all_prompts(state)
+                state = proc.set_text_prompt(state=state, prompt=prompt)
+                masks = _np(state["masks"])
+                boxes = _np(state["boxes"])
+                scores = _np(state["scores"])
+        except Exception as e:                                 # noqa: BLE001
+            _log(f"segment: prompt {prompt!r} failed ({type(e).__name__}: {str(e)[:120]})")
+            continue
+        for i in range(len(masks)):
+            m = masks[i]
+            if m.ndim == 3:
+                m = m[0]
+            m = m.astype(bool)
+            poly, nv = _mask_to_polygon(m, target_verts=polygon_verts)
+            x0, y0, x1, y1 = (float(v) for v in boxes[i])
+            regions.append({
+                "prompt": prompt,
+                "score": round(float(scores[i]), 4),
+                "bbox": [round(x0), round(y0), round(x1), round(y1)],
+                "area": int(m.sum()),
+                "polygon": poly,
+                "verts": nv,
+            })
+    return regions
+
+
+@app.post("/embed")
+async def embed(image: Optional[UploadFile] = File(None),
+                text: Optional[str] = Form(None)):
+    model = _require("embed")
+    if text:
+        with _lock:
+            vec = model.embed({"text": text})
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+    async with _Upload(image) as p:
+        with _lock:
+            vec = model.embed({"image": str(p)})
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+
+
+@app.post("/see_pose")
+async def see_pose(image: Optional[UploadFile] = File(None),
+                   with_keypoints: bool = Form(True)):
+    model = _require("pose")
+    async with _Upload(image) as p:
+        with _lock:
+            return _see_pose(model, p, with_keypoints)
+
+
+def _see_pose(model, path: Path, with_keypoints: bool) -> dict:
+    """Verbatim contract of iris.eye.Eye._see_pose_rtmw: skeleton PNG on black +
+    one [[x,y,c],…] list per person (133 COCO-WholeBody joints). {} on failure."""
+    import cv2
+    from rtmlib import draw_skeleton
+    try:
+        img = cv2.imread(str(path))
+        if img is None:
+            _log(f"see_pose: cv2 could not read {path}")
+            return {}
+        keypoints, scores = model(img)
+    except Exception as e:                                     # noqa: BLE001
+        _log(f"see_pose: rtmw failed ({type(e).__name__}: {str(e)[:160]})")
+        return {}
+    result: dict = {}
+    try:
+        canvas = np.zeros_like(img)
+        canvas = draw_skeleton(canvas, keypoints, scores, kpt_thr=0.3)
+        ok, buf = cv2.imencode(".png", canvas)
+        if ok:
+            result["skeleton_png_b64"] = base64.b64encode(buf.tobytes()).decode("ascii")
+    except Exception as e:                                     # noqa: BLE001
+        _log(f"see_pose: skeleton draw failed ({type(e).__name__})")
+    if with_keypoints:
+        poses = []
+        for person_kpts, person_scores in zip(keypoints, scores):
+            poses.append([[float(x), float(y), float(c)]
+                          for (x, y), c in zip(person_kpts, person_scores)])
+        if poses:
+            result["keypoints"] = poses
+    return result

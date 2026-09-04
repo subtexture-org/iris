@@ -47,7 +47,9 @@ serving renders the instant it binds; perception 503s until irisd's models are h
 """
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -133,6 +135,9 @@ def health():
                  {"sam3": False, "vl": False, "embed": False, "text": False})
     if not mlx["up"]:
         ready = {k: False for k in ready}         # a dead irisd is not ready, whatever it said last
+    from . import percept
+    if percept.spec() is not None:            # keep the roster warm; never block on it
+        threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
     return {
         "ok": True,
         "role": "door",
@@ -141,6 +146,7 @@ def health():
         "models": _last_mlx.get("models") or {},
         "ready": ready,
         "mlx": mlx,
+        "percept": percept.snapshot(),
     }
 
 
@@ -171,6 +177,50 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
         content={"unavailable": "model_server", "reason": reason, "scope": "fleet", "detail": detail},
         headers={"Retry-After": "10"},
     )
+
+
+# ── the three gazes a tailnet percept node can answer (iris.percept) ─────────────
+# Registered BEFORE the catch-all so they win. A node answering means the door
+# returns in seconds without touching irisd's thread; no node (or every node
+# failing) means the request goes to irisd verbatim, exactly as before. An
+# `image_path` request is a Mac path, so it always stays local.
+async def _gaze(gaze: str, request: Request):
+    from . import percept
+    if percept.spec() is None:
+        return await _forward(gaze, request)
+    await request.body()                          # cache it: the fallback re-reads it
+    try:
+        form = await request.form()
+    except Exception:                             # not multipart/form → irisd decides
+        return await _forward(gaze, request)
+    upload = form.get("image")
+    data = {k: v for k, v in form.multi_items() if k != "image" and isinstance(v, str)}
+    image: bytes | None = None
+    filename = "image.png"
+    if upload is not None and hasattr(upload, "read"):
+        image = await upload.read()
+        filename = getattr(upload, "filename", None) or filename
+    elif not (gaze == "embed" and data.get("text")):
+        return await _forward(gaze, request)      # image_path, or nothing to look at
+    out = await asyncio.to_thread(percept.call, gaze, image=image, filename=filename, data=data)
+    if out is None:
+        return await _forward(gaze, request)
+    return JSONResponse(out)
+
+
+@app.post("/segment")
+async def segment(request: Request):
+    return await _gaze("segment", request)
+
+
+@app.post("/embed")
+async def embed(request: Request):
+    return await _gaze("embed", request)
+
+
+@app.post("/see_pose")
+async def see_pose(request: Request):
+    return await _gaze("see_pose", request)
 
 
 @app.api_route("/{path:path}",

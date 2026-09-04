@@ -153,3 +153,17 @@ aes:
 pose:
   device: cpu         # onnxruntime device: cpu (default) | mps | cuda. CoreML EP is in the
                       # wheel as a future optimization (measure before enabling).
+
+# ── percept: the three small gazes on a tailnet CUDA node (deploy/salad-percept) ──
+# segment, embed and see_pose can be answered by a `percept` node instead of irisd's
+# main thread. Off by default; with it on, the door and the Eye try a ready node first
+# and run locally when none answers — a node coming or going changes latency, never
+# the answer. Same vectors as the Mac (verified against mlx_embeddings, 2026-09-04).
+percept:
+  enabled: false
+  tag: "tag:percept"                          # tailnet tag the nodes advertise
+  port: 8000                                  # the node's nginx allowlist
+  bin: "/opt/homebrew/bin/tailscale"          # for `tailscale status --json`
+  api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
+  timeout_s: 120                              # one gaze on one node
+  refresh_s: 20                               # how stale the node roster may be

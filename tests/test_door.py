@@ -27,8 +27,10 @@ def test_door_serves_the_render_lane_itself(monkeypatch):
     for expected in ("/render", "/upscale", "/health", "/neoforge/internal/ping",
                      "/neoforge/sdapi/v1/sd-models", "/neoforge/sdapi/v1/loras"):
         assert expected in paths, f"door must serve {expected} itself"
-    # and the gazes are NOT explicit routes here — they ride the catch-all forward
-    for gaze in ("/see", "/see_embed", "/embed", "/segment", "/generate_text", "/run"):
+    # and the MLX gazes are NOT explicit routes here — they ride the catch-all forward.
+    # (/segment, /embed, /see_pose ARE explicit since 2026-09-04: they try a tailnet
+    # percept node first and forward to irisd otherwise — tests/test_percept.py.)
+    for gaze in ("/see", "/see_embed", "/generate_text", "/run"):
         assert gaze not in paths, f"{gaze} must be forwarded, not served, by the door"
     assert "/{path:path}" in paths
 
