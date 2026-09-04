@@ -44,8 +44,18 @@ so the vectors land in the Pool's existing space — do not "improve" it.
    heredoc — `crane auth login --password-stdin` through the PTY proxy mangles the
    token (401 "incorrect username or password" with a token that works from the Mac).
    Log to `/proc/1/fd/1` as well as a file.
-6. Tag: `goodlux/salad-forge:percept-v1` — a second tag in the one private repo the
+6. Tag: `goodlux/salad-forge:percept-v1.1` — a second tag in the one private repo the
    free plan allows (tags are unlimited; repos are not).
+7. **Two pythons.** The runpod base has `/usr/bin/python3` and `/usr/local/bin/python`
+   (the one with torch). A bare `pip` in a build step installed everything on the
+   wrong one; v1 booted, joined the tailnet, and died at "No module named uvicorn"
+   on every node — invisible on Salad, which shows no container logs. Found by
+   running the image as a RunPod pod (`registry` = a saved Docker Hub credential id)
+   and reading `stream-pod-logs`. Every pip/python in the Dockerfile and entrypoint
+   is now `/usr/local/bin/python -m …`. `Dockerfile.layered` puts the fix on top of
+   v1 as one ~2 GB layer.
+8. Salad group RAM: 24 GB (`resources.memory` 24576). At 12 GB the models' CPU-side
+   load could be killed before reaching the card.
 
 ## Deploy
 
