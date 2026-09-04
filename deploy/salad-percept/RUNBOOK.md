@@ -50,8 +50,8 @@ so the vectors land in the Pool's existing space — do not "improve" it.
 ## Deploy
 
 `deploy-salad.sh` — 12 GB classes only (3060 12GB is the workhorse), low priority,
-env `TS_AUTHKEY` (tag:percept key, `~/.config/iris/ts-authkey-percept`),
-`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (`~/.config/iris/percept-api-auth`),
+env `TS_AUTHKEY` (tag:percept key, `~/.config/arke/ts-authkey-percept`),
+`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (`~/.config/arke/percept-api-auth`),
 `TS_DEBUG_MTU=1150`. Tailscale side: `tag:percept` in tagOwners and a grant
 `autogroup:member → tag:percept tcp:8000`; nothing grants `src: tag:percept`.
 
