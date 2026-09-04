@@ -65,6 +65,7 @@ import http.client as _http_client
 import json as _json
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -326,6 +327,46 @@ _render_in_flight = threading.BoundedSemaphore(_RENDER_MAX_IN_FLIGHT)
 _in_flight_n = 0
 _in_flight_lock = threading.Lock()
 
+# STALE-SLOT REAPER (2026-09-04). A slot is held for exactly as long as the HTTP call
+# to Arke; that call has a read timeout, so a slot should never outlive it. It did:
+# after an Arke restart whose old process lingered draining ghost renders, all six
+# slots stayed claimed for 47 minutes and every /render was refused with
+# reason=admission while the fleet sat idle (see M3RCUR14L day-25). Whatever kept
+# those calls from returning, admission must not depend on it: a claim older than
+# `render.slot_max_age_s` (default 1200 — past any render timeout) is released by
+# the next arrival, and the late releaser finds its claim gone and does nothing.
+_slot_claims: dict[object, float] = {}  # claim token → claimed-at (monotonic)
+_slot_local = threading.local()          # .token: this thread's live claim, if any
+# (a token, not the thread ident: idents are recycled once a thread exits, and a
+#  recycled ident would overwrite a zombie's claim and leak the semaphore count)
+
+
+def _slot_max_age() -> float:
+    return float(config.get("render", "slot_max_age_s", default=1200) or 1200)
+
+
+def _reap_stale_slots() -> int:
+    """Release every claim older than the age cap. Returns how many. Called under
+    no lock by acquire_gpu_slot; takes the counter lock itself."""
+    global _in_flight_n
+    now = time.monotonic()
+    cap = _slot_max_age()
+    with _in_flight_lock:
+        stale = [t for t, at in _slot_claims.items() if now - at > cap]
+        for t in stale:
+            _slot_claims.pop(t, None)
+            _in_flight_n = max(0, _in_flight_n - 1)
+    for t in stale:
+        try:
+            _render_in_flight.release()
+        except ValueError:                       # already at the ceiling — nothing to give back
+            pass
+    if stale:
+        print(f"  iris.render: reaped {len(stale)} admission slot(s) held > {cap:.0f}s — "
+              f"the Arke call behind each never returned; admitting new renders again",
+              file=sys.stderr)
+    return len(stale)
+
 
 def admission_state() -> dict:
     """{max_in_flight, current_in_flight} — what a 503 tells Horae so one probe
@@ -359,6 +400,7 @@ def acquire_gpu_slot(what: str = "render", *, block: bool = False,
         err.admission = admission_state()   # ceiling in the refusal — @nomia, 2026-08-29
         return err
 
+    _reap_stale_slots()
     if block:
         if not _render_in_flight.acquire(blocking=True, timeout=wait_timeout):
             raise _refuse(
@@ -368,14 +410,22 @@ def acquire_gpu_slot(what: str = "render", *, block: bool = False,
         raise _refuse(
             f"admission full — Iris holds {_RENDER_MAX_IN_FLIGHT} render(s) in flight; "
             f"{what} rejected (Pool requeues, no burn)")
+    token = object()
     with _in_flight_lock:
         _in_flight_n += 1
+        _slot_claims[token] = time.monotonic()
+    _slot_local.token = token
 
 
 def release_gpu_slot() -> None:
-    """Release the render slot claimed by acquire_gpu_slot()."""
+    """Release the render slot claimed by acquire_gpu_slot(). A claim the reaper
+    already released is not released twice."""
     global _in_flight_n
+    token = getattr(_slot_local, "token", None)
+    _slot_local.token = None
     with _in_flight_lock:
+        if token is None or _slot_claims.pop(token, None) is None:
+            return                               # reaped as stale; the slot is already free
         _in_flight_n = max(0, _in_flight_n - 1)
     _render_in_flight.release()
 

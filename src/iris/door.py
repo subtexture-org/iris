@@ -332,12 +332,45 @@ def _stop_port(port: int, label: str, drain_s: int) -> bool:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         return True
+
+    # WAIT FOR THE PROCESS, NOT THE PORT (2026-09-04). uvicorn drops its listener the
+    # instant SIGTERM lands and then keeps the process alive until every in-flight
+    # request finishes. Watching the port therefore said "free after 0s" while the
+    # old Arke lived on for an hour draining renders to nodes that no longer existed —
+    # and the door's six admission slots stayed pinned to that zombie, so every
+    # /render was refused for 47 minutes. Now: give it `drain_s` to finish real work,
+    # then SIGKILL — an in-flight request that cannot finish inside the drain is a
+    # hung one, and the caller's bounce contract already covers a lost render.
+    def _alive() -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
     for waited in range(drain_s):
+        if not _alive():
+            print(f"iris: {label} pid {pid} exited after {waited}s")
+            break
+        time.sleep(1)
+    else:
+        print(f"iris: {label} pid {pid} still draining after {drain_s}s — SIGKILL "
+              f"(whatever it was waiting on was not going to finish)", file=sys.stderr)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        for _ in range(10):
+            if not _alive():
+                break
+            time.sleep(0.5)
+    for waited in range(10):
         if _mlx._listener_pid(port) is None:
-            print(f"iris: {label} port {port} free after {waited}s")
             return True
         time.sleep(1)
-    print(f"iris: ERROR — {label} still holds :{port} after {drain_s}s", file=sys.stderr)
+    print(f"iris: ERROR — {label} still holds :{port} after SIGKILL", file=sys.stderr)
     return False
 
 
