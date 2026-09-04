@@ -1,0 +1,70 @@
+# percept on SaladCloud — build, deploy, verify
+
+Iris's three small gazes (segment = SAM3, see_pose = RTMW, embed = Qwen3-VL-Embedding-2B)
+on a 12 GB CUDA card, reached over the tailnet, in the salad-forge v2.2 node shape.
+The Mac keeps captions and compose. Read arke/deploy/salad/RUNBOOK.md first — every
+trap there (quota, pending groups, merge-patch env replacement, TS_DEBUG_MTU, kaniko
+rules) applies here unchanged.
+
+## What is in the image
+
+| piece | source | VRAM |
+|---|---|---|
+| SAM3 image model | `sam3.pt` — facebook/sam3 (gated) or a mirror with the same sha256; `fetch-models.sh` refuses any other bytes | 3.4 GB |
+| RTMW-x-l whole-body pose + YOLOX-m | rtmlib's own download, cached at build | < 1 GB |
+| Qwen3-VL-Embedding-2B (bf16) | Qwen/Qwen3-VL-Embedding-2B | 4.0 GB |
+
+All three hot: 9.2 GB used on the card, 16 s from process start. Image: ~17.5 GB
+(the runpod/pytorch base is most of it).
+
+Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
+embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment
+boxes IoU 0.96–0.998. The embed path is a transliteration of mlx_embeddings' qwen3_vl
+so the vectors land in the Pool's existing space — do not "improve" it.
+
+## Build (RunPod pod, bare kaniko)
+
+1. Pod: `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`, a GPU with **CUDA 12.x on
+   the host** — pass `allowedCudaVersions: ["12.4","12.6","12.8","12.9"]` on the REST
+   create (the MCP tool cannot). 2026-09-04: two community 4090 hosts on driver
+   580.178 / CUDA 13.0 failed `cuInit` outright (error 999); a secure US-NC-1 4090
+   never left "creating". A community 3090 on driver 550 worked. 150 GB disk.
+2. Ship this directory to `/workspace/ctx` (the ssh proxy needs a PTY; pipe a
+   base64 heredoc through `ssh -tt`, `stty -echo` first for anything large).
+3. `HF_TOKEN=<token> CTX=/workspace/ctx ./fetch-models.sh` — Qwen, rtmlib, then
+   SAM3 with the sha256 check. `hf download` 1.30 treats `--exclude` patterns as
+   filenames; the script does not use it.
+4. Test before building: `pip install` the Dockerfile's list, start
+   `uvicorn app:app --port 7862` with `SAM3_CHECKPOINT`, `HF_HOME`, `HF_HUB_OFFLINE=1`,
+   `XDG_CACHE_HOME` pointed at the ctx models, and run the three gazes against the
+   Mac's answers (the compare script lives in the day-25 session scratch; rebuild it
+   from the table above if lost). Port 7861 is taken by the base image's nginx.
+5. `/kaniko/executor … --no-push --tar-path=/workspace/percept-v1.tar` (build-tar
+   shape, ~25 min), then `crane push` with a docker config written from a base64
+   heredoc — `crane auth login --password-stdin` through the PTY proxy mangles the
+   token (401 "incorrect username or password" with a token that works from the Mac).
+   Log to `/proc/1/fd/1` as well as a file.
+6. Tag: `goodlux/salad-forge:percept-v1` — a second tag in the one private repo the
+   free plan allows (tags are unlimited; repos are not).
+
+## Deploy
+
+`deploy-salad.sh` — 12 GB classes only (3060 12GB is the workhorse), low priority,
+env `TS_AUTHKEY` (tag:percept key, `~/.config/iris/ts-authkey-percept`),
+`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (`~/.config/iris/percept-api-auth`),
+`TS_DEBUG_MTU=1150`. Tailscale side: `tag:percept` in tagOwners and a grant
+`autogroup:member → tag:percept tcp:8000`; nothing grants `src: tag:percept`.
+
+Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
+`api_auth`, `timeout_s`, `refresh_s`). The door's `/health` shows `.percept`
+(roster, ready, errors). With no node ready every gaze runs locally as before.
+
+## Verify
+
+- `curl http://<node>:8000/healthz` → `{"ok":true,"ready":{"pose":true,"sam3":true,"embed":true}}`
+- `curl -u iris:<secret> -F image=@x.png -F prompts=woman http://<node>:8000/segment`
+- `curl -s localhost:1215/health | jq .percept` → the node listed under `ready`
+- `curl -F image=@x.png localhost:1215/embed` — answered by the node; check the
+  door's log for `iris.percept: +percept-…` and that irisd's log did NOT run it.
+- Only `/segment`, `/embed`, `/see_pose` (POST, auth) and `/healthz` (GET) exist on
+  :8000; everything else is 404.
