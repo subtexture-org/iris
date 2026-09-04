@@ -229,7 +229,13 @@ def _mask_to_polygon(mask_bool: np.ndarray, target_verts: int = 16):
 
 
 def _np(t) -> np.ndarray:
-    return t.detach().cpu().numpy() if hasattr(t, "detach") else np.asarray(t)
+    """A tensor (bf16 under autocast, bool masks) → numpy; numpy has no bf16."""
+    if not hasattr(t, "detach"):
+        return np.asarray(t)
+    t = t.detach()
+    if t.is_floating_point():
+        t = t.float()
+    return t.cpu().numpy()
 
 
 # ── routes ───────────────────────────────────────────────────────────────────
@@ -259,17 +265,21 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
     from PIL import Image
     from sam3.model.sam3_image_processor import Sam3Processor
     regions: list = []
+    # bf16 autocast, as in Meta's own example: the checkpoint's heads are bf16 and the
+    # image tower's inputs arrive fp32 — without autocast set_image dies on
+    # "mat1 and mat2 must have the same dtype" (found on the build pod, 2026-09-04).
+    autocast = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     try:
         image = Image.open(str(path)).convert("RGB")
         proc = Sam3Processor(model, confidence_threshold=confidence)
-        with torch.inference_mode():
+        with torch.inference_mode(), autocast:
             state = proc.set_image(image)
     except Exception as e:                                     # noqa: BLE001
         _log(f"segment: setup failed ({type(e).__name__}: {str(e)[:160]})")
         return []
     for prompt in prompts:
         try:
-            with torch.inference_mode():
+            with torch.inference_mode(), autocast:
                 proc.reset_all_prompts(state)
                 state = proc.set_text_prompt(state=state, prompt=prompt)
                 masks = _np(state["masks"])
