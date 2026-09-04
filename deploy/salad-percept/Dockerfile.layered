@@ -1,8 +1,7 @@
-# percept v1.1 — layered on percept-v1 (models, apt, tailscale already baked): only
-# the Python packages, installed into THE interpreter the entrypoint runs, plus the
-# fixed entrypoint. percept-v1 shipped with every package on the wrong python — the
-# runpod base carries two — and every node died at "No module named uvicorn".
-FROM docker.io/goodlux/salad-forge:percept-v1
+# percept v1.2 — layered on v1.1: only the entrypoint changes (htpasswd readable by
+# nginx's workers). v1.1 fixed the interpreter (v1 died at "No module named uvicorn");
+# v1.2 fixes the 500 on every credentialed route.
+FROM docker.io/goodlux/salad-forge:percept-v1.1
 ARG SAM3_REF=main
 RUN /usr/local/bin/python -m pip install --no-cache-dir \
         "fastapi>=0.115" "uvicorn[standard]>=0.30" python-multipart pillow numpy \
