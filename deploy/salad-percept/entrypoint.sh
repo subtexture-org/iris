@@ -57,4 +57,4 @@ nginx -c /etc/nginx/percept.conf -g 'daemon off;' &
 # ── the app, loopback only ───────────────────────────────────────────────────
 cd /app/percept
 echo "launching percept on 127.0.0.1:7870"
-exec python -m uvicorn app:app --host 127.0.0.1 --port 7870 --workers 1 --log-level info
+exec /usr/local/bin/python -m uvicorn app:app --host 127.0.0.1 --port 7870 --workers 1 --log-level info

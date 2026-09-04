@@ -23,12 +23,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -m 0755 /tmp/tailscale_${TAILSCALE_VERSION}_amd64/tailscaled /usr/local/bin/tailscaled \
     && rm -rf /tmp/tailscale_* /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir \
+# /usr/local/bin/python explicitly: the runpod base has TWO interpreters and a bare
+# `pip` in a build step landed everything on the one the entrypoint does not run
+# ("/usr/local/bin/python: No module named uvicorn", percept-v1, 2026-09-04).
+RUN /usr/local/bin/python -m pip install --no-cache-dir \
         "fastapi>=0.115" "uvicorn[standard]>=0.30" python-multipart pillow numpy \
         opencv-python-headless "rtmlib>=0.0.15" "onnxruntime-gpu>=1.20" \
         "transformers>=4.57,<5" "huggingface_hub<1.0" "qwen-vl-utils>=0.0.14" accelerate einops pycocotools \
-    && pip install --no-cache-dir "git+https://github.com/facebookresearch/sam3.git@${SAM3_REF}" \
-    && python -c "import sam3.model_builder, sam3.model.sam3_image_processor, rtmlib, transformers, onnxruntime; print('ort providers', onnxruntime.get_available_providers())"
+    && /usr/local/bin/python -m pip install --no-cache-dir "git+https://github.com/facebookresearch/sam3.git@${SAM3_REF}" \
+    && /usr/local/bin/python -c "import sam3.model_builder, sam3.model.sam3_image_processor, rtmlib, transformers, onnxruntime; print('ort providers', onnxruntime.get_available_providers())"
 # (einops + pycocotools: sam3 imports them and does not declare them; huggingface_hub<1.0: transformers 4.x
 #  refuses the 1.x client — both found the hard way on the build pod, 2026-09-04)
 
