@@ -16,7 +16,7 @@ Config (iris.yml):
       model: qwen/qwen3.8-27b
       aci_verified: true
       thinking: false       # Qwen 3.8 reasons for minutes unless told not to
-      max_side: 1536        # images re-encoded as JPEG, long side capped, before the wire
+      max_side: 0           # images go as JPEG at their own size; a cap only if someone asks
       jpeg_quality: 90
       timeout_s: 180
 """
@@ -56,18 +56,20 @@ class PhalaError(RuntimeError):
 
 
 def _prepare_image(image: bytes, s: dict) -> tuple[bytes, str]:
-    """Re-encode for the wire: RGB JPEG, long side capped. A 1.8 MB PNG (2.4 MB as
-    base64) timed out at Phala after 200 s; the same picture as a 300 KB JPEG came
-    back in 37 s (2026-09-05). Captions do not care about PNG-exact pixels."""
+    """Re-encode for the wire as an RGB JPEG at the image's OWN size. A 1.8 MB PNG
+    (2.4 MB as base64) timed out at Phala after 200 s; the same picture as a 300 KB
+    JPEG came back in 37 s (2026-09-05). Nothing is resized: Rob, same day, "I didn't
+    ask you to resize the image" — `max_side` exists only for the day someone asks,
+    and is off (0) by default."""
     import io
     from PIL import Image
-    max_side = int(s.get("max_side", 1536) or 1536)
+    max_side = int(s.get("max_side", 0) or 0)
     quality = int(s.get("jpeg_quality", 90) or 90)
     try:
         im = Image.open(io.BytesIO(image)).convert("RGB")
     except Exception as e:                                  # noqa: BLE001
         raise PhalaError(f"unreadable image: {type(e).__name__}") from e
-    if max(im.size) > max_side:
+    if max_side and max(im.size) > max_side:
         im.thumbnail((max_side, max_side))
     buf = io.BytesIO()
     im.save(buf, format="JPEG", quality=quality, optimize=True)

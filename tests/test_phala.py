@@ -53,7 +53,7 @@ def test_complete_sends_the_snippets_body_with_a_capped_jpeg(monkeypatch):
     content = body["messages"][0]["content"]
     assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     sent = Image.open(io.BytesIO(base64.b64decode(content[0]["image_url"]["url"].split(",", 1)[1])))
-    assert max(sent.size) == 1536 and sent.format == "JPEG"             # re-encoded and capped before the wire
+    assert sent.size == (2000, 1200) and sent.format == "JPEG"          # re-encoded, NOT resized
     assert content[1]["text"] == "describe"
 
 
