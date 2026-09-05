@@ -348,7 +348,7 @@ async def percept_pose(image: UploadFile | None = File(None),
                                data={"with_keypoints": "true" if with_keypoints else "false"})
 
 
-@app.get("/percept/health", tags=["percept"], summary="The perception nodes the door can see")
+@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad nodes (segment/embed/pose) and Phala (ask)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
     depth per model on each ready node (one 2 s probe each)."""
@@ -365,13 +365,17 @@ def percept_health():
                 queues[name] = (r.json().get("queue") if r.status_code == 200 else None)
             except Exception:                            # noqa: BLE001
                 queues[name] = None
-    return snap | {"queues": queues}
+    from . import phala
+    return snap | {"queues": queues, "caption": phala.health()}
 
 
-# ── /phala/*: caption and VL on Phala's confidential inference, and ONLY there ─────
+# ── /percept/caption: image + the caller's prompt, answered by Phala's attested Qwen ─
 # Rob, 2026-09-05: "make a passthrough … for the captioning on Pan, same router
-# setup." Same law as /percept/*: these never touch irisd, the local /see and /vl
-# never touch Phala. /phala/see answers with the local /see body (iris.phala).
+# setup." Pan brings its own prompt, so there is one route and no fixed prompt of
+# ours. Same law as the rest of /percept/*: never irisd, the local routes never use
+# Phala. Phala is stateless — every request is a fresh completion with the image
+# resent — so several questions in ONE prompt is the cheap way; `prompts` (a JSON
+# list) is the convenient way and costs one completion per entry.
 async def _read_image(image: UploadFile | None, image_path: str | None):
     if image is not None:
         return await image.read(), (image.filename or "image.png"), None
@@ -383,50 +387,46 @@ async def _read_image(image: UploadFile | None, image_path: str | None):
     return None, None, JSONResponse(status_code=400, content={"detail": "image (upload) or image_path required"})
 
 
-def _phala_unavailable(e) -> JSONResponse:
-    return JSONResponse(status_code=503, headers={"Retry-After": "10"},
-                        content={"unavailable": "phala", "reason": "backend_down", "scope": "fleet",
-                                 "detail": str(e)[:300]})
-
-
-@app.post("/phala/see", tags=["phala"], summary="Caption on Phala (Qwen 3.8 27B, attested) — the local /see body")
-async def phala_see(image: UploadFile | None = File(None),
-                    image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                    max_tokens: int = Form(460)):
-    """{"caption", "<model>Caption", "sceneObjects", "scene*"…, "model", "provider": "phala"} —
-    the Eye's own prompt and parse, answered by Phala. {} when the model saw nothing usable."""
+@app.post("/percept/caption", tags=["percept"], summary="Caption or question an image on Phala's attested Qwen 3.8 27B")
+async def percept_caption(image: UploadFile | None = File(None),
+                      image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                      prompt: str | None = Form(None, description="one question or instruction"),
+                      prompts: str | None = Form(None, description='JSON list of prompts — one completion each, image resent each time'),
+                      max_tokens: int = Form(460),
+                      temperature: float | None = Form(None, description="default 0.7 with thinking off, 1.0 with it on (Qwen's card)"),
+                      thinking: bool = Form(False, description="let the model reason first — slower (minutes), better on counting / small text / multi-step")):
+    """{"text": …, "model": …, "provider": "phala"} for `prompt`; {"answers": [{"prompt", "text"}…], …}
+    for `prompts`. Plain text out — the caller owns the prompt and the parse. Phala keeps
+    nothing between requests: the image is resent for every prompt in `prompts`."""
+    import json as _json
     from . import phala
     png, name, err = await _read_image(image, image_path)
     if err is not None:
         return err
+    asks: list[str]
+    if prompts:
+        try:
+            asks = [str(x) for x in _json.loads(prompts)]
+            if not asks or not isinstance(_json.loads(prompts), list):
+                raise ValueError
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "prompts must be a non-empty JSON list of strings"})
+    elif prompt:
+        asks = [prompt]
+    else:
+        return JSONResponse(status_code=400, content={"detail": "prompt or prompts required"})
     try:
-        return JSONResponse(await asyncio.to_thread(phala.see, png, name, max_tokens))
+        outs = [await asyncio.to_thread(phala.vl, png, q, name, max_tokens=max_tokens,
+                                        temperature=temperature, thinking=thinking)
+                for q in asks]
     except phala.PhalaError as e:
-        return _phala_unavailable(e)
-
-
-@app.post("/phala/vl", tags=["phala"], summary="Image + your prompt on Phala — the local /vl body")
-async def phala_vl(prompt: str = Form(...),
-                   image: UploadFile | None = File(None),
-                   image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                   max_tokens: int = Form(320),
-                   temperature: float = Form(0.3)):
-    """{"text", "model", "provider": "phala"} — no parsing; the caller owns the prompt."""
-    from . import phala
-    png, name, err = await _read_image(image, image_path)
-    if err is not None:
-        return err
-    try:
-        return JSONResponse(await asyncio.to_thread(phala.vl, png, prompt, name,
-                                                    max_tokens=max_tokens, temperature=temperature))
-    except phala.PhalaError as e:
-        return _phala_unavailable(e)
-
-
-@app.get("/phala/health", tags=["phala"], summary="Phala config, key, reachability")
-def phala_health():
-    from . import phala
-    return phala.health()
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                            content={"unavailable": "phala", "reason": "backend_down", "scope": "fleet",
+                                     "detail": str(e)[:300]})
+    if prompts:
+        return JSONResponse({"answers": [{"prompt": q, "text": o["text"]} for q, o in zip(asks, outs)],
+                             "model": outs[0]["model"], "provider": "phala"})
+    return JSONResponse(outs[0])
 
 
 @app.api_route("/{path:path}",

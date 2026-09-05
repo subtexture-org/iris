@@ -33,34 +33,28 @@ def _phala_answers(monkeypatch, text, *, capture=None):
     monkeypatch.setattr(httpx, "post", fake_post)
 
 
-def test_see_uses_the_eyes_prompt_and_returns_the_local_see_body(monkeypatch):
+def test_complete_sends_the_snippets_body_with_a_capped_jpeg(monkeypatch):
     from iris import phala
-    from iris.eye import Eye
-    seen = []
-    _phala_answers(monkeypatch,
-                   "<think>hmm</think>A woman in a red coat on a rainy street, photo, soft light.\n"
-                   "OBJECTS: woman, coat, street, umbrella\nSCENE:\nsceneMood: melancholy\n",
-                   capture=seen)
-    import io
+    import io, base64
     from PIL import Image
-    buf = io.BytesIO(); Image.new("RGB", (2000, 1200), "red").save(buf, format="PNG"); png = buf.getvalue()
-    out = phala.see(png, "a.png")
-    assert out["caption"].startswith("A woman in a red coat")
-    assert out["sceneObjects"] == ["woman", "coat", "street", "umbrella"]
-    assert out["provider"] == "phala" and out["model"] == "qwen/qwen3.8-27b"
+    seen = []
+    _phala_answers(monkeypatch, "  a green woman and a dragon  ", capture=seen)
+    buf = io.BytesIO(); Image.new("RGB", (2000, 1200), "red").save(buf, format="PNG")
+    out = phala.vl(buf.getvalue(), "describe", "a.png")
+    assert out == {"text": "a green woman and a dragon", "model": "qwen/qwen3.8-27b", "provider": "phala"}
     url, kw = seen[0]
     assert url == "https://inference.phala.com/v1/chat/completions"
     body = kw["json"]
     assert body["model"] == "qwen/qwen3.8-27b"
-    assert body["provider"] == {"aci_verified": True}          # the snippet's extra_body
+    assert body["provider"] == {"aci_verified": True}                    # the snippet's extra_body
     assert body["chat_template_kwargs"] == {"enable_thinking": False}   # or Qwen reasons for minutes
+    assert body["temperature"] == 0.7 and body["top_p"] == 0.8            # Qwen's non-thinking defaults
     assert kw["headers"]["Authorization"] == "Bearer k-test"
     content = body["messages"][0]["content"]
     assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    import base64
     sent = Image.open(io.BytesIO(base64.b64decode(content[0]["image_url"]["url"].split(",", 1)[1])))
-    assert max(sent.size) == 1536 and sent.format == "JPEG"     # re-encoded and capped before the wire
-    assert content[1]["text"] == Eye._SEE_PROMPT                   # the Mac's own prompt, verbatim
+    assert max(sent.size) == 1536 and sent.format == "JPEG"             # re-encoded and capped before the wire
+    assert content[1]["text"] == "describe"
 
 
 def test_vl_returns_text_and_model(monkeypatch):
@@ -87,24 +81,25 @@ def test_errors_become_phala_error_with_status(monkeypatch):
     assert "no Phala API key" in str(ex.value)
 
 
-def test_door_phala_routes_never_touch_irisd_and_503_when_down(monkeypatch):
+def test_percept_caption_one_prompt_or_many_never_irisd_and_503_when_down(monkeypatch):
     from iris import door, phala
     from fastapi.testclient import TestClient
-    monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")   # irisd "dead": a forward would 503 backend_down with 'irisd' in detail
+    monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
     calls = []
-    monkeypatch.setattr(phala, "see", lambda png, name, max_tokens: (calls.append(("see", png, name)) or {"caption": "x"}))
-    monkeypatch.setattr(phala, "vl", lambda png, prompt, name, **kw: (calls.append(("vl", prompt)) or {"text": "y", "model": "m", "provider": "phala"}))
+    monkeypatch.setattr(phala, "vl", lambda png, prompt, name, **kw: (calls.append(prompt) or {"text": f"A:{prompt}", "model": "m", "provider": "phala"}))
     c = TestClient(door.app)
-    assert c.post("/phala/see", files={"image": ("a.png", b"PNG")}).json() == {"caption": "x"}
-    assert c.post("/phala/vl", data={"prompt": "what?"}, files={"image": ("a.png", b"PNG")}).json()["text"] == "y"
-    assert calls == [("see", b"PNG", "a.png"), ("vl", "what?")]
-    # local /see still goes to irisd (dead here → the door's own 503 naming irisd)
+    r = c.post("/percept/caption", data={"prompt": "what?"}, files={"image": ("a.png", b"PNG")})
+    assert r.status_code == 200 and r.json()["text"] == "A:what?"
+    r = c.post("/percept/caption", data={"prompts": '["one", "two"]'}, files={"image": ("a.png", b"PNG")})
+    assert r.json()["answers"] == [{"prompt": "one", "text": "A:one"}, {"prompt": "two", "text": "A:two"}]
+    assert calls == ["what?", "one", "two"]
+    assert c.post("/percept/caption", files={"image": ("a.png", b"PNG")}).status_code == 400
+    assert c.post("/percept/caption", data={"prompts": "not json"}, files={"image": ("a.png", b"PNG")}).status_code == 400
+    # the local /see still goes to irisd (dead here → 503 naming irisd), untouched by any of this
     r = c.post("/see", files={"image": ("a.png", b"PNG")})
     assert r.status_code == 503 and "irisd" in r.json()["detail"]
-    # Phala down → 503 backend_down naming phala, never a fallback
     def boom(*a, **k):
         raise phala.PhalaError("phala HTTP 502: bad", status=502)
-    monkeypatch.setattr(phala, "see", boom)
-    r = c.post("/phala/see", files={"image": ("a.png", b"PNG")})
+    monkeypatch.setattr(phala, "vl", boom)
+    r = c.post("/percept/caption", data={"prompt": "x"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 503 and r.json()["unavailable"] == "phala" and r.json()["reason"] == "backend_down"
-    assert c.post("/phala/see").status_code == 400

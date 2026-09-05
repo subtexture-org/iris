@@ -170,9 +170,9 @@ percept:
   max_queue: 1                                # send a gaze only to a node with fewer than this many waiting for that model; else run it here
 
 # ── phala: caption + VL on Phala's confidential inference (Qwen 3.8 27B, attested) ──
-# Served ONLY at /phala/see, /phala/vl (+ /phala/health) on the door — for callers
-# that must not touch the Mac's models (Pan, 2026-09-05). The local /see and /vl
-# never use Phala. /phala/see answers with the local /see body. Key lives in the one
+# Served ONLY at /percept/caption on the door (image + the caller's prompt → text) — for
+# callers that must not touch the Mac's models (Pan, 2026-09-05). The local /see and
+# /vl never use Phala. /percept/health shows it under "caption". Key lives in the one
 # credentials directory, ~/.config/arke/.
 phala:
   enabled: false

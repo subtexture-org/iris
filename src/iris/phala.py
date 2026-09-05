@@ -2,16 +2,11 @@
 that must not touch the Mac's models.
 
 Rob, 2026-09-05: "make a passthrough for this … for the captioning on Pan, same
-router setup." Same rule as iris.percept: its own routes on the door (/phala/see,
-/phala/vl, /phala/health), never a fallback to irisd, never used by the local
-routes. Phala speaks the OpenAI chat-completions API; the model is Qwen 3.8 27B
+router setup." One route on the door, /percept/ask — Pan brings its own prompt —
+next to the Salad gazes under the same prefix; never a fallback to irisd, never
+used by the local routes. Phala speaks the OpenAI chat-completions API; the model is Qwen 3.8 27B
 running in an attested enclave, asked for with `provider: {"aci_verified": true}`
 in the body (their extra_body) so an unverified host is refused, not silently used.
-
-/phala/see returns the SAME body as the local /see — the Eye's own caption prompt,
-its own split of caption / OBJECTS / SCENE, its own field names — so a Moment
-captioned here is indistinguishable in shape from one captioned on the Mac; only
-the model-keyed caption field names the model.
 
 Config (iris.yml):
     phala:
@@ -85,7 +80,8 @@ def _data_url(image: bytes, filename: str, s: dict | None = None) -> str:
 
 
 def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.png",
-             max_tokens: int = 460, temperature: float | None = None) -> dict:
+             max_tokens: int = 460, temperature: float | None = None,
+             thinking: bool | None = None) -> dict:
     """One chat completion. Returns {"text": <assistant text>, "model": <model>,
     "id": <phala completion id>}. Raises PhalaError on anything but a 200 with a
     choice in it."""
@@ -104,14 +100,16 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
         "messages": [{"role": "user", "content": content}],
         "max_tokens": int(max_tokens),
     }
-    if temperature is not None:
-        body["temperature"] = float(temperature)
+    think = bool(s.get("thinking", False)) if thinking is None else bool(thinking)
+    # Qwen3.8's card: thinking → temperature 1.0 / top_p 0.95; non-thinking → 0.7 / 0.80.
+    body["temperature"] = float(temperature) if temperature is not None else (1.0 if think else 0.7)
+    body["top_p"] = 0.95 if think else 0.8
     if s.get("aci_verified", True):
         body["provider"] = {"aci_verified": True}          # the snippet's extra_body, inline
-    if not s.get("thinking", False):
-        # Qwen 3.8 thinks by default and Phala's template ignores the /no_think line the
-        # Mac's prompt carries: 160 s for one caption, most of it reasoning tokens
-        # (2026-09-05). The template kwarg turns it off: 20 s, 0 reasoning tokens.
+    if not think:
+        # Qwen 3.8 thinks by default and Phala's template ignores a /no_think line in the
+        # prompt: 160 s for one caption, most of it reasoning tokens (2026-09-05). The
+        # template kwarg turns it off: ~35 s, 0 reasoning tokens.
         body["chat_template_kwargs"] = {"enable_thinking": False}
     url = str(s.get("base_url") or "https://inference.phala.com/v1").rstrip("/") + "/chat/completions"
     timeout = float(s.get("timeout_s", 180) or 180)
@@ -130,34 +128,13 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
     return {"text": text, "model": str(doc.get("model") or body["model"]), "id": doc.get("id")}
 
 
-def see(image: bytes, filename: str = "image.png", max_tokens: int = 460) -> dict:
-    """The local /see contract, answered by Phala: the Eye's own prompt, the Eye's own
-    parse — {caption, <model>Caption, sceneObjects, scene*…}. {} when the model
-    returned nothing usable (the local route's 'un-seeable' shape)."""
-    from .eye import Eye, _caption_fields, _strip_think
-    out = complete(Eye._SEE_PROMPT, image=image, filename=filename, max_tokens=max_tokens)
-    raw = _strip_think(out["text"]).strip()
-    if not raw:
-        return {}
-    seen, objects = Eye._split_seen_and_objects(raw)
-    if not seen.strip():
-        return {}
-    fields = _caption_fields(seen, out["model"])
-    if objects:
-        fields["sceneObjects"] = objects
-    fields.update(Eye._parse_scene_tags(raw))
-    fields["model"] = out["model"]
-    fields["provider"] = "phala"
-    return fields
-
-
 def vl(image: bytes, prompt: str, filename: str = "image.png", *, max_tokens: int = 320,
-       temperature: float = 0.3) -> dict:
-    """The local /vl contract, answered by Phala: {"text", "model"} — the caller owns
-    the prompt and the parse."""
+       temperature: float | None = None, thinking: bool | None = None) -> dict:
+    """Image + the caller's prompt → {"text", "model", "provider"}. No parsing; the caller
+    owns the prompt. `thinking` per request overrides the config default."""
     from .eye import _strip_think
     out = complete(prompt, image=image, filename=filename, max_tokens=max_tokens,
-                   temperature=temperature)
+                   temperature=temperature, thinking=thinking)
     return {"text": _strip_think(out["text"]).strip(), "model": out["model"], "provider": "phala"}
 
 
