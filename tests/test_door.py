@@ -145,3 +145,23 @@ def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
     exc2 = RenderUnavailableError("y")
     body2 = json.loads(asyncio.run(server._render_unavailable_handler(None, exc2)).body)
     assert body2["reason"] == "backend_down" and body2["scope"] == "fleet"
+
+
+def test_alarm_shouts_on_two_misses_repeats_every_minute_and_says_back():
+    """Rob, 2026-09-05: 'I want them to fail loudly.' The alarm never restarts anything;
+    it crosses the strike line, shouts, repeats while down, and says when it is back."""
+    from iris.door import _Alarm
+    a = _Alarm(strikes=2, repeat_s=60)
+    assert a.observe("irisd", True, 0) is None
+    assert a.observe("irisd", False, 15) is None          # one miss: a blip
+    assert a.observe("irisd", False, 30) == "down"        # two: shout
+    assert a.down_now() == ["irisd"]
+    assert "irisd DOWN since" in a.text()
+    assert a.observe("irisd", False, 45) is None          # standing alarm, not due
+    assert a.observe("irisd", False, 91) == "repeat"      # a minute later: shout again
+    assert a.observe("irisd", True, 106) == "back"        # recovered: say so once
+    assert a.down_now() == [] and a.text() == ""
+    assert a.observe("irisd", False, 121) is None         # one miss after recovery: a blip again
+    # two siblings are tracked apart
+    assert a.observe("arke", False, 121) is None and a.observe("arke", False, 136) == "down"
+    assert a.down_now() == ["arke"]

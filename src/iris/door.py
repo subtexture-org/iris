@@ -138,9 +138,15 @@ def health():
     from . import percept
     if percept.spec() is not None:            # keep the roster warm; never block on it
         threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
-    return {
-        "ok": True,
+    down = _alarm.down_now()
+    body = {
+        "ok": not down,
         "role": "door",
+    }
+    if down:
+        body["alarm"] = _alarm.text()
+        body["down"] = sorted(down)
+    return body | {
         "config_source": config.source(),
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
         "models": _last_mlx.get("models") or {},
@@ -148,6 +154,105 @@ def health():
         "mlx": mlx,
         "percept": percept.snapshot(),
     }
+
+
+# ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
+# Rob, 2026-09-05, after irisd died overnight with a clean log and the door kept
+# answering ok:true for eight hours: "I want them to fail loudly." No launchd, no
+# keeper, no automatic respawn — the door's job is to make the failure impossible to
+# miss: /health goes ok:false with `alarm` and `down`, a banner lands in the door's
+# log every minute for as long as it lasts, and macOS gets a notification on the way
+# down and on the way back. Putting it back is a human's decision (`irisd start`).
+_ALARM_TICK_S = 15.0
+_ALARM_STRIKES = 2          # two consecutive misses (30 s) before it is a failure, not a blip
+_ALARM_REPEAT_S = 60.0
+
+
+class _Alarm:
+    """State for one door: which managed siblings are down and since when. The
+    decision half is pure (observe/text) so it can be tested with a fake clock."""
+
+    def __init__(self, *, strikes: int = _ALARM_STRIKES, repeat_s: float = _ALARM_REPEAT_S):
+        self.strikes, self.repeat_s = strikes, repeat_s
+        self.misses: dict[str, int] = {}
+        self.since: dict[str, float] = {}
+        self.last_shout: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def observe(self, name: str, up: bool, now: float) -> str | None:
+        """One reading. Returns 'down' the moment a sibling crosses the strike line,
+        'repeat' when a standing alarm is due another shout, 'back' when it
+        recovers, else None."""
+        with self._lock:
+            if up:
+                self.misses[name] = 0
+                if name in self.since:
+                    del self.since[name]
+                    self.last_shout.pop(name, None)
+                    return "back"
+                return None
+            self.misses[name] = self.misses.get(name, 0) + 1
+            if self.misses[name] < self.strikes:
+                return None
+            if name not in self.since:
+                self.since[name] = now
+                self.last_shout[name] = now
+                return "down"
+            if now - self.last_shout.get(name, 0) >= self.repeat_s:
+                self.last_shout[name] = now
+                return "repeat"
+            return None
+
+    def down_now(self) -> list[str]:
+        with self._lock:
+            return list(self.since)
+
+    def text(self) -> str:
+        with self._lock:
+            parts = [f"{n} DOWN since {time.strftime('%H:%M:%SZ', time.gmtime(t))} "
+                     f"({time.time() - t:.0f}s)" for n, t in self.since.items()]
+        return "; ".join(parts) or ""
+
+
+_alarm = _Alarm()
+
+
+def _shout(kind: str, name: str, port: int) -> None:
+    stamp = time.strftime("%H:%M:%SZ", time.gmtime())
+    if kind == "back":
+        msg = f"{name} is back on :{port}"
+        print(f"  iris.alarm: {stamp} {msg}", file=sys.stderr)
+    else:
+        msg = f"{name} is NOT listening on :{port} — {_alarm.text()}. Nothing restarts it: `{name} start`"
+        print("\n" + "!" * 78 + f"\n  iris.alarm: {stamp} {msg}\n" + "!" * 78 + "\n", file=sys.stderr)
+    if kind in ("down", "back"):
+        try:
+            import subprocess
+            subprocess.Popen(["osascript", "-e",
+                              f'display notification "{msg}" with title "Iris" sound name "Basso"'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:                                # noqa: BLE001 — a notification is a courtesy
+            pass
+
+
+def _alarm_loop() -> None:
+    while True:
+        time.sleep(_ALARM_TICK_S)
+        now = time.time()
+        try:
+            if _irisd_cmd() is not None:
+                port = _mlx_port()
+                kind = _alarm.observe("irisd", _mlx._listener_pid(port) is not None, now)
+                if kind:
+                    _shout(kind, "irisd", port)
+            managed = _mlx._managed_arke()
+            if managed:
+                kind = _alarm.observe("arke", _mlx._listener_pid(managed[1]) is not None, now)
+                if kind:
+                    _shout(kind, "arke", managed[1])
+        except Exception as ex:                          # noqa: BLE001 — the alarm never dies
+            print(f"  iris.alarm: check failed ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
 
 
 # ── the forward: everything not claimed above goes to irisd verbatim ────────────
@@ -291,7 +396,9 @@ def _ensure_irisd() -> None:
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
     the recipe warm so a bare {prompt} render fills from the forge's own defaults.
-    Every step best-effort — the door serves the moment it binds."""
+    Every step best-effort — the door serves the moment it binds. Then the alarm
+    thread watches both siblings for the life of the door — and only shouts."""
+    threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
     try:
         _mlx._ensure_arke()
     except Exception as ex:
