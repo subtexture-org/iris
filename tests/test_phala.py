@@ -41,7 +41,10 @@ def test_see_uses_the_eyes_prompt_and_returns_the_local_see_body(monkeypatch):
                    "<think>hmm</think>A woman in a red coat on a rainy street, photo, soft light.\n"
                    "OBJECTS: woman, coat, street, umbrella\nSCENE:\nsceneMood: melancholy\n",
                    capture=seen)
-    out = phala.see(b"PNG", "a.png")
+    import io
+    from PIL import Image
+    buf = io.BytesIO(); Image.new("RGB", (2000, 1200), "red").save(buf, format="PNG"); png = buf.getvalue()
+    out = phala.see(png, "a.png")
     assert out["caption"].startswith("A woman in a red coat")
     assert out["sceneObjects"] == ["woman", "coat", "street", "umbrella"]
     assert out["provider"] == "phala" and out["model"] == "qwen/qwen3.8-27b"
@@ -53,14 +56,20 @@ def test_see_uses_the_eyes_prompt_and_returns_the_local_see_body(monkeypatch):
     assert body["chat_template_kwargs"] == {"enable_thinking": False}   # or Qwen reasons for minutes
     assert kw["headers"]["Authorization"] == "Bearer k-test"
     content = body["messages"][0]["content"]
-    assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    import base64
+    sent = Image.open(io.BytesIO(base64.b64decode(content[0]["image_url"]["url"].split(",", 1)[1])))
+    assert max(sent.size) == 1536 and sent.format == "JPEG"     # re-encoded and capped before the wire
     assert content[1]["text"] == Eye._SEE_PROMPT                   # the Mac's own prompt, verbatim
 
 
 def test_vl_returns_text_and_model(monkeypatch):
     from iris import phala
     _phala_answers(monkeypatch, "  a red cube  ")
-    assert phala.vl(b"PNG", "what is this?", "a.png") == {"text": "a red cube", "model": "qwen/qwen3.8-27b", "provider": "phala"}
+    import io
+    from PIL import Image
+    buf = io.BytesIO(); Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
+    assert phala.vl(buf.getvalue(), "what is this?", "a.png") == {"text": "a red cube", "model": "qwen/qwen3.8-27b", "provider": "phala"}
 
 
 def test_errors_become_phala_error_with_status(monkeypatch):

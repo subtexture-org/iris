@@ -21,6 +21,8 @@ Config (iris.yml):
       model: qwen/qwen3.8-27b
       aci_verified: true
       thinking: false       # Qwen 3.8 reasons for minutes unless told not to
+      max_side: 1536        # images re-encoded as JPEG, long side capped, before the wire
+      jpeg_quality: 90
       timeout_s: 180
 """
 from __future__ import annotations
@@ -58,10 +60,28 @@ class PhalaError(RuntimeError):
         self.status = status
 
 
-def _data_url(image: bytes, filename: str) -> str:
-    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "png").lower()
-    mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(ext, "image/png")
-    return f"data:{mime};base64," + base64.b64encode(image).decode("ascii")
+def _prepare_image(image: bytes, s: dict) -> tuple[bytes, str]:
+    """Re-encode for the wire: RGB JPEG, long side capped. A 1.8 MB PNG (2.4 MB as
+    base64) timed out at Phala after 200 s; the same picture as a 300 KB JPEG came
+    back in 37 s (2026-09-05). Captions do not care about PNG-exact pixels."""
+    import io
+    from PIL import Image
+    max_side = int(s.get("max_side", 1536) or 1536)
+    quality = int(s.get("jpeg_quality", 90) or 90)
+    try:
+        im = Image.open(io.BytesIO(image)).convert("RGB")
+    except Exception as e:                                  # noqa: BLE001
+        raise PhalaError(f"unreadable image: {type(e).__name__}") from e
+    if max(im.size) > max_side:
+        im.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue(), "image/jpeg"
+
+
+def _data_url(image: bytes, filename: str, s: dict | None = None) -> str:
+    data, mime = _prepare_image(image, s or {})
+    return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
 
 def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.png",
@@ -77,7 +97,7 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
         raise PhalaError(f"no Phala API key at {s.get('api_key_file') or '~/.config/arke/phala-api-key'}")
     content: list[dict] = []
     if image is not None:
-        content.append({"type": "image_url", "image_url": {"url": _data_url(image, filename)}})
+        content.append({"type": "image_url", "image_url": {"url": _data_url(image, filename, s)}})
     content.append({"type": "text", "text": prompt})
     body: dict = {
         "model": str(s.get("model") or "qwen/qwen3.8-27b"),
