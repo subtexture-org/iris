@@ -1,7 +1,7 @@
 """Iris — the DOOR. The one address every caller knows (:1215), and nothing here
 can block.
 
-WHY TWO PROCESSES (Rob's call, 2026-09-01, after the measurement below):
+WHY TWO PROCESSES (decided 2026-09-01, after the measurement below):
 
     MLX binds its Metal command stream to the thread that created it. A model call
     on any other thread aborts in C++ — uncatchable, kills the process (the 9694
@@ -40,8 +40,8 @@ awaiting sockets, never computing, so the loop stays free at all times. irisd do
 every caller already honours.
 
 LIFECYCLE: `iris start|stop|restart|status` is the whole rig — this door, irisd, and
-Arke — so the operator's verbs mean what they meant yesterday (Rob, 2026-08-27: "stop
-stops the pair"; now the trio). `irisd start|stop|restart|status` cycles the models
+Arke — so the operator's verbs mean what they meant yesterday (stop stops the pair;
+now the trio). `irisd start|stop|restart|status` cycles the models
 alone, for a tier change that should not cost a second of render time. The door starts
 serving renders the instant it binds; perception 503s until irisd's models are hot.
 """
@@ -157,8 +157,8 @@ def health():
 
 
 # ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
-# Rob, 2026-09-05, after irisd died overnight with a clean log and the door kept
-# answering ok:true for eight hours: "I want them to fail loudly." No launchd, no
+# 2026-09-05: irisd died overnight with a clean log and the door kept answering
+# ok:true for eight hours. Failures must be loud, not healed in the dark. No launchd, no
 # keeper, no automatic respawn — the door's job is to make the failure impossible to
 # miss: /health goes ok:false with `alarm` and `down`, a banner lands in the door's
 # log every minute for as long as it lasts, and macOS gets a notification on the way
@@ -285,9 +285,9 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
 
 
 # ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
-# Rob, 2026-09-05: "a completely separate set of endpoints … I don't want to
-# interfere with Pool's workload on the local percept." (And: "just pose", not
-# see_pose.) So /segment, /embed and /see_pose stay exactly what they were — irisd, on the Mac — and these three go
+# 2026-09-05: a completely separate set of endpoints for remote callers, so they
+# never interfere with Pool's workload on the local models (and plain names: pose,
+# not see_pose). So /segment, /embed and /see_pose stay exactly what they were — irisd, on the Mac — and these three go
 # to a tailnet percept node or fail: no node ready → 503 backend_down, never a
 # quiet fallback to the Mac. Same request and response shapes as the local routes,
 # so a caller (Pan, first) switches a URL prefix and nothing else. `image_path`
@@ -365,7 +365,7 @@ async def percept_pose(image: UploadFile | None = File(None),
                                data={"with_keypoints": "true" if with_keypoints else "false"})
 
 
-@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad nodes (segment/embed/pose) and Phala (ask)")
+@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad nodes (segment/embed/pose) and Phala (vlm)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
     depth per model on each ready node (one 2 s probe each)."""
@@ -386,64 +386,40 @@ def percept_health():
     return snap | {"queues": queues, "vlm": phala.health()}
 
 
-# ── /percept/vlm: image + the caller's prompt, answered by Phala's attested Qwen ─
-# Rob, 2026-09-05: "make a passthrough … for the captioning on Pan, same router
-# setup." Pan brings its own prompt, so there is one route and no fixed prompt of
-# ours. Same law as the rest of /percept/*: never irisd, the local routes never use
-# Phala. Phala is stateless — every request is a fresh completion with the image
-# resent — so several questions in ONE prompt is the cheap way; `prompts` (a JSON
-# list) is the convenient way and costs one completion per entry.
-async def _read_image(image: UploadFile | None, image_path: str | None):
-    if image is not None:
-        return await image.read(), (image.filename or "image.png"), None
-    if image_path:
-        p = Path(image_path).expanduser()
-        if not p.is_file():
-            return None, None, JSONResponse(status_code=404, content={"detail": f"image_path not found: {p}"})
-        return p.read_bytes(), p.name, None
-    return None, None, JSONResponse(status_code=400, content={"detail": "image (upload) or image_path required"})
+# ── /percept/vlm: the caller's chat-completions body, forwarded to Phala ───────
+# The caller writes the exact request Phala sees; the door adds the API key and
+# returns Phala's answer with Phala's status. Same law as the rest of /percept/*:
+# never irisd, and the local routes never use Phala.
+_VLM_EXAMPLE = {
+    "model": "qwen/qwen3.8-27b",
+    "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,<base64 of the image bytes>"}},
+        {"type": "text", "text": "Describe this image in two sentences."}]}],
+    "provider": {"aci_verified": True},
+    "chat_template_kwargs": {"enable_thinking": False},
+    "max_tokens": 400,
+}
 
 
-@app.post("/percept/vlm", tags=["percept"], summary="Vision-language model on Phala (Qwen 3.8 27B, attested): image + your prompt → text")
-async def percept_vlm(image: UploadFile | None = File(None),
-                      image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                      prompt: str | None = Form(None, description="one question or instruction"),
-                      prompts: str | None = Form(None, description='JSON list of prompts — one completion each, image resent each time'),
-                      max_tokens: int | None = Form(None, description="sent only if given"),
-                      temperature: float | None = Form(None, description="sent only if given")):
-    """{"text": …, "model": …, "provider": "phala"} for `prompt`; {"answers": [{"prompt", "text"}…], …}
-    for `prompts`. Plain text out — the caller owns the prompt and the parse. Passthrough:
-    the image bytes go to Phala untouched. Phala keeps nothing between requests: the
-    image is resent for every prompt in `prompts`."""
-    import json as _json
+@app.post("/percept/vlm", tags=["percept"],
+          summary="Forward a chat-completions request to Phala (Qwen 3.8 27B, attested) unchanged",
+          openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+              "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
+async def percept_vlm(request: Request):
+    """POST the OpenAI-style chat-completions body Phala should receive (see the example:
+    model, messages with the image as a data: URL, provider.aci_verified, and any
+    sampling or chat_template_kwargs fields). The door adds the Authorization header and
+    forwards the bytes as they arrived; Phala's response body and status come back as
+    they are. 503 reason=backend_down only when Phala cannot be reached at all."""
     from . import phala
-    png, name, err = await _read_image(image, image_path)
-    if err is not None:
-        return err
-    asks: list[str]
-    if prompts:
-        try:
-            asks = [str(x) for x in _json.loads(prompts)]
-            if not asks or not isinstance(_json.loads(prompts), list):
-                raise ValueError
-        except ValueError:
-            return JSONResponse(status_code=400, content={"detail": "prompts must be a non-empty JSON list of strings"})
-    elif prompt:
-        asks = [prompt]
-    else:
-        return JSONResponse(status_code=400, content={"detail": "prompt or prompts required"})
+    body = await request.body()
     try:
-        outs = [await asyncio.to_thread(phala.vl, png, q, name, max_tokens=max_tokens,
-                                        temperature=temperature)
-                for q in asks]
+        status, content, ctype = await asyncio.to_thread(phala.forward, body)
     except phala.PhalaError as e:
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
                             content={"unavailable": "phala", "reason": "backend_down", "scope": "fleet",
                                      "detail": str(e)[:300]})
-    if prompts:
-        return JSONResponse({"answers": [{"prompt": q, "text": o["text"]} for q, o in zip(asks, outs)],
-                             "model": outs[0]["model"], "provider": "phala"})
-    return JSONResponse(outs[0])
+    return Response(content=content, status_code=status, media_type=ctype)
 
 
 @app.api_route("/{path:path}",
@@ -602,7 +578,7 @@ def _stop_port(port: int, label: str, drain_s: int) -> bool:
 def _stop(*, door_only: bool = False) -> bool:
     """Door, then irisd, then Arke — the reverse of how they come up. The door goes
     first so no new render is accepted while the perimeter drains behind it.
-    `door_only` (the --door-only flag, Rob 2026-09-03): bounce the router and leave
+    `door_only` (the --door-only flag, 2026-09-03): bounce the router and leave
     the loaded models and the live perimeter standing — a door-code change should
     not cost a minute of MLX reload or a drain of in-flight renders."""
     # THE DOOR HOLDS NOTHING (2026-09-05): its in-flight requests are relays; a relay

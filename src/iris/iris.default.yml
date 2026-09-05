@@ -93,10 +93,10 @@ paths:
 render:
   # forge sdapi base url (render, upscale, see_pose → /controlnet/detect, dw_openpose_full).
   # DIRECT to clxbox — no SSH tunnel (one forge, default port, accessed directly).
-  # Back to clxbox.local (Day 8 / 2026-06-30, Rob): crunch can't carry the i2i path
+  # Back to clxbox.local (Day 8 / 2026-06-30): crunch can't carry the i2i path
   # (the dims-fix removes the resize-wedge, but crunch's FLUX-bf16 / encoder setup still
   # can't complete i2i renders for the e2e test — it doesn't have the stuff for it).
-  # clxbox is idle + serves x3n0FluxX-FP8 (Rob's daily-driver LOOK, fp8 variant — fits
+  # clxbox is idle + serves x3n0FluxX-FP8 (the daily-driver LOOK, fp8 variant — fits
   # GPU, render-accept fast). Resolve by mDNS; clxbox IP is DHCP (`ping clxbox.local` if
   # it flakes). (crunch.local:7860 is the alternate when clxbox is busy.)
   url: "http://clxbox.local:7860"
@@ -156,7 +156,7 @@ pose:
 
 # ── percept: Iris's three small gazes on Salad CUDA nodes (deploy/salad-percept) ──
 # Served ONLY at /percept/segment, /percept/embed, /percept/pose (+ /percept/health)
-# on the door. The local /segment, /embed, /see_pose never use the nodes (Rob,
+# on the door. The local /segment, /embed, /see_pose never use the nodes (decided
 # 2026-09-05: separate endpoints, Pool's local workload untouched). No node ready →
 # 503 backend_down, never a fallback to the Mac. Same bodies as the local routes.
 percept:
@@ -169,11 +169,13 @@ percept:
   refresh_s: 20                               # how stale the node roster may be
   max_queue: 2                                # send a gaze only to a node with fewer than this many in its queue for that model; all full → 503 busy, none ready → 503 backend_down
 
-# ── phala: caption + VL on Phala's confidential inference (Qwen 3.8 27B, attested) ──
-# Served ONLY at /percept/vlm on the door (image + the caller's prompt → text) — for
-# callers that must not touch the Mac's models (Pan, 2026-09-05). The local /see and
-# /vl never use Phala. /percept/health shows it under "vlm". Key lives in the one
-# credentials directory, ~/.config/arke/.
+# ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
+# Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body
+# Phala should see (model, messages with the image as a data: URL, provider.aci_verified,
+# sampling, chat_template_kwargs …); the door adds the API key and returns Phala's answer
+# with Phala's status. Nothing parsed, defaulted or reshaped. For callers that must not
+# touch the Mac's models; the local /see and /vl never use Phala. /percept/health shows
+# it under "vlm". Key lives in the one credentials directory, ~/.config/arke/.
 phala:
   enabled: false
   base_url: "https://inference.phala.com/v1"

@@ -1,25 +1,24 @@
-"""phala — Iris's caption and VL gazes on Phala's confidential inference, for callers
-that must not touch the Mac's models.
+"""phala — a straight forward to Phala's chat-completions API, for callers that must
+not touch the Mac's models.
 
-Rob, 2026-09-05: "make a passthrough for this … for the captioning on Pan, same
-router setup." One route on the door, /percept/ask — Pan brings its own prompt —
-next to the Salad gazes under the same prefix; never a fallback to irisd, never
-used by the local routes. Phala speaks the OpenAI chat-completions API; the model is Qwen 3.8 27B
-running in an attested enclave, asked for with `provider: {"aci_verified": true}`
-in the body (their extra_body) so an unverified host is refused, not silently used.
+One route on the door, /percept/vlm, next to the Salad gazes under the same prefix;
+never a fallback to irisd, never used by the local routes. The caller sends the exact
+OpenAI-style chat-completions body Phala should see — model, messages (image as a
+data: URL), provider.aci_verified, sampling, chat_template_kwargs, anything — and the
+door forwards those bytes with the API key added, then returns Phala's answer with
+Phala's status. Nothing is parsed, defaulted, reshaped or filtered in between.
 
 Config (iris.yml):
     phala:
       enabled: true
       base_url: https://inference.phala.com/v1
       api_key_file: ~/.config/arke/phala-api-key
-      model: qwen/qwen3.8-27b
-      aci_verified: true
+      model: qwen/qwen3.8-27b        # advertised in /percept/health only; the body names the model
+      aci_verified: true             # advertised in /percept/health only
       timeout_s: 180
 """
 from __future__ import annotations
 
-import base64
 import os
 import sys
 
@@ -44,85 +43,30 @@ def _api_key(s: dict) -> str | None:
 
 
 class PhalaError(RuntimeError):
-    """Phala did not answer with a completion. `status` is the upstream HTTP status
-    when there was one (0 for a transport failure); the route maps it to a 503."""
-
-    def __init__(self, msg: str, status: int = 0):
-        super().__init__(msg)
-        self.status = status
+    """Phala could not be reached at all (transport failure). Anything Phala itself
+    answered — any status — is forwarded to the caller as-is, never raised."""
 
 
-def _data_url(image: bytes, filename: str, s: dict | None = None) -> str:
-    """The caller's bytes, untouched. PASSTHROUGH MEANS PASSTHROUGH (Rob, 2026-09-05):
-    no re-encoding, no resizing — the mime type is read from the bytes, nothing else
-    is inferred or changed. If Phala refuses a payload, the caller sees Phala's error."""
-    head = image[:12]
-    if head.startswith(b"\x89PNG"):
-        mime = "image/png"
-    elif head.startswith(b"\xff\xd8"):
-        mime = "image/jpeg"
-    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        mime = "image/webp"
-    elif head.startswith(b"GIF8"):
-        mime = "image/gif"
-    else:
-        ext = (filename.rsplit(".", 1)[-1] if "." in filename else "png").lower()
-        mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/png")
-    return f"data:{mime};base64," + base64.b64encode(image).decode("ascii")
-
-
-def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.png",
-             max_tokens: int | None = None, temperature: float | None = None) -> dict:
-    """One chat completion. Returns {"text": <assistant text>, "model": <model>,
-    "id": <phala completion id>}. Raises PhalaError on anything but a 200 with a
-    choice in it."""
+def forward(body: bytes) -> tuple[int, bytes, str]:
+    """POST the caller's bytes to Phala's /chat/completions and return
+    (status, response bytes, content-type) exactly as Phala answered. The door adds
+    the Authorization header and nothing else: the body is not parsed, defaulted,
+    reshaped or filtered here. Raises PhalaError only when Phala cannot be reached."""
     s = spec()
     if s is None:
         raise PhalaError("phala is disabled in iris.yml (phala.enabled)")
     key = _api_key(s)
     if not key:
         raise PhalaError(f"no Phala API key at {s.get('api_key_file') or '~/.config/arke/phala-api-key'}")
-    content: list[dict] = []
-    if image is not None:
-        content.append({"type": "image_url", "image_url": {"url": _data_url(image, filename, s)}})
-    content.append({"type": "text", "text": prompt})
-    # Exactly Rob's snippet: model, messages, provider.aci_verified — plus only what the
-    # caller passed. No flags of ours ("just pass it through; don't add flags", 2026-09-05).
-    body: dict = {
-        "model": str(s.get("model") or "qwen/qwen3.8-27b"),
-        "messages": [{"role": "user", "content": content}],
-    }
-    if max_tokens is not None:
-        body["max_tokens"] = int(max_tokens)
-    if temperature is not None:
-        body["temperature"] = float(temperature)
-    if s.get("aci_verified", True):
-        body["provider"] = {"aci_verified": True}          # the snippet's extra_body, inline
     url = str(s.get("base_url") or "https://inference.phala.com/v1").rstrip("/") + "/chat/completions"
     timeout = float(s.get("timeout_s", 180) or 180)
     try:
-        r = httpx.post(url, json=body, headers={"Authorization": f"Bearer {key}"},
+        r = httpx.post(url, content=body,
+                       headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                        timeout=httpx.Timeout(connect=10.0, read=timeout, write=60.0, pool=10.0))
     except httpx.HTTPError as e:
         raise PhalaError(f"phala unreachable: {type(e).__name__}: {e}") from e
-    if r.status_code != 200:
-        raise PhalaError(f"phala HTTP {r.status_code}: {r.text[:300]}", status=r.status_code)
-    try:
-        doc = r.json()
-        text = doc["choices"][0]["message"]["content"] or ""
-    except (ValueError, KeyError, IndexError, TypeError) as e:
-        raise PhalaError(f"phala answered without a completion: {r.text[:300]}") from e
-    return {"text": text, "model": str(doc.get("model") or body["model"]), "id": doc.get("id")}
-
-
-def vl(image: bytes, prompt: str, filename: str = "image.png", *, max_tokens: int | None = None,
-       temperature: float | None = None) -> dict:
-    """Image + the caller's prompt → {"text", "model", "provider"}. No parsing; the caller
-    owns the prompt and every knob."""
-    out = complete(prompt, image=image, filename=filename, max_tokens=max_tokens,
-                   temperature=temperature)
-    # `text` is choices[0].message.content VERBATIM — no think-stripping, no trim (passthrough).
-    return {"text": out["text"], "model": out["model"], "provider": "phala"}
+    return r.status_code, r.content, r.headers.get("content-type", "application/json")
 
 
 def health() -> dict:

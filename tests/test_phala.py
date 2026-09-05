@@ -1,4 +1,6 @@
-"""iris.phala — caption/VL on Phala, on its own routes, never the Mac. Wire faked."""
+"""iris.phala — a straight forward to Phala's chat-completions API. Wire faked."""
+import json
+
 import pytest
 
 
@@ -10,90 +12,91 @@ def _spec(**over):
 
 
 class _Resp:
-    def __init__(self, status, body=None, text=""):
-        self.status_code, self._body, self.text = status, body, text
-
-    def json(self):
-        if self._body is None:
-            raise ValueError("no json")
-        return self._body
+    def __init__(self, status, content=b"", ctype="application/json"):
+        self.status_code, self.content, self.headers = status, content, {"content-type": ctype}
 
 
-def _phala_answers(monkeypatch, text, *, capture=None):
+def test_forward_sends_the_bytes_as_they_arrived_and_returns_phala_as_it_answered(monkeypatch):
     from iris import phala
     import httpx
     monkeypatch.setattr(phala, "spec", lambda: _spec())
     monkeypatch.setattr(phala, "_api_key", lambda s: "k-test")
+    seen = []
+    answer = b'{"id":"cmpl-1","choices":[{"message":{"content":"  <think>x</think> a red cube  "}}]}'
 
     def fake_post(url, **kw):
-        if capture is not None:
-            capture.append((url, kw))
-        return _Resp(200, {"id": "cmpl-1", "model": "qwen/qwen3.8-27b",
-                           "choices": [{"message": {"role": "assistant", "content": text}}]})
+        seen.append((url, kw))
+        return _Resp(200, answer)
     monkeypatch.setattr(httpx, "post", fake_post)
-
-
-def test_complete_is_a_passthrough(monkeypatch):
-    """The caller's bytes reach Phala untouched; only what the caller passed is sent."""
-    from iris import phala
-    import base64
-    seen = []
-    _phala_answers(monkeypatch, "  a green woman and a dragon  ", capture=seen)
-    png = b"\x89PNG\r\n\x1a\nFAKEBYTES"
-    out = phala.vl(png, "describe", "a.png")
-    assert out == {"text": "  a green woman and a dragon  ", "model": "qwen/qwen3.8-27b", "provider": "phala"}   # verbatim
+    body = b'{"model":"whatever-the-caller-says","messages":[],"chat_template_kwargs":{"enable_thinking":false},"odd_field":1}'
+    status, content, ctype = phala.forward(body)
+    assert (status, content, ctype) == (200, answer, "application/json")      # Phala's answer, byte for byte
     url, kw = seen[0]
     assert url == "https://inference.phala.com/v1/chat/completions"
-    body = kw["json"]
-    assert body["model"] == "qwen/qwen3.8-27b"
-    assert body["provider"] == {"aci_verified": True}                    # the snippet's extra_body
-    assert set(body) == {"model", "messages", "provider"}                # nothing the caller did not pass
-    assert kw["headers"]["Authorization"] == "Bearer k-test"
-    content = body["messages"][0]["content"]
-    assert content[0]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode()   # byte for byte
-    assert content[1]["text"] == "describe"
+    assert kw["content"] == body                                              # the caller's bytes, byte for byte
+    assert "json" not in kw                                                   # never re-serialised
+    assert kw["headers"] == {"Authorization": "Bearer k-test", "Content-Type": "application/json"}
 
 
-def test_vl_returns_text_and_model(monkeypatch):
-    from iris import phala
-    _phala_answers(monkeypatch, "  a red cube  ")
-    assert phala.vl(b"\xff\xd8JPEGBYTES", "what is this?", "a.jpg") == {"text": "  a red cube  ", "model": "qwen/qwen3.8-27b", "provider": "phala"}
-
-
-def test_errors_become_phala_error_with_status(monkeypatch):
+def test_phala_status_is_forwarded_not_raised(monkeypatch):
     from iris import phala
     import httpx
     monkeypatch.setattr(phala, "spec", lambda: _spec())
     monkeypatch.setattr(phala, "_api_key", lambda s: "k-test")
-    monkeypatch.setattr(httpx, "post", lambda url, **kw: _Resp(429, text="slow down"))
-    with pytest.raises(phala.PhalaError) as ex:
-        phala.complete("hi")
-    assert ex.value.status == 429
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: _Resp(429, b'{"error":"slow down"}'))
+    assert phala.forward(b"{}")[:2] == (429, b'{"error":"slow down"}')
+
+
+def test_unreachable_and_no_key_raise(monkeypatch):
+    from iris import phala
+    import httpx
+    monkeypatch.setattr(phala, "spec", lambda: _spec())
+    monkeypatch.setattr(phala, "_api_key", lambda s: "k-test")
+
+    def boom(url, **kw):
+        raise httpx.ConnectError("nope")
+    monkeypatch.setattr(httpx, "post", boom)
+    with pytest.raises(phala.PhalaError):
+        phala.forward(b"{}")
     monkeypatch.setattr(phala, "_api_key", lambda s: None)
     with pytest.raises(phala.PhalaError) as ex:
-        phala.complete("hi")
+        phala.forward(b"{}")
     assert "no Phala API key" in str(ex.value)
 
 
-def test_percept_vlm_one_prompt_or_many_never_irisd_and_503_when_down(monkeypatch):
+def test_percept_vlm_forwards_body_never_irisd_and_503_when_unreachable(monkeypatch):
     from iris import door, phala
     from fastapi.testclient import TestClient
     monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
-    calls = []
-    monkeypatch.setattr(phala, "vl", lambda png, prompt, name, **kw: (calls.append(prompt) or {"text": f"A:{prompt}", "model": "m", "provider": "phala"}))
+    got = []
+
+    def fake_forward(body):
+        got.append(body)
+        return 200, b'{"choices":[{"message":{"content":"a cube"}}]}', "application/json"
+    monkeypatch.setattr(phala, "forward", fake_forward)
     c = TestClient(door.app)
-    r = c.post("/percept/vlm", data={"prompt": "what?"}, files={"image": ("a.png", b"PNG")})
-    assert r.status_code == 200 and r.json()["text"] == "A:what?"
-    r = c.post("/percept/vlm", data={"prompts": '["one", "two"]'}, files={"image": ("a.png", b"PNG")})
-    assert r.json()["answers"] == [{"prompt": "one", "text": "A:one"}, {"prompt": "two", "text": "A:two"}]
-    assert calls == ["what?", "one", "two"]
-    assert c.post("/percept/vlm", files={"image": ("a.png", b"PNG")}).status_code == 400
-    assert c.post("/percept/vlm", data={"prompts": "not json"}, files={"image": ("a.png", b"PNG")}).status_code == 400
+    body = b'{"model":"qwen/qwen3.8-27b","messages":[{"role":"user","content":"hi"}],"provider":{"aci_verified":true}}'
+    r = c.post("/percept/vlm", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 200 and r.content == b'{"choices":[{"message":{"content":"a cube"}}]}'
+    assert got == [body]                                                      # untouched on the way in
+    # Phala's own status comes back as-is
+    monkeypatch.setattr(phala, "forward", lambda body: (400, b'{"error":"bad request"}', "application/json"))
+    r = c.post("/percept/vlm", content=b"{}")
+    assert r.status_code == 400 and r.json() == {"error": "bad request"}
     # the local /see still goes to irisd (dead here → 503 naming irisd), untouched by any of this
     r = c.post("/see", files={"image": ("a.png", b"PNG")})
     assert r.status_code == 503 and "irisd" in r.json()["detail"]
-    def boom(*a, **k):
-        raise phala.PhalaError("phala HTTP 502: bad", status=502)
-    monkeypatch.setattr(phala, "vl", boom)
-    r = c.post("/percept/vlm", data={"prompt": "x"}, files={"image": ("a.png", b"PNG")})
+
+    def down(body):
+        raise phala.PhalaError("phala unreachable: ConnectError")
+    monkeypatch.setattr(phala, "forward", down)
+    r = c.post("/percept/vlm", content=b"{}")
     assert r.status_code == 503 and r.json()["unavailable"] == "phala" and r.json()["reason"] == "backend_down"
+
+
+def test_openapi_documents_vlm_as_a_json_body_with_example():
+    from iris import door
+    spec = door.app.openapi()
+    rb = spec["paths"]["/percept/vlm"]["post"]["requestBody"]["content"]["application/json"]
+    assert rb["example"]["provider"] == {"aci_verified": True}
+    assert "chat_template_kwargs" in rb["example"]
