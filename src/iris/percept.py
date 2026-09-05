@@ -158,6 +158,34 @@ def _mark_down(url: str, why: str) -> None:
                 p["ready"], p["error"] = False, why
 
 
+_MODEL_FOR = {"segment": "sam3", "embed": "embed", "see_pose": "pose"}
+
+
+def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:
+    """The candidates whose queue for this gaze's model is under max_queue, least
+    loaded first (ties keep round-robin order). A node whose /healthz does not answer
+    in 2 s, or reports no queue (a v1.1 node), is treated as loaded to the limit:
+    it may still be tried, but after every node that answered."""
+    model = _MODEL_FOR.get(gaze, gaze)
+    scored: list[tuple[int, int, str]] = []
+    for i, url in enumerate(urls):
+        try:
+            r = httpx.get(url + "/healthz", timeout=2.0)
+            if r.status_code != 200:
+                continue
+            body = r.json()
+        except (httpx.HTTPError, ValueError):
+            continue                                   # not answering: not a candidate now
+        if "queue" not in body:
+            depth = max_queue                          # a v1.1 node reports no queue: assume full
+        else:
+            depth = int((body.get("queue") or {}).get(model, 0))
+        if depth < max_queue:
+            scored.append((depth, i, url))
+    scored.sort()
+    return [u for _, _, u in scored]
+
+
 def _auth(s: dict) -> tuple[str, str] | None:
     raw = str(s.get("api_auth") or "").strip()
     if not raw or ":" not in raw:
@@ -185,6 +213,15 @@ def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
         start = _rr % len(urls)
         _rr += 1
     order = urls[start:] + urls[:start]
+    # NEVER WAIT IN A NODE'S LINE (2026-09-05): a relayed gaze holds irisd's main
+    # thread for as long as the node takes, and one saturated 3060 took 12–30 s per
+    # gaze. Ask each candidate how deep its queue is for THIS model (one 2 s GET,
+    # ~100 ms on the wire) and send only where it is under `max_queue`; if every node
+    # is busier than that, answer None and the Mac does the gaze itself right now.
+    max_queue = int(s.get("max_queue", 1) or 1)
+    order = _least_loaded(order, gaze, max_queue)
+    if not order:
+        return None
     timeout = float(s.get("timeout_s", 120) or 120)
     auth = _auth(s)
     files = {"image": (filename, image, "application/octet-stream")} if image is not None else None

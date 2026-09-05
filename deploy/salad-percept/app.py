@@ -9,8 +9,8 @@ Bodies are byte-for-byte what iris/server.py returns for the same routes, so the
 Eye) can hand a gaze here and hand the answer back without translating. Only `image`
 uploads — `image_path` is a Mac path and means nothing on a Salad node.
 
-Every gaze runs under one lock: a single card, one model busy at a time, the same
-serialization irisd's main-thread law gives on the Mac. Uploads land in a tempfile
+Each model has its own lock, so embed, segment and pose run side by side on the
+card; /healthz reports the per-model queue so Iris can route around a busy node. Uploads land in a tempfile
 because rtmlib wants a path and SAM3 wants a PIL image; both read it once.
 
 The embed path is a transliteration of mlx_embeddings' qwen3_vl (the model the Mac
@@ -37,7 +37,12 @@ from fastapi.responses import JSONResponse
 
 app = FastAPI(title="percept", description="segment / embed / see_pose on CUDA")
 
-_lock = threading.Lock()
+# One lock PER MODEL (v1.2): embed, segment and pose run side by side on the card —
+# 9.2 GB resident leaves room for their activations on 12 GB. v1 had one lock for all
+# three and a single 3060 fell 12–30 s behind the render pipeline (2026-09-05).
+_locks = {"sam3": threading.Lock(), "embed": threading.Lock(), "pose": threading.Lock()}
+_queue = {"sam3": 0, "embed": 0, "pose": 0}       # gazes waiting or running, per model
+_queue_lock = threading.Lock()
 _models: dict = {}
 _ready = {"pose": False, "sam3": False, "embed": False}
 _boot_error: Optional[str] = None
@@ -82,7 +87,10 @@ def _load_sam3():
     ckpt = os.environ.get("SAM3_CHECKPOINT", "/app/models/sam3/sam3.pt")
     _log(f"loading SAM3 image model from {ckpt}")
     with torch.inference_mode():
-        _models["sam3"] = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
+        m = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
+        # bf16 weights: the checkpoint is fp32 (3.4 GB) and every forward already runs
+        # under bf16 autocast, so this halves the resident model for free (v1.2).
+        _models["sam3"] = m.to(dtype=torch.bfloat16)
     _ready["sam3"] = True
     _vram("sam3")
 
@@ -198,6 +206,24 @@ class _Upload:
                 pass
 
 
+class _gaze:
+    """Hold the model's lock and count the wait so /healthz can report queue depth."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __enter__(self):
+        with _queue_lock:
+            _queue[self.name] += 1
+        _locks[self.name].acquire()
+        return self
+
+    def __exit__(self, *exc):
+        _locks[self.name].release()
+        with _queue_lock:
+            _queue[self.name] -= 1
+
+
 def _require(name: str):
     if not _ready[name]:
         detail = _boot_error or f"{name} still loading"
@@ -242,7 +268,10 @@ def _np(t) -> np.ndarray:
 @app.get("/healthz")
 def healthz():
     ok = all(_ready.values())
-    body = {"ok": ok, "ready": dict(_ready), "role": "percept"}
+    with _queue_lock:
+        q = dict(_queue)
+    body = {"ok": ok, "ready": dict(_ready), "role": "percept",
+            "queue": q, "queue_total": sum(q.values())}
     if _boot_error:
         body["error"] = _boot_error
     return JSONResponse(body, status_code=200 if ok else 503)
@@ -256,7 +285,7 @@ async def segment(prompts: str = Form(...),
     model = _require("sam3")
     prompt_list = [s.strip() for s in prompts.split(",") if s.strip()]
     async with _Upload(image) as p:
-        with _lock:
+        with _gaze("sam3"):
             return {"regions": _segment(model, p, prompt_list, confidence, polygon_verts)}
 
 
@@ -311,11 +340,11 @@ async def embed(image: Optional[UploadFile] = File(None),
                 text: Optional[str] = Form(None)):
     model = _require("embed")
     if text:
-        with _lock:
+        with _gaze("embed"):
             vec = model.embed({"text": text})
         return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
     async with _Upload(image) as p:
-        with _lock:
+        with _gaze("embed"):
             vec = model.embed({"image": str(p)})
         return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
 
@@ -325,7 +354,7 @@ async def see_pose(image: Optional[UploadFile] = File(None),
                    with_keypoints: bool = Form(True)):
     model = _require("pose")
     async with _Upload(image) as p:
-        with _lock:
+        with _gaze("pose"):
             return _see_pose(model, p, with_keypoints)
 
 

@@ -60,8 +60,11 @@ class _Resp:
 
 def _ready(monkeypatch, urls):
     from iris import percept
+    import httpx
     monkeypatch.setattr(percept, "spec", lambda: _spec())
     monkeypatch.setattr(percept, "refresh", lambda force=False: None)
+    # every node idle unless a test says otherwise
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: _Resp(200, {"ok": True, "queue": {}}))
     monkeypatch.setattr(percept, "_nodes", {
         f"n{i}": {"url": u, "online": True, "ready": True, "error": None} for i, u in enumerate(urls)})
     monkeypatch.setattr(percept, "_nodes_at", time.time())
@@ -187,3 +190,50 @@ def test_door_gaze_route_answers_from_percept_and_falls_back_on_none(monkeypatch
     assert r.json() == {"local": 1} and forwarded == ["see_pose"]
     r = c.post("/see_pose", data={"image_path": "/Users/rob/x.png"})  # a Mac path never leaves
     assert forwarded == ["see_pose", "see_pose"] and len(seen) == 2
+
+
+def test_call_routes_to_the_least_loaded_node_and_goes_local_when_all_are_busy(monkeypatch):
+    """2026-09-05: one saturated node made relayed gazes 12–30 s. call() now asks each
+    candidate's queue for the gaze's model and sends only under max_queue; every
+    node busy → None → the Mac runs it itself, right now."""
+    from iris import percept
+    import httpx
+    _ready(monkeypatch, ["http://a:8000", "http://b:8000"])
+    monkeypatch.setattr(percept, "spec", lambda: _spec(max_queue=2))
+    queues = {"http://a:8000": {"embed": 1, "sam3": 0, "pose": 0},
+              "http://b:8000": {"embed": 0, "sam3": 3, "pose": 0}}
+    posted = []
+
+    def fake_get(url, **kw):
+        base = url.rsplit("/", 1)[0]
+        return _Resp(200, {"ok": True, "queue": queues[base]})
+
+    def fake_post(url, **kw):
+        posted.append(url)
+        return _Resp(200, {"ok": 1})
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "post", fake_post)
+    # embed: b has the shorter embed queue → b first
+    assert percept.call("embed", data={"text": "x"}) == {"ok": 1}
+    assert posted == ["http://b:8000/embed"]
+    # segment: b's sam3 queue (3) is over the limit, a (0) is under → a, and only a
+    posted.clear()
+    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) == {"ok": 1}
+    assert posted == ["http://a:8000/segment"]
+    # every node over the limit for this model → None, nothing posted
+    queues["http://a:8000"]["sam3"] = 2
+    posted.clear()
+    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) is None
+    assert posted == []
+
+
+def test_least_loaded_skips_nodes_that_do_not_answer_healthz(monkeypatch):
+    from iris import percept
+    import httpx
+
+    def fake_get(url, **kw):
+        if url.startswith("http://dead"):
+            raise httpx.ConnectError("refused")
+        return _Resp(200, {"queue": {"pose": 0}})
+    monkeypatch.setattr(httpx, "get", fake_get)
+    assert percept._least_loaded(["http://dead:8000", "http://ok:8000"], "see_pose", 1) == ["http://ok:8000"]
