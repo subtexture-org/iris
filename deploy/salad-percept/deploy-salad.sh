@@ -20,14 +20,12 @@ set -euo pipefail
 : "${GROUP_NAME:?}"; : "${IMAGE:?}"
 REPLICAS="${REPLICAS:-3}"; PRIORITY="${PRIORITY:-low}"; TS_TAG="${TS_TAG:-tag:percept}"
 TS_DEBUG_MTU="${TS_DEBUG_MTU:-1150}"
-# 12 GB is the floor: SAM3 (~3.5 GB) + the 2B embedder in bf16 (~5 GB) + RTMW (<1 GB)
-# + CUDA context. The 8 GB variants of these cards are NOT here on purpose.
-GPU_CLASSES="${GPU_CLASSES:-[
-  \"f51baccc-dc95-40fb-a5d1-6d0ee0db31d2\",
-  \"65247de0-746f-45c6-8537-650ba613966a\",
-  \"0798d5aa-2d17-42ee-81b8-ea92e3bc088e\",
-  \"2b73eef8-be49-4667-8fc0-5c0cb127cfe0\"
-]}"
+# 12 GB is the floor: SAM3 (~3.5 GB) + the 2B embedder in bf16 (~4 GB) + RTMW (<1 GB)
+# + CUDA context = 9.2 GB resident. ONE class: the RTX 3060 12GB at $0.053/h. The
+# 4060 Ti 16GB ($0.127), 3080 Ti 12GB ($0.12) and 4070 12GB ($0.12) were in this list
+# as "margin" and Salad handed out two 4060 Tis at twice the price for nothing the
+# 3060 does not do (Rob, 2026-09-05). Add a class only with its price next to it.
+GPU_CLASSES="${GPU_CLASSES:-[\"f51baccc-dc95-40fb-a5d1-6d0ee0db31d2\"]}"
 
 API="https://api.salad.com/api/public/organizations/${SALAD_ORG}/projects/${SALAD_PROJECT}/containers"
 
@@ -74,8 +72,8 @@ JSON
 echo
 echo "created — no gateway; watch \`tailscale status\` for percept-* peers, and the door's /health .percept"
 # gpu_classes (org repolex-ai, 2026-09-04), low-priority $/hr:
-#   f51baccc-dc95-40fb-a5d1-6d0ee0db31d2 = RTX 3060 12GB       $0.053  plentiful — the workhorse
-#   65247de0-746f-45c6-8537-650ba613966a = RTX 3080 Ti 12GB    $0.12
-#   0798d5aa-2d17-42ee-81b8-ea92e3bc088e = RTX 4070 12GB       $0.12
-#   2b73eef8-be49-4667-8fc0-5c0cb127cfe0 = RTX 4060 Ti 16GB    $0.127  margin
+#   f51baccc-dc95-40fb-a5d1-6d0ee0db31d2 = RTX 3060 12GB       $0.053  the ONLY class in use
+#   65247de0-746f-45c6-8537-650ba613966a = RTX 3080 Ti 12GB    $0.12   not used — same job, 2.3x the price
+#   0798d5aa-2d17-42ee-81b8-ea92e3bc088e = RTX 4070 12GB       $0.12   not used
+#   2b73eef8-be49-4667-8fc0-5c0cb127cfe0 = RTX 4060 Ti 16GB    $0.127  not used
 #   (RTX 2060 12GB is not a class Salad offers; the 2060 class is the 6 GB card)
