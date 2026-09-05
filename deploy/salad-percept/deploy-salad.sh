@@ -79,6 +79,18 @@ if [ "${CODE#2}" = "$CODE" ]; then
   rm -f "$OUT"; exit 1
 fi
 cat "$OUT"; echo; rm -f "$OUT"
+
+# A created group does NOT start on its own (autostart_policy notwithstanding): it sits
+# "stopped"/"pending" until told. 2026-09-05 a v1.4 group sat 33 minutes for want of this.
+sleep 2
+curl -sS -o /dev/null -w "start: HTTP %{http_code}\n" -X POST -H "Salad-Api-Key: ${SALAD_API_KEY}" "${API}/${GROUP_NAME}/start"
+# US only. Salad refuses this patch while the group is still pending; retry until it lands.
+for i in $(seq 1 30); do
+  CC=$(curl -sS -o /dev/null -w "%{http_code}" -X PATCH -H "Salad-Api-Key: ${SALAD_API_KEY}" \
+        -H "Content-Type: application/merge-patch+json" "${API}/${GROUP_NAME}" -d '{"country_codes":["us"]}')
+  [ "${CC#2}" != "$CC" ] && { echo "country_codes=[us]: HTTP ${CC}"; break; }
+  sleep 20
+done
 echo
 echo "created — no gateway; watch \`tailscale status\` for percept-* peers, and the door's /health .percept"
 # gpu_classes (org repolex-ai, 2026-09-04), low-priority $/hr:
