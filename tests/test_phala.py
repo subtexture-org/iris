@@ -50,6 +50,7 @@ def test_see_uses_the_eyes_prompt_and_returns_the_local_see_body(monkeypatch):
     body = kw["json"]
     assert body["model"] == "qwen/qwen3.8-27b"
     assert body["provider"] == {"aci_verified": True}          # the snippet's extra_body
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}   # or Qwen reasons for minutes
     assert kw["headers"]["Authorization"] == "Bearer k-test"
     content = body["messages"][0]["content"]
     assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/png;base64,")

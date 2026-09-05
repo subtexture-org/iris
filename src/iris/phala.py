@@ -20,6 +20,7 @@ Config (iris.yml):
       api_key_file: ~/.config/arke/phala-api-key
       model: qwen/qwen3.8-27b
       aci_verified: true
+      thinking: false       # Qwen 3.8 reasons for minutes unless told not to
       timeout_s: 180
 """
 from __future__ import annotations
@@ -87,6 +88,11 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
         body["temperature"] = float(temperature)
     if s.get("aci_verified", True):
         body["provider"] = {"aci_verified": True}          # the snippet's extra_body, inline
+    if not s.get("thinking", False):
+        # Qwen 3.8 thinks by default and Phala's template ignores the /no_think line the
+        # Mac's prompt carries: 160 s for one caption, most of it reasoning tokens
+        # (2026-09-05). The template kwarg turns it off: 20 s, 0 reasoning tokens.
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     url = str(s.get("base_url") or "https://inference.phala.com/v1").rstrip("/") + "/chat/completions"
     timeout = float(s.get("timeout_s", 180) or 180)
     try:

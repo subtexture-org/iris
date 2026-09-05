@@ -180,4 +180,5 @@ phala:
   api_key_file: "~/.config/arke/phala-api-key"
   model: "qwen/qwen3.8-27b"
   aci_verified: true                          # refuse an unattested host rather than use it
+  thinking: false                             # Qwen 3.8 reasons for minutes unless told not to
   timeout_s: 180
