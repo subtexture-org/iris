@@ -168,3 +168,16 @@ percept:
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
   max_queue: 1                                # send a gaze only to a node with fewer than this many waiting for that model; else run it here
+
+# ── phala: caption + VL on Phala's confidential inference (Qwen 3.8 27B, attested) ──
+# Served ONLY at /phala/see, /phala/vl (+ /phala/health) on the door — for callers
+# that must not touch the Mac's models (Pan, 2026-09-05). The local /see and /vl
+# never use Phala. /phala/see answers with the local /see body. Key lives in the one
+# credentials directory, ~/.config/arke/.
+phala:
+  enabled: false
+  base_url: "https://inference.phala.com/v1"
+  api_key_file: "~/.config/arke/phala-api-key"
+  model: "qwen/qwen3.8-27b"
+  aci_verified: true                          # refuse an unattested host rather than use it
+  timeout_s: 180

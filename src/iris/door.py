@@ -368,6 +368,67 @@ def percept_health():
     return snap | {"queues": queues}
 
 
+# ── /phala/*: caption and VL on Phala's confidential inference, and ONLY there ─────
+# Rob, 2026-09-05: "make a passthrough … for the captioning on Pan, same router
+# setup." Same law as /percept/*: these never touch irisd, the local /see and /vl
+# never touch Phala. /phala/see answers with the local /see body (iris.phala).
+async def _read_image(image: UploadFile | None, image_path: str | None):
+    if image is not None:
+        return await image.read(), (image.filename or "image.png"), None
+    if image_path:
+        p = Path(image_path).expanduser()
+        if not p.is_file():
+            return None, None, JSONResponse(status_code=404, content={"detail": f"image_path not found: {p}"})
+        return p.read_bytes(), p.name, None
+    return None, None, JSONResponse(status_code=400, content={"detail": "image (upload) or image_path required"})
+
+
+def _phala_unavailable(e) -> JSONResponse:
+    return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                        content={"unavailable": "phala", "reason": "backend_down", "scope": "fleet",
+                                 "detail": str(e)[:300]})
+
+
+@app.post("/phala/see", tags=["phala"], summary="Caption on Phala (Qwen 3.8 27B, attested) — the local /see body")
+async def phala_see(image: UploadFile | None = File(None),
+                    image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                    max_tokens: int = Form(460)):
+    """{"caption", "<model>Caption", "sceneObjects", "scene*"…, "model", "provider": "phala"} —
+    the Eye's own prompt and parse, answered by Phala. {} when the model saw nothing usable."""
+    from . import phala
+    png, name, err = await _read_image(image, image_path)
+    if err is not None:
+        return err
+    try:
+        return JSONResponse(await asyncio.to_thread(phala.see, png, name, max_tokens))
+    except phala.PhalaError as e:
+        return _phala_unavailable(e)
+
+
+@app.post("/phala/vl", tags=["phala"], summary="Image + your prompt on Phala — the local /vl body")
+async def phala_vl(prompt: str = Form(...),
+                   image: UploadFile | None = File(None),
+                   image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                   max_tokens: int = Form(320),
+                   temperature: float = Form(0.3)):
+    """{"text", "model", "provider": "phala"} — no parsing; the caller owns the prompt."""
+    from . import phala
+    png, name, err = await _read_image(image, image_path)
+    if err is not None:
+        return err
+    try:
+        return JSONResponse(await asyncio.to_thread(phala.vl, png, prompt, name,
+                                                    max_tokens=max_tokens, temperature=temperature))
+    except phala.PhalaError as e:
+        return _phala_unavailable(e)
+
+
+@app.get("/phala/health", tags=["phala"], summary="Phala config, key, reachability")
+def phala_health():
+    from . import phala
+    return phala.health()
+
+
 @app.api_route("/{path:path}",
                methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 async def _forward(path: str, request: Request):
