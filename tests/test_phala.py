@@ -47,8 +47,7 @@ def test_complete_is_a_passthrough(monkeypatch):
     body = kw["json"]
     assert body["model"] == "qwen/qwen3.8-27b"
     assert body["provider"] == {"aci_verified": True}                    # the snippet's extra_body
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}   # thinking off (discussed)
-    assert "temperature" not in body and "top_p" not in body            # nothing the caller did not pass
+    assert set(body) == {"model", "messages", "provider"}                # nothing the caller did not pass
     assert kw["headers"]["Authorization"] == "Bearer k-test"
     content = body["messages"][0]["content"]
     assert content[0]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode()   # byte for byte

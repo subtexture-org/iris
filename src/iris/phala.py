@@ -15,7 +15,6 @@ Config (iris.yml):
       api_key_file: ~/.config/arke/phala-api-key
       model: qwen/qwen3.8-27b
       aci_verified: true
-      thinking: false       # Qwen 3.8 reasons for minutes unless told not to
       timeout_s: 180
 """
 from __future__ import annotations
@@ -73,8 +72,7 @@ def _data_url(image: bytes, filename: str, s: dict | None = None) -> str:
 
 
 def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.png",
-             max_tokens: int = 460, temperature: float | None = None,
-             thinking: bool | None = None) -> dict:
+             max_tokens: int | None = None, temperature: float | None = None) -> dict:
     """One chat completion. Returns {"text": <assistant text>, "model": <model>,
     "id": <phala completion id>}. Raises PhalaError on anything but a 200 with a
     choice in it."""
@@ -88,21 +86,18 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
     if image is not None:
         content.append({"type": "image_url", "image_url": {"url": _data_url(image, filename, s)}})
     content.append({"type": "text", "text": prompt})
+    # Exactly Rob's snippet: model, messages, provider.aci_verified — plus only what the
+    # caller passed. No flags of ours ("just pass it through; don't add flags", 2026-09-05).
     body: dict = {
         "model": str(s.get("model") or "qwen/qwen3.8-27b"),
         "messages": [{"role": "user", "content": content}],
-        "max_tokens": int(max_tokens),
     }
-    think = bool(s.get("thinking", False)) if thinking is None else bool(thinking)
-    if temperature is not None:                            # only what the caller passed
+    if max_tokens is not None:
+        body["max_tokens"] = int(max_tokens)
+    if temperature is not None:
         body["temperature"] = float(temperature)
     if s.get("aci_verified", True):
         body["provider"] = {"aci_verified": True}          # the snippet's extra_body, inline
-    if not think:
-        # Qwen 3.8 thinks by default and Phala's template ignores a /no_think line in the
-        # prompt: 160 s for one caption, most of it reasoning tokens (2026-09-05). The
-        # template kwarg turns it off: ~35 s, 0 reasoning tokens.
-        body["chat_template_kwargs"] = {"enable_thinking": False}
     url = str(s.get("base_url") or "https://inference.phala.com/v1").rstrip("/") + "/chat/completions"
     timeout = float(s.get("timeout_s", 180) or 180)
     try:
@@ -120,13 +115,13 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
     return {"text": text, "model": str(doc.get("model") or body["model"]), "id": doc.get("id")}
 
 
-def vl(image: bytes, prompt: str, filename: str = "image.png", *, max_tokens: int = 320,
-       temperature: float | None = None, thinking: bool | None = None) -> dict:
+def vl(image: bytes, prompt: str, filename: str = "image.png", *, max_tokens: int | None = None,
+       temperature: float | None = None) -> dict:
     """Image + the caller's prompt → {"text", "model", "provider"}. No parsing; the caller
-    owns the prompt. `thinking` per request overrides the config default."""
+    owns the prompt and every knob."""
     from .eye import _strip_think
     out = complete(prompt, image=image, filename=filename, max_tokens=max_tokens,
-                   temperature=temperature, thinking=thinking)
+                   temperature=temperature)
     return {"text": _strip_think(out["text"]).strip(), "model": out["model"], "provider": "phala"}
 
 

@@ -405,9 +405,8 @@ async def percept_vlm(image: UploadFile | None = File(None),
                       image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
                       prompt: str | None = Form(None, description="one question or instruction"),
                       prompts: str | None = Form(None, description='JSON list of prompts — one completion each, image resent each time'),
-                      max_tokens: int = Form(460),
-                      temperature: float | None = Form(None, description="sent only if given"),
-                      thinking: bool = Form(False, description="let the model reason first — slower (minutes), better on counting / small text / multi-step")):
+                      max_tokens: int | None = Form(None, description="sent only if given"),
+                      temperature: float | None = Form(None, description="sent only if given")):
     """{"text": …, "model": …, "provider": "phala"} for `prompt`; {"answers": [{"prompt", "text"}…], …}
     for `prompts`. Plain text out — the caller owns the prompt and the parse. Passthrough:
     the image bytes go to Phala untouched. Phala keeps nothing between requests: the
@@ -431,7 +430,7 @@ async def percept_vlm(image: UploadFile | None = File(None),
         return JSONResponse(status_code=400, content={"detail": "prompt or prompts required"})
     try:
         outs = [await asyncio.to_thread(phala.vl, png, q, name, max_tokens=max_tokens,
-                                        temperature=temperature, thinking=thinking)
+                                        temperature=temperature)
                 for q in asks]
     except phala.PhalaError as e:
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
