@@ -168,7 +168,7 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     # percept route: answered by the node
     r = c.post("/percept/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 200 and r.json() == {"regions": [{"prompt": "dog"}]}
-    assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3"})]
+    assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3", "polygon_verts": "16"})]
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})
     assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
@@ -186,5 +186,5 @@ def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
     monkeypatch.setattr(percept, "spec", lambda: None)
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
-    r = c.post("/percept/see_pose", files={"image": ("a.png", b"x")})
+    r = c.post("/percept/pose", files={"image": ("a.png", b"x")})
     assert r.status_code == 503 and "disabled" in r.json()["detail"]

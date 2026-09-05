@@ -54,7 +54,7 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from . import config
@@ -286,35 +286,31 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
 
 # ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
 # Rob, 2026-09-05: "a completely separate set of endpoints … I don't want to
-# interfere with Pool's workload on the local percept." So /segment, /embed and
-# /see_pose stay exactly what they were — irisd, on the Mac — and these three go
+# interfere with Pool's workload on the local percept." (And: "just pose", not
+# see_pose.) So /segment, /embed and /see_pose stay exactly what they were — irisd, on the Mac — and these three go
 # to a tailnet percept node or fail: no node ready → 503 backend_down, never a
 # quiet fallback to the Mac. Same request and response shapes as the local routes,
 # so a caller (Pan, first) switches a URL prefix and nothing else. `image_path`
 # is read here on the Mac and shipped as bytes.
-async def _percept_gaze(gaze: str, request: Request):
+async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str | None,
+                        data: dict) -> JSONResponse:
     from . import percept
     if percept.spec() is None:
         return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
-    try:
-        form = await request.form()
-    except Exception:
-        return JSONResponse(status_code=400, content={"detail": "multipart form expected"})
-    upload = form.get("image")
-    data = {k: v for k, v in form.multi_items() if k not in ("image", "image_path") and isinstance(v, str)}
-    image: bytes | None = None
+    png: bytes | None = None
     filename = "image.png"
-    if upload is not None and hasattr(upload, "read"):
-        image = await upload.read()
-        filename = getattr(upload, "filename", None) or filename
-    elif form.get("image_path"):
-        p = Path(str(form.get("image_path"))).expanduser()
+    if image is not None:
+        png = await image.read()
+        filename = image.filename or filename
+    elif image_path:
+        p = Path(image_path).expanduser()
         if not p.is_file():
             return JSONResponse(status_code=404, content={"detail": f"image_path not found: {p}"})
-        image, filename = p.read_bytes(), p.name
+        png, filename = p.read_bytes(), p.name
     elif not (gaze == "embed" and data.get("text")):
         return JSONResponse(status_code=400, content={"detail": "image (upload), image_path, or text required"})
-    out = await asyncio.to_thread(percept.call, gaze, image=image, filename=filename, data=data)
+    data = {k: str(v) for k, v in data.items() if v is not None}
+    out = await asyncio.to_thread(percept.call, gaze, image=png, filename=filename, data=data)
     if out is None:
         snap = percept.snapshot()
         return _unavailable(503, f"no percept node could take {gaze} "
@@ -322,22 +318,37 @@ async def _percept_gaze(gaze: str, request: Request):
     return JSONResponse(out)
 
 
-@app.post("/percept/segment")
-async def percept_segment(request: Request):
-    return await _percept_gaze("segment", request)
+@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node")
+async def percept_segment(prompts: str = Form(..., description="comma-separated nouns to ground, e.g. woman,dog"),
+                          image: UploadFile | None = File(None),
+                          image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                          confidence: float = Form(0.4),
+                          polygon_verts: int = Form(16)):
+    """Same body as the local /segment: {"regions": [{prompt, score, bbox, area, polygon, verts}, …]}.
+    Runs on a Salad node, never on the Mac; 503 backend_down when no node is ready."""
+    return await _percept_gaze("segment", image=image, image_path=image_path,
+                               data={"prompts": prompts, "confidence": confidence, "polygon_verts": polygon_verts})
 
 
-@app.post("/percept/embed")
-async def percept_embed(request: Request):
-    return await _percept_gaze("embed", request)
+@app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node")
+async def percept_embed(image: UploadFile | None = File(None),
+                        image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                        text: str | None = Form(None, description="embed this text instead of an image")):
+    """Same body as the local /embed: {"vector": [2048 floats, unit-norm], "dim": 2048}.
+    Same model and vector space as the Mac (Qwen3-VL-Embedding-2B)."""
+    return await _percept_gaze("embed", image=image, image_path=image_path, data={"text": text})
 
 
-@app.post("/percept/see_pose")
-async def percept_see_pose(request: Request):
-    return await _percept_gaze("see_pose", request)
+@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from a Salad perception node")
+async def percept_pose(image: UploadFile | None = File(None),
+                       image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
+                       with_keypoints: bool = Form(True)):
+    """Same body as the local /see_pose: {"skeleton_png_b64": …, "keypoints": [[[x,y,c]×133] per person]}."""
+    return await _percept_gaze("see_pose", image=image, image_path=image_path,
+                               data={"with_keypoints": "true" if with_keypoints else "false"})
 
 
-@app.get("/percept/health")
+@app.get("/percept/health", tags=["percept"], summary="The perception nodes the door can see")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
     depth per model on each ready node (one 2 s probe each)."""

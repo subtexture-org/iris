@@ -67,7 +67,7 @@ env `TS_AUTHKEY` (tag:percept key, `~/.config/arke/ts-authkey-percept`),
 
 Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
 `api_auth`, `timeout_s`, `refresh_s`, `max_queue`). The nodes are reachable ONLY at
-the door's `/percept/segment`, `/percept/embed`, `/percept/see_pose`; `/percept/health`
+the door's `/percept/segment`, `/percept/embed`, `/percept/pose`; `/percept/health`
 shows the roster and each ready node's per-model queue. The local `/segment`,
 `/embed`, `/see_pose` never use them (Rob, 2026-09-05). No node ready → 503
 `backend_down`, never a fallback to the Mac. First caller: Pan.

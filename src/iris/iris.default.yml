@@ -155,7 +155,7 @@ pose:
                       # wheel as a future optimization (measure before enabling).
 
 # ── percept: Iris's three small gazes on Salad CUDA nodes (deploy/salad-percept) ──
-# Served ONLY at /percept/segment, /percept/embed, /percept/see_pose (+ /percept/health)
+# Served ONLY at /percept/segment, /percept/embed, /percept/pose (+ /percept/health)
 # on the door. The local /segment, /embed, /see_pose never use the nodes (Rob,
 # 2026-09-05: separate endpoints, Pool's local workload untouched). No node ready →
 # 503 backend_down, never a fallback to the Mac. Same bodies as the local routes.
