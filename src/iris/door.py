@@ -315,7 +315,20 @@ async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str 
         snap = percept.snapshot()
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})")
+    # PROVENANCE (w4r3z-pan, 2026-09-05): Pan records `model` from the response, and a
+    # remote embedding is the same network at a different precision (bf16 CUDA vs the
+    # Mac's 8-bit MLX, cosine 0.998) — same space, not the same bytes — so it must be
+    # labelled, not mixed in silently. The node itself returns the bare local body.
+    if isinstance(out, dict):
+        out = out | _PERCEPT_PROVENANCE.get(gaze, {}) | {"provider": "salad"}
     return JSONResponse(out)
+
+
+_PERCEPT_PROVENANCE = {
+    "embed":    {"model": "Qwen/Qwen3-VL-Embedding-2B", "precision": "bf16-cuda"},
+    "segment":  {"model": "facebook/sam3", "precision": "fp32+bf16-autocast"},
+    "see_pose": {"model": "rtmlib/RTMW-x-l", "precision": "onnx-cuda"},
+}
 
 
 @app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node")

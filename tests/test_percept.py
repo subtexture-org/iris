@@ -167,7 +167,9 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     assert seen == []
     # percept route: answered by the node
     r = c.post("/percept/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
-    assert r.status_code == 200 and r.json() == {"regions": [{"prompt": "dog"}]}
+    assert r.status_code == 200
+    assert r.json() == {"regions": [{"prompt": "dog"}], "model": "facebook/sam3",
+                        "precision": "fp32+bf16-autocast", "provider": "salad"}   # provenance for Pan
     assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3", "polygon_verts": "16"})]
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})
