@@ -319,20 +319,9 @@ async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str 
         reason = "busy" if snap.get("ready") else "backend_down"
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})", reason=reason)
-    # PROVENANCE (w4r3z-pan, 2026-09-05): Pan records `model` from the response, and a
-    # remote embedding is the same network at a different precision (bf16 CUDA vs the
-    # Mac's 8-bit MLX, cosine 0.998) — same space, not the same bytes — so it must be
-    # labelled, not mixed in silently. The node itself returns the bare local body.
-    if isinstance(out, dict):
-        out = out | _PERCEPT_PROVENANCE.get(gaze, {}) | {"provider": "salad"}
+    # The node's answer, unchanged. Provenance (model, precision, provider) is stamped
+    # by the node itself, so a caller gets the same fields with or without this door.
     return JSONResponse(out)
-
-
-_PERCEPT_PROVENANCE = {
-    "embed":    {"model": "Qwen/Qwen3-VL-Embedding-2B", "precision": "bf16-cuda"},
-    "segment":  {"model": "facebook/sam3", "precision": "fp32+bf16-autocast"},
-    "see_pose": {"model": "rtmlib/RTMW-x-l", "precision": "onnx-cuda"},
-}
 
 
 @app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node")
@@ -361,7 +350,7 @@ async def percept_pose(image: UploadFile | None = File(None),
                        image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
                        with_keypoints: bool = Form(True)):
     """Same body as the local /see_pose: {"skeleton_png_b64": …, "keypoints": [[[x,y,c]×133] per person]}."""
-    return await _percept_gaze("see_pose", image=image, image_path=image_path,
+    return await _percept_gaze("pose", image=image, image_path=image_path,
                                data={"with_keypoints": "true" if with_keypoints else "false"})
 
 

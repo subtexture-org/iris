@@ -147,7 +147,7 @@ def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
 
 
 def test_alarm_shouts_on_two_misses_repeats_every_minute_and_says_back():
-    """Rob, 2026-09-05: 'I want them to fail loudly.' The alarm never restarts anything;
+    """Failures are loud, not healed (2026-09-05). The alarm never restarts anything;
     it crosses the strike line, shouts, repeats while down, and says when it is back."""
     from iris.door import _Alarm
     a = _Alarm(strikes=2, repeat_s=60)

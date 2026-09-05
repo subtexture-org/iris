@@ -118,8 +118,8 @@ def test_call_treats_5xx_as_node_trouble_and_4xx_as_ours(monkeypatch):
         calls.append(url)
         return _Resp(503, text="loading") if url.startswith("http://a:") else _Resp(400, text="bad")
     monkeypatch.setattr(httpx, "post", fake_post)
-    assert percept.call("see_pose", image=b"x", data={}) is None
-    assert calls == ["http://a:8000/see_pose", "http://b:8000/see_pose"]
+    assert percept.call("pose", image=b"x", data={}) is None
+    assert calls == ["http://a:8000/pose", "http://b:8000/pose"]
     assert percept._nodes["n0"]["ready"] is False            # the 503 node is down
     assert percept._nodes["n1"]["ready"] is True             # the 400 node is fine; we were wrong
 
@@ -144,7 +144,7 @@ def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(mon
 
 
 def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(monkeypatch):
-    """Rob, 2026-09-05: separate endpoints. /segment /embed /see_pose ride the
+    """Separate endpoints (2026-09-05). /segment /embed /see_pose ride the
     catch-all to irisd whatever percept is doing; /percept/* go to a node or 503."""
     from iris import door, percept
     monkeypatch.setattr(percept, "spec", lambda: _spec())
@@ -168,8 +168,7 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     # percept route: answered by the node
     r = c.post("/percept/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 200
-    assert r.json() == {"regions": [{"prompt": "dog"}], "model": "facebook/sam3",
-                        "precision": "fp32+bf16-autocast", "provider": "salad"}   # provenance for Pan
+    assert r.json() == {"regions": [{"prompt": "dog"}]}                      # the node's answer, unchanged
     assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3", "polygon_verts": "16"})]
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})

@@ -2,12 +2,15 @@
 
     POST /segment   prompts=<a,b,c> image=<file> [confidence] [polygon_verts] → {"regions":[…]}
     POST /embed     image=<file> | text=<str>                               → {"vector":[…],"dim":2048}
-    POST /see_pose  image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
+    POST /pose      image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
     GET  /healthz                                                           → 200 once all three are hot, 503 before
 
-Bodies are byte-for-byte what iris/server.py returns for the same routes, so the door (or
-Eye) can hand a gaze here and hand the answer back without translating. Only `image`
-uploads — `image_path` is a Mac path and means nothing on a Salad node.
+Bodies are what iris/server.py returns for the same gazes, plus three provenance
+fields on every answer — `model`, `precision`, `provider` — so a caller reading the
+answer knows which network, at what precision, on whose hardware produced it, whether
+the call came through the Iris door or straight to this node. The door forwards these
+answers unchanged. Only `image` uploads — `image_path` is a Mac path and means nothing
+on a Salad node.
 
 Each model has its own lock, so embed, segment and pose run side by side on the
 card; /healthz reports the per-model queue so Iris can route around a busy node. Uploads land in a tempfile
@@ -35,7 +38,7 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="percept", description="segment / embed / see_pose on CUDA")
+app = FastAPI(title="percept", description="segment / embed / pose on CUDA")
 
 # One lock PER MODEL (v1.2): embed, segment and pose run side by side on the card —
 # 9.2 GB resident leaves room for their activations on 12 GB. v1 had one lock for all
@@ -48,6 +51,15 @@ _ready = {"pose": False, "sam3": False, "embed": False}
 _boot_error: Optional[str] = None
 
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "Qwen/Qwen3-VL-Embedding-2B")
+PROVIDER = os.environ.get("PERCEPT_PROVIDER", "salad")
+# Provenance stamped on every answer. A vector from this node is the same network as
+# the Mac's 8-bit MLX copy at a different precision — same space, not the same bytes —
+# so it must be labelled at the source, not by whoever relays it.
+_PROVENANCE = {
+    "sam3":  {"model": "facebook/sam3", "precision": "fp32+bf16-autocast", "provider": PROVIDER},
+    "embed": {"model": EMBED_MODEL, "precision": "bf16-cuda", "provider": PROVIDER},
+    "pose":  {"model": "rtmlib/RTMW-x-l", "precision": "onnx-cuda", "provider": PROVIDER},
+}
 EMBED_INSTRUCTION = "Represent the user's input."
 EMBED_MAX_LENGTH = 8192
 # mlx_embeddings.models.qwen3_vl.processor: IMAGE_FACTOR = 32; these ride the image
@@ -286,7 +298,7 @@ async def segment(prompts: str = Form(...),
     prompt_list = [s.strip() for s in prompts.split(",") if s.strip()]
     async with _Upload(image) as p:
         with _gaze("sam3"):
-            return {"regions": _segment(model, p, prompt_list, confidence, polygon_verts)}
+            return {"regions": _segment(model, p, prompt_list, confidence, polygon_verts)} | _PROVENANCE["sam3"]
 
 
 def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts: int) -> list:
@@ -342,23 +354,23 @@ async def embed(image: Optional[UploadFile] = File(None),
     if text:
         with _gaze("embed"):
             vec = model.embed({"text": text})
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
     async with _Upload(image) as p:
         with _gaze("embed"):
             vec = model.embed({"image": str(p)})
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
 
 
-@app.post("/see_pose")
-async def see_pose(image: Optional[UploadFile] = File(None),
-                   with_keypoints: bool = Form(True)):
+@app.post("/pose")
+async def pose(image: Optional[UploadFile] = File(None),
+               with_keypoints: bool = Form(True)):
     model = _require("pose")
     async with _Upload(image) as p:
         with _gaze("pose"):
-            return _see_pose(model, p, with_keypoints)
+            return _pose(model, p, with_keypoints) | _PROVENANCE["pose"]
 
 
-def _see_pose(model, path: Path, with_keypoints: bool) -> dict:
+def _pose(model, path: Path, with_keypoints: bool) -> dict:
     """Verbatim contract of iris.eye.Eye._see_pose_rtmw: skeleton PNG on black +
     one [[x,y,c],…] list per person (133 COCO-WholeBody joints). {} on failure."""
     import cv2
@@ -366,11 +378,11 @@ def _see_pose(model, path: Path, with_keypoints: bool) -> dict:
     try:
         img = cv2.imread(str(path))
         if img is None:
-            _log(f"see_pose: cv2 could not read {path}")
+            _log(f"pose: cv2 could not read {path}")
             return {}
         keypoints, scores = model(img)
     except Exception as e:                                     # noqa: BLE001
-        _log(f"see_pose: rtmw failed ({type(e).__name__}: {str(e)[:160]})")
+        _log(f"pose: rtmw failed ({type(e).__name__}: {str(e)[:160]})")
         return {}
     result: dict = {}
     try:
@@ -380,7 +392,7 @@ def _see_pose(model, path: Path, with_keypoints: bool) -> dict:
         if ok:
             result["skeleton_png_b64"] = base64.b64encode(buf.tobytes()).decode("ascii")
     except Exception as e:                                     # noqa: BLE001
-        _log(f"see_pose: skeleton draw failed ({type(e).__name__})")
+        _log(f"pose: skeleton draw failed ({type(e).__name__})")
     if with_keypoints:
         poses = []
         for person_kpts, person_scores in zip(keypoints, scores):

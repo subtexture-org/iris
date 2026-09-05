@@ -57,6 +57,21 @@ so the vectors land in the Pool's existing space — do not "improve" it.
 8. Salad group RAM: 24 GB (`resources.memory` 24576). At 12 GB the models' CPU-side
    load could be killed before reaching the card.
 
+## Build, app.py-only (no pod, ~10 s)
+
+When only `app.py` changes, do not rebuild: put the file on as one layer from the Mac.
+
+    mkdir -p stage/app/percept && cp app.py stage/app/percept/ && chmod 644 stage/app/percept/app.py
+    (cd stage && tar --format=ustar --uid 0 --gid 0 -cf ../layer.tar app)
+    crane auth login index.docker.io -u goodlux --password-stdin < ~/.config/arke/dockerhub-push.token
+    crane append -b docker.io/goodlux/salad-forge:percept-v1.3 -f layer.tar -t docker.io/goodlux/salad-forge:percept-v1.4
+    crane config docker.io/goodlux/salad-forge:percept-v1.4 | jq .config.Entrypoint   # ["/entrypoint.sh"]
+
+`crane append` keeps the base image's config (entrypoint, env) and pushes only the
+new layer. v1.4 (2026-09-05) was built this way. Verify the result LIVE before the
+old group goes: create the new group alongside, wait for its node's /healthz 200,
+call /pose and /embed on that node directly and check the answer, then delete the old.
+
 ## Deploy
 
 `deploy-salad.sh` — 12 GB classes only (3060 12GB is the workhorse), low priority,
@@ -69,17 +84,16 @@ Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
 `api_auth`, `timeout_s`, `refresh_s`, `max_queue`). The nodes are reachable ONLY at
 the door's `/percept/segment`, `/percept/embed`, `/percept/pose`; `/percept/health`
 shows the roster and each ready node's per-model queue. The local `/segment`,
-`/embed`, `/see_pose` never use them (Rob, 2026-09-05). No node ready → 503
+`/embed`, `/see_pose` never use them (2026-09-05). No node ready → 503
 `backend_down`, never a fallback to the Mac. First caller: Pan.
 
 ## Live state (2026-09-05 12:55Z)
 
-Group `percept-c`, image `percept-v1.3` (v1.2 + SAM3 back to fp32 weights), RTX 3060
-12GB only, US only, 24 GB RAM, 2 replicas (Rob's setting). Verified through the door
-against the Mac: embed cosine 0.998, pose 0.59 px, segment IoU 0.96–0.998; 6–11 s per
-gaze. Reachable ONLY at /percept/segment|embed|pose; /percept/vlm is Phala (see
-src/iris/phala.py); /percept/health shows both. Every Salad answer carries model /
-precision / provider. Rob starts and stops the group in the console.
+Group `percept-d`, image `percept-v1.4` (v1.3 + app.py: `/pose`, provenance stamped by
+the node), RTX 3060 12 GB only, US only, 24 GB RAM, 2 replicas, priority low. `percept-c`
+(v1.3) deleted 2026-09-05 after the roll. The quota is 10 replicas across ALL groups
+(forge-3090 holds 8), so a roll goes: old group → 1 replica, new group at 1, verify,
+delete old, new group → 2. The route on the node is `/pose`; `/see_pose` is gone.
 
 ## Verify
 

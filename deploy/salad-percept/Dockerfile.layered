@@ -1,7 +1,11 @@
-# percept v1.3 — layered on v1.2: app.py only (SAM3 back to fp32 weights; the bf16
-# cast in v1.2 made segment return nothing). v1.1 fixed the interpreter, v1.2 the
-# htpasswd mode and per-model locks.
-FROM docker.io/goodlux/salad-forge:percept-v1.2
+# percept v1.4 — layered on v1.3: app.py only (/pose replaces /see_pose; every answer
+# carries model/precision/provider from the node itself, so a caller gets the same
+# fields with or without the Iris door). Built WITHOUT a build pod: the one changed
+# file goes on as a layer from the Mac with crane (see RUNBOOK "Build, app.py-only").
+# This Dockerfile is the equivalent for a full rebuild.
+# History: v1.3 = SAM3 back to fp32 weights (the bf16 cast in v1.2 made segment return
+# nothing); v1.2 = htpasswd mode + per-model locks; v1.1 = the interpreter fix.
+FROM docker.io/goodlux/salad-forge:percept-v1.3
 ARG SAM3_REF=main
 RUN /usr/local/bin/python -m pip install --no-cache-dir \
         "fastapi>=0.115" "uvicorn[standard]>=0.30" python-multipart pillow numpy \

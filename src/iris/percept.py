@@ -1,6 +1,6 @@
 """percept — where a gaze goes when a tailnet perception node can answer it.
 
-Three of Iris's gazes (segment, embed, see_pose) are small models that block irisd's
+Three of Iris's gazes (segment, embed, pose) are small models that block irisd's
 main thread for seconds each. A `percept` node (deploy/salad-percept) serves the same
 three routes with the same bodies on a cheap CUDA card over the tailnet. This module
 is the ONE place Iris decides whether to send a gaze there:
@@ -158,7 +158,7 @@ def _mark_down(url: str, why: str) -> None:
                 p["ready"], p["error"] = False, why
 
 
-_MODEL_FOR = {"segment": "sam3", "embed": "embed", "see_pose": "pose"}
+_MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose"}
 
 
 def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:
