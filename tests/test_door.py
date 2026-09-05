@@ -145,3 +145,18 @@ def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
     exc2 = RenderUnavailableError("y")
     body2 = json.loads(asyncio.run(server._render_unavailable_handler(None, exc2)).body)
     assert body2["reason"] == "backend_down" and body2["scope"] == "fleet"
+
+
+def test_keeper_respawns_after_two_misses_and_honours_the_cooldown():
+    """The door's keeper (2026-09-05): a sibling seen down twice in a row is
+    respawned; a flapping one is respawned at most once per cooldown; a hit resets."""
+    from iris.door import _Keeper
+    k = _Keeper("irisd", strikes=2, cooldown_s=120)
+    assert k.observe(True, 0) is False
+    assert k.observe(False, 15) is False          # one miss: not yet
+    assert k.observe(False, 30) is True           # two: respawn
+    assert k.observe(False, 45) is False          # still down, inside cooldown
+    assert k.observe(False, 60) is False
+    assert k.observe(False, 151) is True          # cooldown over, still down: again
+    assert k.observe(True, 166) is False          # back: counters reset
+    assert k.observe(False, 181) is False         # a single miss after recovery is not a respawn
