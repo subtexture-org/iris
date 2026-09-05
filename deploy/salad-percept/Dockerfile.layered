@@ -1,4 +1,4 @@
-# percept v1.4 — layered on v1.3: app.py only (/pose replaces /see_pose; every answer
+# percept v1.5 — layered on v1.3: app.py + nginx.conf (/pose replaces /see_pose in BOTH; every answer
 # carries model/precision/provider from the node itself, so a caller gets the same
 # fields with or without the Iris door). Built WITHOUT a build pod: the one changed
 # file goes on as a layer from the Mac with crane (see RUNBOOK "Build, app.py-only").

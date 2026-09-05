@@ -89,11 +89,18 @@ shows the roster and each ready node's per-model queue. The local `/segment`,
 
 ## Live state (2026-09-05 12:55Z)
 
-Group `percept-d`, image `percept-v1.4` (v1.3 + app.py: `/pose`, provenance stamped by
-the node), RTX 3060 12 GB only, US only, 24 GB RAM, 2 replicas, priority low. `percept-c`
-(v1.3) deleted 2026-09-05 after the roll. The quota is 10 replicas across ALL groups
-(forge-3090 holds 8), so a roll goes: old group → 1 replica, new group at 1, verify,
-delete old, new group → 2. The route on the node is `/pose`; `/see_pose` is gone.
+Group `percept-e`, image `percept-v1.5` (v1.3 + app.py + nginx allowlist: `/pose`,
+provenance stamped by the node), RTX 3060 12 GB only, US only, 24 GB RAM, 2 replicas,
+priority low. `percept-c` (v1.3) deleted 2026-09-05 after the roll. The quota is 10
+replicas across ALL groups (forge-3090 holds 8), so a roll goes: old group → 1 replica,
+new group at 1, verify, delete old, new group → 2. A fresh host pulls the 17.5 GB image in
+45–75 min; reallocating a "downloading" instance restarts that from zero, so leave it
+alone under 75 min. The route on the node is `/pose`; `/see_pose` is gone.
+
+**A route lives in two files.** `app.py` serves it and `nginx.conf` allowlists it
+(`location = /...`); nginx answers 404 `{"detail":"not found"}` for anything not
+listed. v1.4 renamed the route in app.py only and shipped a node whose /pose was a
+404 (found by calling the node directly — always do that before the old group goes).
 
 ## Verify
 

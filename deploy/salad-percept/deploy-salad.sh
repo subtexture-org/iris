@@ -82,8 +82,12 @@ cat "$OUT"; echo; rm -f "$OUT"
 
 # A created group does NOT start on its own (autostart_policy notwithstanding): it sits
 # "stopped"/"pending" until told. 2026-09-05 a v1.4 group sat 33 minutes for want of this.
-sleep 2
-curl -sS -o /dev/null -w "start: HTTP %{http_code}\n" -X POST -H "Salad-Api-Key: ${SALAD_API_KEY}" "${API}/${GROUP_NAME}/start"
+# Salad answers 400 to a start in the first seconds after create; retry until 2xx.
+for i in $(seq 1 30); do
+  SC=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "Salad-Api-Key: ${SALAD_API_KEY}" "${API}/${GROUP_NAME}/start")
+  [ "${SC#2}" != "$SC" ] && { echo "start: HTTP ${SC}"; break; }
+  sleep 15
+done
 # US only. Salad refuses this patch while the group is still pending; retry until it lands.
 for i in $(seq 1 30); do
   CC=$(curl -sS -o /dev/null -w "%{http_code}" -X PATCH -H "Salad-Api-Key: ${SALAD_API_KEY}" \
