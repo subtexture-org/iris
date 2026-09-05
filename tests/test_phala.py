@@ -33,37 +33,32 @@ def _phala_answers(monkeypatch, text, *, capture=None):
     monkeypatch.setattr(httpx, "post", fake_post)
 
 
-def test_complete_sends_the_snippets_body_with_a_capped_jpeg(monkeypatch):
+def test_complete_is_a_passthrough(monkeypatch):
+    """The caller's bytes reach Phala untouched; only what the caller passed is sent."""
     from iris import phala
-    import io, base64
-    from PIL import Image
+    import base64
     seen = []
     _phala_answers(monkeypatch, "  a green woman and a dragon  ", capture=seen)
-    buf = io.BytesIO(); Image.new("RGB", (2000, 1200), "red").save(buf, format="PNG")
-    out = phala.vl(buf.getvalue(), "describe", "a.png")
+    png = b"\x89PNG\r\n\x1a\nFAKEBYTES"
+    out = phala.vl(png, "describe", "a.png")
     assert out == {"text": "a green woman and a dragon", "model": "qwen/qwen3.8-27b", "provider": "phala"}
     url, kw = seen[0]
     assert url == "https://inference.phala.com/v1/chat/completions"
     body = kw["json"]
     assert body["model"] == "qwen/qwen3.8-27b"
     assert body["provider"] == {"aci_verified": True}                    # the snippet's extra_body
-    assert body["chat_template_kwargs"] == {"enable_thinking": False}   # or Qwen reasons for minutes
-    assert body["temperature"] == 0.7 and body["top_p"] == 0.8            # Qwen's non-thinking defaults
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}   # thinking off (discussed)
+    assert "temperature" not in body and "top_p" not in body            # nothing the caller did not pass
     assert kw["headers"]["Authorization"] == "Bearer k-test"
     content = body["messages"][0]["content"]
-    assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    sent = Image.open(io.BytesIO(base64.b64decode(content[0]["image_url"]["url"].split(",", 1)[1])))
-    assert sent.size == (2000, 1200) and sent.format == "JPEG"          # re-encoded, NOT resized
+    assert content[0]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode()   # byte for byte
     assert content[1]["text"] == "describe"
 
 
 def test_vl_returns_text_and_model(monkeypatch):
     from iris import phala
     _phala_answers(monkeypatch, "  a red cube  ")
-    import io
-    from PIL import Image
-    buf = io.BytesIO(); Image.new("RGB", (64, 64), "red").save(buf, format="PNG")
-    assert phala.vl(buf.getvalue(), "what is this?", "a.png") == {"text": "a red cube", "model": "qwen/qwen3.8-27b", "provider": "phala"}
+    assert phala.vl(b"\xff\xd8JPEGBYTES", "what is this?", "a.jpg") == {"text": "a red cube", "model": "qwen/qwen3.8-27b", "provider": "phala"}
 
 
 def test_errors_become_phala_error_with_status(monkeypatch):

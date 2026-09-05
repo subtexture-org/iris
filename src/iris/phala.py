@@ -16,8 +16,6 @@ Config (iris.yml):
       model: qwen/qwen3.8-27b
       aci_verified: true
       thinking: false       # Qwen 3.8 reasons for minutes unless told not to
-      max_side: 0           # images go as JPEG at their own size; a cap only if someone asks
-      jpeg_quality: 90
       timeout_s: 180
 """
 from __future__ import annotations
@@ -55,30 +53,23 @@ class PhalaError(RuntimeError):
         self.status = status
 
 
-def _prepare_image(image: bytes, s: dict) -> tuple[bytes, str]:
-    """Re-encode for the wire as an RGB JPEG at the image's OWN size. A 1.8 MB PNG
-    (2.4 MB as base64) timed out at Phala after 200 s; the same picture as a 300 KB
-    JPEG came back in 37 s (2026-09-05). Nothing is resized: Rob, same day, "I didn't
-    ask you to resize the image" — `max_side` exists only for the day someone asks,
-    and is off (0) by default."""
-    import io
-    from PIL import Image
-    max_side = int(s.get("max_side", 0) or 0)
-    quality = int(s.get("jpeg_quality", 90) or 90)
-    try:
-        im = Image.open(io.BytesIO(image)).convert("RGB")
-    except Exception as e:                                  # noqa: BLE001
-        raise PhalaError(f"unreadable image: {type(e).__name__}") from e
-    if max_side and max(im.size) > max_side:
-        im.thumbnail((max_side, max_side))
-    buf = io.BytesIO()
-    im.save(buf, format="JPEG", quality=quality, optimize=True)
-    return buf.getvalue(), "image/jpeg"
-
-
 def _data_url(image: bytes, filename: str, s: dict | None = None) -> str:
-    data, mime = _prepare_image(image, s or {})
-    return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+    """The caller's bytes, untouched. PASSTHROUGH MEANS PASSTHROUGH (Rob, 2026-09-05):
+    no re-encoding, no resizing — the mime type is read from the bytes, nothing else
+    is inferred or changed. If Phala refuses a payload, the caller sees Phala's error."""
+    head = image[:12]
+    if head.startswith(b"\x89PNG"):
+        mime = "image/png"
+    elif head.startswith(b"\xff\xd8"):
+        mime = "image/jpeg"
+    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        mime = "image/webp"
+    elif head.startswith(b"GIF8"):
+        mime = "image/gif"
+    else:
+        ext = (filename.rsplit(".", 1)[-1] if "." in filename else "png").lower()
+        mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}.get(ext, "image/png")
+    return f"data:{mime};base64," + base64.b64encode(image).decode("ascii")
 
 
 def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.png",
@@ -103,9 +94,8 @@ def complete(prompt: str, *, image: bytes | None = None, filename: str = "image.
         "max_tokens": int(max_tokens),
     }
     think = bool(s.get("thinking", False)) if thinking is None else bool(thinking)
-    # Qwen3.8's card: thinking → temperature 1.0 / top_p 0.95; non-thinking → 0.7 / 0.80.
-    body["temperature"] = float(temperature) if temperature is not None else (1.0 if think else 0.7)
-    body["top_p"] = 0.95 if think else 0.8
+    if temperature is not None:                            # only what the caller passed
+        body["temperature"] = float(temperature)
     if s.get("aci_verified", True):
         body["provider"] = {"aci_verified": True}          # the snippet's extra_body, inline
     if not think:

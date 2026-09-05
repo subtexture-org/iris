@@ -406,11 +406,12 @@ async def percept_vlm(image: UploadFile | None = File(None),
                       prompt: str | None = Form(None, description="one question or instruction"),
                       prompts: str | None = Form(None, description='JSON list of prompts — one completion each, image resent each time'),
                       max_tokens: int = Form(460),
-                      temperature: float | None = Form(None, description="default 0.7 with thinking off, 1.0 with it on (Qwen's card)"),
+                      temperature: float | None = Form(None, description="sent only if given"),
                       thinking: bool = Form(False, description="let the model reason first — slower (minutes), better on counting / small text / multi-step")):
     """{"text": …, "model": …, "provider": "phala"} for `prompt`; {"answers": [{"prompt", "text"}…], …}
-    for `prompts`. Plain text out — the caller owns the prompt and the parse. Phala keeps
-    nothing between requests: the image is resent for every prompt in `prompts`."""
+    for `prompts`. Plain text out — the caller owns the prompt and the parse. Passthrough:
+    the image bytes go to Phala untouched. Phala keeps nothing between requests: the
+    image is resent for every prompt in `prompts`."""
     import json as _json
     from . import phala
     png, name, err = await _read_image(image, image_path)
