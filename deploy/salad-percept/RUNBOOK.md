@@ -72,14 +72,14 @@ shows the roster and each ready node's per-model queue. The local `/segment`,
 `/embed`, `/see_pose` never use them (Rob, 2026-09-05). No node ready → 503
 `backend_down`, never a fallback to the Mac. First caller: Pan.
 
-## Live state (2026-09-05 06:40Z)
+## Live state (2026-09-05 12:55Z)
 
-Group `percept-b`, image `percept-v1.2`, RTX 3060 12GB only, US only, 24 GB RAM,
-3 replicas, created STOPPED — Rob starts and stops it; nothing here does either on
-its own. v1.2 = per-model locks, per-model `queue` in /healthz, bf16 SAM3. Iris side:
-`percept.enabled` is false in iris.yml until Rob says on; `percept.max_queue: 1`.
-Salad keeps a deleted group's name for a while and ignores a PATCH to
-`container.image` — recreate under a new name to change images.
+Group `percept-c`, image `percept-v1.3` (v1.2 + SAM3 back to fp32 weights), RTX 3060
+12GB only, US only, 24 GB RAM, 2 replicas (Rob's setting). Verified through the door
+against the Mac: embed cosine 0.998, pose 0.59 px, segment IoU 0.96–0.998; 6–11 s per
+gaze. Reachable ONLY at /percept/segment|embed|pose; /percept/vlm is Phala (see
+src/iris/phala.py); /percept/health shows both. Every Salad answer carries model /
+precision / provider. Rob starts and stops the group in the console.
 
 ## Verify
 
