@@ -287,75 +287,11 @@ def _ensure_irisd() -> None:
           f"(log: {_mlx._log_path()})", file=sys.stderr)
 
 
-# ── the keeper: siblings that die get put back ──────────────────────────────────
-# 2026-09-05: irisd died overnight with a clean log (the OS or the Metal abort MLX is
-# known for), the door kept answering "ok" with irisd marked down, and every caption
-# failed until a human looked eight hours later. The boot-time ensure only ever ran
-# once. This thread re-runs it: a sibling down for _KEEPER_STRIKES consecutive ticks
-# is respawned, at most once per _KEEPER_COOLDOWN_S so a crash loop cannot flap.
-# `mlx.managed: false` / no ensure_arke_cmd keep a sibling out of the keeper's hands,
-# exactly as they keep it out of `iris stop`.
-_KEEPER_TICK_S = 15.0
-_KEEPER_STRIKES = 2
-_KEEPER_COOLDOWN_S = 120.0
-
-
-class _Keeper:
-    """The decision half, pure so it can be tested: feed it up/down readings and a
-    clock; it says when to respawn. One instance per sibling."""
-
-    def __init__(self, name: str, *, strikes: int = _KEEPER_STRIKES,
-                 cooldown_s: float = _KEEPER_COOLDOWN_S):
-        self.name, self.strikes, self.cooldown_s = name, strikes, cooldown_s
-        self.misses = 0
-        self.last_respawn: float | None = None
-
-    def observe(self, up: bool, now: float) -> bool:
-        """Record one reading. Returns True when the caller should respawn now."""
-        if up:
-            self.misses = 0
-            return False
-        self.misses += 1
-        if self.misses < self.strikes:
-            return False
-        if self.last_respawn is not None and now - self.last_respawn < self.cooldown_s:
-            return False
-        self.last_respawn = now
-        self.misses = 0
-        return True
-
-
-def _keeper_loop() -> None:
-    irisd_k, arke_k = _Keeper("irisd"), _Keeper("arke")
-    while True:
-        time.sleep(_KEEPER_TICK_S)
-        now = time.time()
-        try:
-            if _irisd_cmd() is not None and irisd_k.observe(_mlx._listener_pid(_mlx_port()) is not None, now):
-                print(f"  iris.keeper: irisd not listening on :{_mlx_port()} for "
-                      f"{_KEEPER_STRIKES * _KEEPER_TICK_S:.0f}s — respawning", file=sys.stderr)
-                _ensure_irisd()
-        except Exception as ex:                          # noqa: BLE001 — the keeper never dies
-            print(f"  iris.keeper: irisd check failed ({type(ex).__name__}: {str(ex)[:120]})",
-                  file=sys.stderr)
-        try:
-            managed = _mlx._managed_arke()
-            if managed and arke_k.observe(_mlx._listener_pid(managed[1]) is not None, now):
-                print(f"  iris.keeper: arke not listening on :{managed[1]} for "
-                      f"{_KEEPER_STRIKES * _KEEPER_TICK_S:.0f}s — respawning", file=sys.stderr)
-                _mlx._ensure_arke()
-        except Exception as ex:                          # noqa: BLE001
-            print(f"  iris.keeper: arke check failed ({type(ex).__name__}: {str(ex)[:120]})",
-                  file=sys.stderr)
-
-
 @app.on_event("startup")
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
     the recipe warm so a bare {prompt} render fills from the forge's own defaults.
-    Every step best-effort — the door serves the moment it binds. Then the keeper
-    thread watches both siblings for the life of the door."""
-    threading.Thread(target=_keeper_loop, name="iris-keeper", daemon=True).start()
+    Every step best-effort — the door serves the moment it binds."""
     try:
         _mlx._ensure_arke()
     except Exception as ex:
