@@ -69,16 +69,14 @@ Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
 `api_auth`, `timeout_s`, `refresh_s`). The door's `/health` shows `.percept`
 (roster, ready, errors). With no node ready every gaze runs locally as before.
 
-## Live state (2026-09-04 15:15Z)
+## Live state (2026-09-05 06:40Z)
 
-Group `percept-a` (Salad keeps a deleted group's name for a while; a PATCH to
-`container.image` is silently ignored — delete and recreate under a new name),
-image `percept-v1.1` plus a `container.command` override that chmods the htpasswd
-to 644 before exec'ing the entrypoint (the v1.2 entrypoint has it baked; build it
-and drop the override). First node verified end to end through the door: embed
-cosine 0.998, pose 0.59 px, segment IoU 0.96–0.998. Latency 4–6 s per gaze through
-the door — the node sat ~210 ms away; the card's part is 0.3–0.8 s. Pin
-`country_codes: ["us"]` on the group next time.
+Group `percept-b`, image `percept-v1.2`, RTX 3060 12GB only, US only, 24 GB RAM,
+3 replicas, created STOPPED — Rob starts and stops it; nothing here does either on
+its own. v1.2 = per-model locks, per-model `queue` in /healthz, bf16 SAM3. Iris side:
+`percept.enabled` is false in iris.yml until Rob says on; `percept.max_queue: 1`.
+Salad keeps a deleted group's name for a while and ignores a PATCH to
+`container.image` — recreate under a new name to change images.
 
 ## Verify
 
