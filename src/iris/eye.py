@@ -1001,9 +1001,6 @@ class Eye:
         if isinstance(item, (str, Path)):
             item = {"image": str(item)} if Path(str(item)).suffix.lower() in {
                 ".png", ".jpg", ".jpeg", ".webp"} else {"text": str(item)}
-        remote = self._percept_embed(item)          # a tailnet percept node, if one is ready
-        if remote is not None:
-            return remote
         model, processor = self._load_embed()
         # _mx_settle BEFORE np.asarray — an allocator failure inside the numpy
         # conversion aborts the process instead of raising. See _mx_settle.
@@ -1106,12 +1103,6 @@ class Eye:
         from PIL import Image as _Image
         if isinstance(prompts, str):
             prompts = [prompts]
-        if not with_mask:                            # masks never cross the wire
-            remote = self._percept_call("segment", image_path, {
-                "prompts": ",".join(prompts), "confidence": confidence,
-                "polygon_verts": polygon_verts})
-            if remote is not None:
-                return list(remote.get("regions") or [])
         try:
             from sam3.model.sam3_image_processor import Sam3Processor  # lazy
             model = self._load_sam3()
@@ -2051,51 +2042,7 @@ class Eye:
         if not image_path.exists():
             print(f"iris.see_pose: no such image {image_path}", file=sys.stderr)
             return {}
-        remote = self._percept_call("see_pose", image_path,
-                                    {"with_keypoints": "true" if with_keypoints else "false"})
-        if remote is not None:
-            return remote
         return self._see_pose_rtmw(image_path, with_keypoints=with_keypoints)
-
-    # ── percept: the same three gazes on a tailnet node, when one is ready ───────
-    # iris.percept decides (config `percept.enabled`, discovery, /healthz). None from
-    # it means "run it here", so every caller keeps its local behaviour untouched —
-    # a node coming or going changes latency, never the answer. Images cross as
-    # bytes; masks never do (with_mask stays local); image_path stays a Mac path.
-    def _percept_call(self, gaze: str, image_path, data: dict) -> dict | None:
-        try:
-            from . import percept
-            if percept.spec() is None:
-                return None
-            png = Path(str(image_path)).read_bytes()
-            return percept.call(gaze, image=png, filename=Path(str(image_path)).name,
-                                data=data)
-        except Exception as e:                       # noqa: BLE001 — never fail a gaze over the relay
-            print(f"iris.percept: {gaze} relay error ({type(e).__name__}: {str(e)[:120]}); "
-                  f"running locally", file=sys.stderr)
-            return None
-
-    def _percept_embed(self, item: dict):
-        """The embed variant: image item → bytes upload, text item → text form field.
-        Returns the unit-norm float32 vector, or None to run locally."""
-        import numpy as np
-        try:
-            from . import percept
-            if percept.spec() is None:
-                return None
-            if item.get("image"):
-                out = self._percept_call("embed", item["image"], {})
-            elif item.get("text"):
-                out = percept.call("embed", data={"text": str(item["text"])})
-            else:
-                return None
-            if not out or not out.get("vector"):
-                return None
-            return np.asarray(out["vector"], dtype=np.float32).ravel()
-        except Exception as e:                       # noqa: BLE001
-            print(f"iris.percept: embed relay error ({type(e).__name__}: {str(e)[:120]}); "
-                  f"running locally", file=sys.stderr)
-            return None
 
     def _load_pose_rtmw(self):
         """Lazy-load the RTMW whole-body model (rtmlib + onnxruntime), once. Mirrors the

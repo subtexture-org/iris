@@ -284,48 +284,77 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
     )
 
 
-# ── the three gazes a tailnet percept node can answer (iris.percept) ─────────────
-# Registered BEFORE the catch-all so they win. A node answering means the door
-# returns in seconds without touching irisd's thread; no node (or every node
-# failing) means the request goes to irisd verbatim, exactly as before. An
-# `image_path` request is a Mac path, so it always stays local.
-async def _gaze(gaze: str, request: Request):
+# ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
+# Rob, 2026-09-05: "a completely separate set of endpoints … I don't want to
+# interfere with Pool's workload on the local percept." So /segment, /embed and
+# /see_pose stay exactly what they were — irisd, on the Mac — and these three go
+# to a tailnet percept node or fail: no node ready → 503 backend_down, never a
+# quiet fallback to the Mac. Same request and response shapes as the local routes,
+# so a caller (Pan, first) switches a URL prefix and nothing else. `image_path`
+# is read here on the Mac and shipped as bytes.
+async def _percept_gaze(gaze: str, request: Request):
     from . import percept
     if percept.spec() is None:
-        return await _forward(gaze, request)
-    await request.body()                          # cache it: the fallback re-reads it
+        return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
     try:
         form = await request.form()
-    except Exception:                             # not multipart/form → irisd decides
-        return await _forward(gaze, request)
+    except Exception:
+        return JSONResponse(status_code=400, content={"detail": "multipart form expected"})
     upload = form.get("image")
-    data = {k: v for k, v in form.multi_items() if k != "image" and isinstance(v, str)}
+    data = {k: v for k, v in form.multi_items() if k not in ("image", "image_path") and isinstance(v, str)}
     image: bytes | None = None
     filename = "image.png"
     if upload is not None and hasattr(upload, "read"):
         image = await upload.read()
         filename = getattr(upload, "filename", None) or filename
+    elif form.get("image_path"):
+        p = Path(str(form.get("image_path"))).expanduser()
+        if not p.is_file():
+            return JSONResponse(status_code=404, content={"detail": f"image_path not found: {p}"})
+        image, filename = p.read_bytes(), p.name
     elif not (gaze == "embed" and data.get("text")):
-        return await _forward(gaze, request)      # image_path, or nothing to look at
+        return JSONResponse(status_code=400, content={"detail": "image (upload), image_path, or text required"})
     out = await asyncio.to_thread(percept.call, gaze, image=image, filename=filename, data=data)
     if out is None:
-        return await _forward(gaze, request)
+        snap = percept.snapshot()
+        return _unavailable(503, f"no percept node could take {gaze} "
+                                 f"(ready: {snap.get('ready') or []})")
     return JSONResponse(out)
 
 
-@app.post("/segment")
-async def segment(request: Request):
-    return await _gaze("segment", request)
+@app.post("/percept/segment")
+async def percept_segment(request: Request):
+    return await _percept_gaze("segment", request)
 
 
-@app.post("/embed")
-async def embed(request: Request):
-    return await _gaze("embed", request)
+@app.post("/percept/embed")
+async def percept_embed(request: Request):
+    return await _percept_gaze("embed", request)
 
 
-@app.post("/see_pose")
-async def see_pose(request: Request):
-    return await _gaze("see_pose", request)
+@app.post("/percept/see_pose")
+async def percept_see_pose(request: Request):
+    return await _percept_gaze("see_pose", request)
+
+
+@app.get("/percept/health")
+def percept_health():
+    """What the door knows about the perception nodes: roster, who is ready, queue
+    depth per model on each ready node (one 2 s probe each)."""
+    from . import percept
+    if percept.spec() is None:
+        return {"enabled": False}
+    percept.refresh()
+    snap = percept.snapshot()
+    queues = {}
+    for name, node in (snap.get("nodes") or {}).items():
+        if node.get("ready"):
+            try:
+                r = httpx.get(node["url"] + "/healthz", timeout=2.0)
+                queues[name] = (r.json().get("queue") if r.status_code == 200 else None)
+            except Exception:                            # noqa: BLE001
+                queues[name] = None
+    return snap | {"queues": queues}
 
 
 @app.api_route("/{path:path}",

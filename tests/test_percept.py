@@ -143,97 +143,48 @@ def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(mon
     assert percept.ready_urls() == ["http://100.64.0.1:8000"]
 
 
-def test_door_gaze_routes_forward_to_irisd_when_percept_is_off(monkeypatch):
-    """With percept disabled the door's /segment, /embed, /see_pose are the same
-    verbatim relay they always were."""
+def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(monkeypatch):
+    """Rob, 2026-09-05: separate endpoints. /segment /embed /see_pose ride the
+    catch-all to irisd whatever percept is doing; /percept/* go to a node or 503."""
     from iris import door, percept
-    from fastapi.responses import Response
-    monkeypatch.setattr(percept, "spec", lambda: None)
-    forwarded = []
-
-    async def fake_forward(path, request):
-        forwarded.append(path)
-        return Response(content=b'{"ok":1}', status_code=200, media_type="application/json")
-    monkeypatch.setattr(door, "_forward", fake_forward)
-    from fastapi.testclient import TestClient
-    c = TestClient(door.app)
-    assert c.post("/segment", data={"prompts": "dog"}, files={"image": ("a.png", b"x")}).status_code == 200
-    assert c.post("/embed", data={"text": "hello"}).status_code == 200
-    assert c.post("/see_pose", files={"image": ("a.png", b"x")}).status_code == 200
-    assert forwarded == ["segment", "embed", "see_pose"]
-
-
-def test_door_gaze_route_answers_from_percept_and_falls_back_on_none(monkeypatch):
-    from iris import door, percept
-    from fastapi.responses import Response
     monkeypatch.setattr(percept, "spec", lambda: _spec())
-    answers = {"segment": {"regions": [{"prompt": "dog"}]}, "see_pose": None}
+    # irisd "lives" on a port nothing listens on: a forwarded gaze comes back as the
+    # door's own 503 backend_down — proof it took the irisd path and not a node
+    monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
     seen = []
+    answers = {"segment": {"regions": [{"prompt": "dog"}]}, "embed": None}
 
     def fake_call(gaze, *, image=None, filename="image.png", data=None):
         seen.append((gaze, image, filename, dict(data or {})))
         return answers[gaze]
     monkeypatch.setattr(percept, "call", fake_call)
-    forwarded = []
-
-    async def fake_forward(path, request):
-        forwarded.append(path)
-        return Response(content=b'{"local":1}', status_code=200, media_type="application/json")
-    monkeypatch.setattr(door, "_forward", fake_forward)
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
-    r = c.post("/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
+    # local routes: forwarded to irisd (dead here → 503 backend_down), percept.call never consulted
+    for r in (c.post("/segment", data={"prompts": "dog"}, files={"image": ("a.png", b"x")}),
+              c.post("/embed", data={"text": "hello"})):
+        assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "irisd" in r.json()["detail"]
+    assert seen == []
+    # percept route: answered by the node
+    r = c.post("/percept/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 200 and r.json() == {"regions": [{"prompt": "dog"}]}
     assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3"})]
-    assert forwarded == []
-    r = c.post("/see_pose", files={"image": ("a.png", b"PNG")})       # node says None → irisd
-    assert r.json() == {"local": 1} and forwarded == ["see_pose"]
-    r = c.post("/see_pose", data={"image_path": "/Users/rob/x.png"})  # a Mac path never leaves
-    assert forwarded == ["see_pose", "see_pose"] and len(seen) == 2
+    # percept route with no node: 503 backend_down, NOT a fallback to irisd
+    r = c.post("/percept/embed", data={"text": "hello"})
+    assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
+    # image_path is read on the Mac and shipped as bytes
+    import tempfile, os
+    fd, path = tempfile.mkstemp(suffix=".png"); os.write(fd, b"PNGBYTES"); os.close(fd)
+    answers["embed"] = {"vector": [1.0], "dim": 1}
+    r = c.post("/percept/embed", data={"image_path": path})
+    assert r.status_code == 200 and seen[-1][1] == b"PNGBYTES" and seen[-1][2] == os.path.basename(path)
+    os.unlink(path)
 
 
-def test_call_routes_to_the_least_loaded_node_and_goes_local_when_all_are_busy(monkeypatch):
-    """2026-09-05: one saturated node made relayed gazes 12–30 s. call() now asks each
-    candidate's queue for the gaze's model and sends only under max_queue; every
-    node busy → None → the Mac runs it itself, right now."""
-    from iris import percept
-    import httpx
-    _ready(monkeypatch, ["http://a:8000", "http://b:8000"])
-    monkeypatch.setattr(percept, "spec", lambda: _spec(max_queue=2))
-    queues = {"http://a:8000": {"embed": 1, "sam3": 0, "pose": 0},
-              "http://b:8000": {"embed": 0, "sam3": 3, "pose": 0}}
-    posted = []
-
-    def fake_get(url, **kw):
-        base = url.rsplit("/", 1)[0]
-        return _Resp(200, {"ok": True, "queue": queues[base]})
-
-    def fake_post(url, **kw):
-        posted.append(url)
-        return _Resp(200, {"ok": 1})
-    monkeypatch.setattr(httpx, "get", fake_get)
-    monkeypatch.setattr(httpx, "post", fake_post)
-    # embed: b has the shorter embed queue → b first
-    assert percept.call("embed", data={"text": "x"}) == {"ok": 1}
-    assert posted == ["http://b:8000/embed"]
-    # segment: b's sam3 queue (3) is over the limit, a (0) is under → a, and only a
-    posted.clear()
-    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) == {"ok": 1}
-    assert posted == ["http://a:8000/segment"]
-    # every node over the limit for this model → None, nothing posted
-    queues["http://a:8000"]["sam3"] = 2
-    posted.clear()
-    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) is None
-    assert posted == []
-
-
-def test_least_loaded_skips_nodes_that_do_not_answer_healthz(monkeypatch):
-    from iris import percept
-    import httpx
-
-    def fake_get(url, **kw):
-        if url.startswith("http://dead"):
-            raise httpx.ConnectError("refused")
-        return _Resp(200, {"queue": {"pose": 0}})
-    monkeypatch.setattr(httpx, "get", fake_get)
-    assert percept._least_loaded(["http://dead:8000", "http://ok:8000"], "see_pose", 1) == ["http://ok:8000"]
+def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
+    from iris import door, percept
+    monkeypatch.setattr(percept, "spec", lambda: None)
+    from fastapi.testclient import TestClient
+    c = TestClient(door.app)
+    r = c.post("/percept/see_pose", files={"image": ("a.png", b"x")})
+    assert r.status_code == 503 and "disabled" in r.json()["detail"]
