@@ -1,7 +1,7 @@
-# percept v1.2 — layered on v1.1: only the entrypoint changes (htpasswd readable by
-# nginx's workers). v1.1 fixed the interpreter (v1 died at "No module named uvicorn");
-# v1.2 fixes the 500 on every credentialed route.
-FROM docker.io/goodlux/salad-forge:percept-v1.1
+# percept v1.3 — layered on v1.2: app.py only (SAM3 back to fp32 weights; the bf16
+# cast in v1.2 made segment return nothing). v1.1 fixed the interpreter, v1.2 the
+# htpasswd mode and per-model locks.
+FROM docker.io/goodlux/salad-forge:percept-v1.2
 ARG SAM3_REF=main
 RUN /usr/local/bin/python -m pip install --no-cache-dir \
         "fastapi>=0.115" "uvicorn[standard]>=0.30" python-multipart pillow numpy \

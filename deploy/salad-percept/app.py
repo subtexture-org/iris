@@ -87,10 +87,10 @@ def _load_sam3():
     ckpt = os.environ.get("SAM3_CHECKPOINT", "/app/models/sam3/sam3.pt")
     _log(f"loading SAM3 image model from {ckpt}")
     with torch.inference_mode():
-        m = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
-        # bf16 weights: the checkpoint is fp32 (3.4 GB) and every forward already runs
-        # under bf16 autocast, so this halves the resident model for free (v1.2).
-        _models["sam3"] = m.to(dtype=torch.bfloat16)
+        # fp32 weights as shipped, bf16 only via autocast at call time. v1.2 cast the
+        # whole model to bf16 to save 1.7 GB and SAM3 returned ZERO regions at every
+        # confidence (2026-09-05) — some head does not survive the cast. Reverted (v1.3).
+        _models["sam3"] = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
     _ready["sam3"] = True
     _vram("sam3")
 
