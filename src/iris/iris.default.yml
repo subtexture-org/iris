@@ -167,7 +167,7 @@ percept:
   api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
-  max_queue: 1                                # send a gaze only to a node with fewer than this many waiting for that model; else run it here
+  max_queue: 2                                # send a gaze only to a node with fewer than this many in its queue for that model; all full → 503 busy, none ready → 503 backend_down
 
 # ── phala: caption + VL on Phala's confidential inference (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door (image + the caller's prompt → text) — for

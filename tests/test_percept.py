@@ -174,6 +174,11 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})
     assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
+    # nodes ready but every queue full (percept.call → None while snapshot lists a ready node): 503 busy
+    monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": ["percept-1"], "nodes": {}, "age_s": 1.0})
+    r = c.post("/percept/embed", data={"text": "hello"})
+    assert r.status_code == 503 and r.json()["reason"] == "busy"
+    monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": [], "nodes": {}, "age_s": 1.0})
     # image_path is read on the Mac and shipped as bytes
     import tempfile, os
     fd, path = tempfile.mkstemp(suffix=".png"); os.write(fd, b"PNGBYTES"); os.close(fd)

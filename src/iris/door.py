@@ -313,8 +313,12 @@ async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str 
     out = await asyncio.to_thread(percept.call, gaze, image=png, filename=filename, data=data)
     if out is None:
         snap = percept.snapshot()
+        # 503 contract (nomia, 2026-08-29): `busy` = nodes are up but every queue for this
+        # model is at percept.max_queue — retry in seconds; `backend_down` = no node is
+        # ready at all. Pan holds an image 10 min on backend_down, so the two must differ.
+        reason = "busy" if snap.get("ready") else "backend_down"
         return _unavailable(503, f"no percept node could take {gaze} "
-                                 f"(ready: {snap.get('ready') or []})")
+                                 f"(ready: {snap.get('ready') or []})", reason=reason)
     # PROVENANCE (w4r3z-pan, 2026-09-05): Pan records `model` from the response, and a
     # remote embedding is the same network at a different precision (bf16 CUDA vs the
     # Mac's 8-bit MLX, cosine 0.998) — same space, not the same bytes — so it must be
@@ -601,7 +605,11 @@ def _stop(*, door_only: bool = False) -> bool:
     `door_only` (the --door-only flag, Rob 2026-09-03): bounce the router and leave
     the loaded models and the live perimeter standing — a door-code change should
     not cost a minute of MLX reload or a drain of in-flight renders."""
-    ok = _stop_port(_door_port(), "iris", 60)
+    # THE DOOR HOLDS NOTHING (2026-09-05): its in-flight requests are relays; a relay
+    # to a dying node can sit on a 120 s read timeout, and the old door did — 57 s of
+    # "connection refused" for Pan while we waited on it. 5 s, then SIGKILL; the caller
+    # retries the one request that died.
+    ok = _stop_port(_door_port(), "iris", 5)
     if door_only:
         print("iris: --door-only — irisd and arke left running")
         return ok
@@ -646,7 +654,7 @@ def _serve() -> None:
               file=sys.stderr)
     print(f"Iris door serving on http://{host}:{port} → irisd {_mlx_base()}  "
           f"(config: {config.source()})")
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
 
 
 def _status() -> None:
