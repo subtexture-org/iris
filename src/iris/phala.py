@@ -119,10 +119,10 @@ def vl(image: bytes, prompt: str, filename: str = "image.png", *, max_tokens: in
        temperature: float | None = None) -> dict:
     """Image + the caller's prompt → {"text", "model", "provider"}. No parsing; the caller
     owns the prompt and every knob."""
-    from .eye import _strip_think
     out = complete(prompt, image=image, filename=filename, max_tokens=max_tokens,
                    temperature=temperature)
-    return {"text": _strip_think(out["text"]).strip(), "model": out["model"], "provider": "phala"}
+    # `text` is choices[0].message.content VERBATIM — no think-stripping, no trim (passthrough).
+    return {"text": out["text"], "model": out["model"], "provider": "phala"}
 
 
 def health() -> dict:

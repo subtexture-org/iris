@@ -41,7 +41,7 @@ def test_complete_is_a_passthrough(monkeypatch):
     _phala_answers(monkeypatch, "  a green woman and a dragon  ", capture=seen)
     png = b"\x89PNG\r\n\x1a\nFAKEBYTES"
     out = phala.vl(png, "describe", "a.png")
-    assert out == {"text": "a green woman and a dragon", "model": "qwen/qwen3.8-27b", "provider": "phala"}
+    assert out == {"text": "  a green woman and a dragon  ", "model": "qwen/qwen3.8-27b", "provider": "phala"}   # verbatim
     url, kw = seen[0]
     assert url == "https://inference.phala.com/v1/chat/completions"
     body = kw["json"]
@@ -57,7 +57,7 @@ def test_complete_is_a_passthrough(monkeypatch):
 def test_vl_returns_text_and_model(monkeypatch):
     from iris import phala
     _phala_answers(monkeypatch, "  a red cube  ")
-    assert phala.vl(b"\xff\xd8JPEGBYTES", "what is this?", "a.jpg") == {"text": "a red cube", "model": "qwen/qwen3.8-27b", "provider": "phala"}
+    assert phala.vl(b"\xff\xd8JPEGBYTES", "what is this?", "a.jpg") == {"text": "  a red cube  ", "model": "qwen/qwen3.8-27b", "provider": "phala"}
 
 
 def test_errors_become_phala_error_with_status(monkeypatch):
