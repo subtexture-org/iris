@@ -154,11 +154,11 @@ pose:
   device: cpu         # onnxruntime device: cpu (default) | mps | cuda. CoreML EP is in the
                       # wheel as a future optimization (measure before enabling).
 
-# ── percept: the three small gazes on a tailnet CUDA node (deploy/salad-percept) ──
-# segment, embed and see_pose can be answered by a `percept` node instead of irisd's
-# main thread. Off by default; with it on, the door and the Eye try a ready node first
-# and run locally when none answers — a node coming or going changes latency, never
-# the answer. Same vectors as the Mac (verified against mlx_embeddings, 2026-09-04).
+# ── percept: Iris's three small gazes on Salad CUDA nodes (deploy/salad-percept) ──
+# Served ONLY at /percept/segment, /percept/embed, /percept/see_pose (+ /percept/health)
+# on the door. The local /segment, /embed, /see_pose never use the nodes (Rob,
+# 2026-09-05: separate endpoints, Pool's local workload untouched). No node ready →
+# 503 backend_down, never a fallback to the Mac. Same bodies as the local routes.
 percept:
   enabled: false
   tag: "tag:percept"                          # tailnet tag the nodes advertise
