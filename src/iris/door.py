@@ -366,10 +366,10 @@ def percept_health():
             except Exception:                            # noqa: BLE001
                 queues[name] = None
     from . import phala
-    return snap | {"queues": queues, "caption": phala.health()}
+    return snap | {"queues": queues, "vlm": phala.health()}
 
 
-# ── /percept/caption: image + the caller's prompt, answered by Phala's attested Qwen ─
+# ── /percept/vlm: image + the caller's prompt, answered by Phala's attested Qwen ─
 # Rob, 2026-09-05: "make a passthrough … for the captioning on Pan, same router
 # setup." Pan brings its own prompt, so there is one route and no fixed prompt of
 # ours. Same law as the rest of /percept/*: never irisd, the local routes never use
@@ -387,8 +387,8 @@ async def _read_image(image: UploadFile | None, image_path: str | None):
     return None, None, JSONResponse(status_code=400, content={"detail": "image (upload) or image_path required"})
 
 
-@app.post("/percept/caption", tags=["percept"], summary="Caption or question an image on Phala's attested Qwen 3.8 27B")
-async def percept_caption(image: UploadFile | None = File(None),
+@app.post("/percept/vlm", tags=["percept"], summary="Vision-language model on Phala (Qwen 3.8 27B, attested): image + your prompt → text")
+async def percept_vlm(image: UploadFile | None = File(None),
                       image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
                       prompt: str | None = Form(None, description="one question or instruction"),
                       prompts: str | None = Form(None, description='JSON list of prompts — one completion each, image resent each time'),

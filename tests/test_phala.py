@@ -81,25 +81,25 @@ def test_errors_become_phala_error_with_status(monkeypatch):
     assert "no Phala API key" in str(ex.value)
 
 
-def test_percept_caption_one_prompt_or_many_never_irisd_and_503_when_down(monkeypatch):
+def test_percept_vlm_one_prompt_or_many_never_irisd_and_503_when_down(monkeypatch):
     from iris import door, phala
     from fastapi.testclient import TestClient
     monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
     calls = []
     monkeypatch.setattr(phala, "vl", lambda png, prompt, name, **kw: (calls.append(prompt) or {"text": f"A:{prompt}", "model": "m", "provider": "phala"}))
     c = TestClient(door.app)
-    r = c.post("/percept/caption", data={"prompt": "what?"}, files={"image": ("a.png", b"PNG")})
+    r = c.post("/percept/vlm", data={"prompt": "what?"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 200 and r.json()["text"] == "A:what?"
-    r = c.post("/percept/caption", data={"prompts": '["one", "two"]'}, files={"image": ("a.png", b"PNG")})
+    r = c.post("/percept/vlm", data={"prompts": '["one", "two"]'}, files={"image": ("a.png", b"PNG")})
     assert r.json()["answers"] == [{"prompt": "one", "text": "A:one"}, {"prompt": "two", "text": "A:two"}]
     assert calls == ["what?", "one", "two"]
-    assert c.post("/percept/caption", files={"image": ("a.png", b"PNG")}).status_code == 400
-    assert c.post("/percept/caption", data={"prompts": "not json"}, files={"image": ("a.png", b"PNG")}).status_code == 400
+    assert c.post("/percept/vlm", files={"image": ("a.png", b"PNG")}).status_code == 400
+    assert c.post("/percept/vlm", data={"prompts": "not json"}, files={"image": ("a.png", b"PNG")}).status_code == 400
     # the local /see still goes to irisd (dead here → 503 naming irisd), untouched by any of this
     r = c.post("/see", files={"image": ("a.png", b"PNG")})
     assert r.status_code == 503 and "irisd" in r.json()["detail"]
     def boom(*a, **k):
         raise phala.PhalaError("phala HTTP 502: bad", status=502)
     monkeypatch.setattr(phala, "vl", boom)
-    r = c.post("/percept/caption", data={"prompt": "x"}, files={"image": ("a.png", b"PNG")})
+    r = c.post("/percept/vlm", data={"prompt": "x"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 503 and r.json()["unavailable"] == "phala" and r.json()["reason"] == "backend_down"
