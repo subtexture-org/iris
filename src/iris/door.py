@@ -523,14 +523,12 @@ def _stop_port(port: int, label: str, drain_s: int) -> bool:
     except ProcessLookupError:
         return True
 
-    # WAIT FOR THE PROCESS, NOT THE PORT (2026-09-04). uvicorn drops its listener the
-    # instant SIGTERM lands and then keeps the process alive until every in-flight
-    # request finishes. Watching the port therefore said "free after 0s" while the
-    # old Arke lived on for an hour draining renders to nodes that no longer existed —
-    # and the door's six admission slots stayed pinned to that zombie, so every
-    # /render was refused for 47 minutes. Now: give it `drain_s` to finish real work,
-    # then SIGKILL — an in-flight request that cannot finish inside the drain is a
-    # hung one, and the caller's bounce contract already covers a lost render.
+    # WAIT FOR THE PROCESS, NOT THE PORT. uvicorn drops its listener the instant
+    # SIGTERM lands and keeps the process alive until every in-flight request
+    # finishes; a port check says "free" while a zombie keeps draining and the door's
+    # admission slots stay pinned to it. Give it `drain_s` to finish real work, then
+    # SIGKILL — a request that cannot finish inside the drain is a hung one, and the
+    # caller's bounce contract already covers a lost render.
     def _alive() -> bool:
         try:
             os.kill(pid, 0)
@@ -570,10 +568,9 @@ def _stop(*, door_only: bool = False) -> bool:
     `door_only` (the --door-only flag, 2026-09-03): bounce the router and leave
     the loaded models and the live perimeter standing — a door-code change should
     not cost a minute of MLX reload or a drain of in-flight renders."""
-    # THE DOOR HOLDS NOTHING (2026-09-05): its in-flight requests are relays; a relay
-    # to a dying node can sit on a 120 s read timeout, and the old door did — 57 s of
-    # "connection refused" for Pan while we waited on it. 5 s, then SIGKILL; the caller
-    # retries the one request that died.
+    # The door holds nothing: its in-flight requests are relays, and a relay to a
+    # dying node can sit on a long read timeout. 5 s, then SIGKILL; the caller retries
+    # the one request that died.
     ok = _stop_port(_door_port(), "iris", 5)
     if door_only:
         print("iris: --door-only — irisd and arke left running")
@@ -584,11 +581,8 @@ def _stop(*, door_only: bool = False) -> bool:
         print("iris: mlx.managed is false — irisd left running")
     managed = _mlx._managed_arke()
     if managed:
-        # WAIT for the port, not just signal it (2026-09-03): a SIGTERM'd Arke keeps
-        # answering /health while uvicorn drains its in-flight renders, so the boot
-        # that follows a `restart` saw "arke already up", skipped the spawn, and the
-        # perimeter died 2s later. 14 minutes of renders bounced before anyone
-        # noticed. Renders can take ~80s, so give it a real drain.
+        # A SIGTERM'd Arke keeps answering /health while it drains, so the boot after
+        # a `restart` would see "already up" and skip the spawn. Wait for the process.
         ok = _stop_port(managed[1], "arke", 150) and ok
     return ok
 

@@ -59,7 +59,7 @@ class RenderUnavailableError(RuntimeError):
     the ceiling stated in the refusal, one probe teaches the whole number.
     This is ENRICHMENT of an answer we already send, never a feed anyone
     subscribes to — Horae keeps exactly one scheduler, and the concurrency number
-    stays a reading it takes, never a setting we push (Rob's law)."""
+    stays a reading it takes, never a setting we push."""
 
     #: Set ONLY on an admission refusal — {max_in_flight, current_in_flight}.
     admission: dict | None = None
@@ -260,7 +260,7 @@ def _xmp_set_objects(xmp: str, type_iri: str, objects: list) -> str:
 
 
 def _singular(word: str) -> str:
-    """Lightweight English singularizer for region descriptors (Rob's rule: store
+    """Lightweight English singularizer for region descriptors (the rule: store
     `rock`, never `rocks`, so corpus queries don't reconcile plurals). Handles the
     common cases SAM3/Qwen emit; leaves already-singular + irregulars alone. Lifted
     verbatim from copia.moment so the eye mints identical region ids."""
@@ -437,7 +437,7 @@ _MODEL_CAPTION_FIELD = {
     "Qwen3-VL-8B-Instruct": "qwenvl8bCaption",
     # Qwen3.5-9B (the Day-7 centralized rig). Explicit entry → a STABLE slug decoupled
     # from the config string: the bare sanitizer would yield "qwen359bmlx8bit" (carries the
-    # quant suffix, brittle to a reconfig). Rob homed copia:qwen35vl9bCaption in v0.18
+    # quant suffix, brittle to a reconfig). copia:qwen35vl9bCaption was homed in v0.18
     # (1523f68); this map makes the eye emit that exact predicate name (kit-copia walk,
     # 2026-06-30). copia:caption stays canonical; this is the model-keyed RAW copy.
     "Qwen3.5-9B-MLX-8bit": "qwen35vl9bCaption",
@@ -553,8 +553,7 @@ class Eye:
         # POSITIVE NOUN STEER (Day 92, #figure): deleting "figure" from THIS prompt
         # didn't stop Qwen3.5 from reaching for it in free generation — "a figure" /
         # "a humanoid figure" is the model's default word for an unnamed person, so
-        # it surfaced ~half the time post-fix (moments 1590 "woman" ✅ vs 1591/Rob's
-        # "figure" ❌ — a coin-flip, not a fix). The cure is a POSITIVE redirect of
+        # it surfaced ~half the time post-fix (a coin-flip, not a fix). The cure is a POSITIVE redirect of
         # the default noun, not a deletion. Keep the fork general — share/ingest
         # captions arbitrary people, so woman/man/person all matter.
         " When a person is the main subject, name them naturally as 'the woman', "
@@ -731,19 +730,10 @@ class Eye:
         if not image_path.exists():
             print(f"iris.see_resident: no such image {image_path}", file=sys.stderr)
             return {}
-        # NOTE / TODO (2026-07-07, Rob): the COUNT-BASED prophylactic reload below may be
-        # DEPRECATED. It was a band-aid from the initial Qwen3.5 tryout when 3.5 was
-        # MISCONFIGURED (no enable_thinking=False + wrong sampling) and spat "!!!!" trash;
-        # reloading every N calls masked the degeneration by brute force. The REAL fix
-        # (enable_thinking=False + Qwen3.5 sampling, now in the see_resident template +
-        # generate_text) addressed the root cause. So this periodic reload — which costs a
-        # full VL drop+reload every `reload_every` calls — is likely superfluous now.
-        # DISABLED via config (reload_every: 0 → this guard short-circuits). Running with
-        # it off to gather evidence: if the DEGENERATE reactive reload below (the cheap
-        # safety net that only fires on ACTUAL garbage output) never triggers over a good
-        # render volume, this count-based branch + _maybe_reload can be REMOVED entirely.
-        # Keep the reactive degenerate-reload regardless — that's a real belt for a
-        # stochastic model, not the band-aid. REMOVE THIS BRANCH if the net stays quiet.
+        # Count-based reload (2026-07-07): probably superfluous since enable_thinking=False
+        # fixed the "!!!!" degeneration; disabled via reload_every: 0 in config. The
+        # reactive degenerate-reload below is the real safety net. Remove this branch
+        # and _maybe_reload if the reactive net stays quiet over a long run.
         if self.reload_every and self._call_count >= self.reload_every:
             self._reload_resident()
         model, processor = self._load_vl()
@@ -932,7 +922,7 @@ class Eye:
     # ── gaze: VL (image + ARBITRARY prompt → raw text) — the dumb model-runner ─
     def vl(self, image_path: "Path | str", prompt: str, *, max_tokens: int = 320,
            temperature: float = 0.3) -> dict:
-        """DUMB MODEL-RUNNER (the first of Rob's 'dumber endpoints', 2026-07-16):
+        """DUMB MODEL-RUNNER (2026-07-16):
         run the resident VL over ONE image with the CALLER'S prompt and return the
         raw text. No parsing, no schema, no scene-tag extraction, no orchestration —
         the caller owns the prompt AND the parse. /see stays the fixed anti-flattery
@@ -1353,7 +1343,7 @@ class Eye:
         BASE (no lora tags). Ride INLINE in the prompt as <lora:name:wt> (the forge
         wire protocol).
 
-        NO CODE-MINTED DEFAULTS (Rob, Day 10): every render param (width/height/steps/
+        NO CODE-MINTED DEFAULTS: every render param (width/height/steps/
         sampler/guidance/cfg_scale/reference_strength) is OMITTED from the sdapi payload
         when its arg is None → the FORGE's own configured value wins. The eye never invents
         a value the caller didn't pass — a value on the wire means someone asked for it.
@@ -1375,12 +1365,6 @@ class Eye:
         import json as _json          # info-blob parsing (submit itself is neoforge_proxy)
         import time as _time          # render-span timing for the metadata log
 
-        # render_url / timeout are legacy params — the render POST now goes through
-        # neoforge_proxy, which resolves the ACTIVE render server itself (active_url) and
-        # uses NeoForge's task queue with NO timeout (a queued render is waiting its turn,
-        # not stuck). We accept the params for signature compatibility but no longer read
-        # a timeout here — the whole "eye times the forge out" model is gone.
-
         # normalize loras → {"name","strength"} (accept strings too)
         norm = []
         for entry in (loras or []):
@@ -1396,14 +1380,14 @@ class Eye:
                 norm.append({"name": name, "strength": strength})
         lora_tags = "".join(" <lora:%s:%s>" % (l["name"], l["strength"]) for l in norm)
 
-        # NO CODE-MINTED DEFAULTS (Rob, Day 10): the eye NEVER invents a render param the
+        # NO CODE-MINTED DEFAULTS: the eye NEVER invents a render param the
         # caller didn't pass — INCLUDING batch_size. Every field is OMITTED from the sdapi
         # payload when unset → the forge's OWN configured value wins. A value on the wire
         # means the caller asked for it, full stop — one place to look when behavior
         # surprises you. The prompt is the only unconditional field (there is no render
         # without it). If the forge's batch default yields >1 image, the return path below
         # surfaces it LOUD rather than silently keeping [0] (no silent drop, no hidden 1).
-        # DEFUSE FORGE'S PROMPT KEYWORDS (Rob, 2026-08-23 — the OOM that looked like
+        # DEFUSE FORGE'S PROMPT KEYWORDS (2026-08-23 — the OOM that looked like
         # everything else). In A1111/forge, a STANDALONE UPPERCASE `AND` is the
         # composable-diffusion operator: it splits the prompt into separate
         # conditionings that are each sampled and then combined, so one AND roughly
@@ -1510,7 +1494,7 @@ class Eye:
         images = body.get("images") or []
         if not images:
             raise RuntimeError(f"forge returned no images (keys={list(body.keys())})")
-        # BATCH (Rob, 2026-08-26): the eye returns EVERY image the forge produced, in
+        # BATCH (2026-08-26): the eye returns EVERY image the forge produced, in
         # forge's own order. This used to RAISE on len>1 — the contract was one PNG, and
         # silently keeping [0] would have hidden a forge batch default nobody asked for.
         # Horae now sends deliberate batch requests (batch_size / n_iter) and splits the
@@ -1572,17 +1556,10 @@ class Eye:
         # drop None so a sparse forge response never stamps blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
 
-        # ── FORGE'S OWN INFO BLOB, VERBATIM (Rob, 2026-08-26) ─────────────────────
+        # ── FORGE'S OWN INFO BLOB, VERBATIM (2026-08-26) ──────────────────────────
         # Handed over unchanged. Not split, not reordered, nothing derived from it.
-        #
-        # A batch reports one seed per image in here (all_seeds), and reading that is
-        # the CALLER's job, not mine. Horae knows what it sent; forge reports what it
-        # rolled; anything Iris computes between the two is a third version of the
-        # truth nobody asked for. I built exactly that — a per-image seed splitter —
-        # and Rob killed it, correctly: three months from now the question is "why is
-        # this seed changing" and the answer would have been a transformation buried
-        # inside something everyone reads as a passthrough. A gateway that edits the
-        # payload is not a gateway.
+        # A batch reports one seed per image in here (all_seeds); reading that is the
+        # caller's job. A gateway that edits the payload is not a gateway.
         #
         # The leading underscore is LOAD-BEARING, not style: every key in provenance
         # gets written into the PNG verbatim on the /run path, and `_`-prefixed keys
@@ -1590,7 +1567,7 @@ class Eye:
         # without ever touching an image.
         provenance["_forge_info"] = info
 
-        # ── THE RENDER LOG (Rob, 2026-08-26): METADATA, never CONTENTS ─────────────
+        # ── THE RENDER LOG (2026-08-26): METADATA, never CONTENTS ─────────────
         # Iris is the one door every render leaves through, so it is the only place a
         # complete performance record can be kept — this line is that record.
         #
@@ -1720,14 +1697,14 @@ class Eye:
                     str(r.get("descriptor") or r.get("prompt") or "").strip().lower())
                 if not descriptor:
                     continue
-                # Counter groups on the SLUG, not the raw (2026-07-08, Rob + W4R3Z):
+                # Counter groups on the SLUG, not the raw (2026-07-08):
                 # the /NN ordinal and the id TOKEN must derive from ONE key or they
                 # desync. Two DISTINCT raws that slug IDENTICALLY (e.g. "cloud nine" vs
                 # "cloud-nine") would BOTH mint <slug>/01 under group-on-raw — a
                 # same-rdf:about collision → the walker last-write-wins one polygon.
                 # Group-on-slug gives them /01 + /02 (distinct ids, no overwrite) and is
                 # a strict superset: same raw always slugs the same, so it groups the
-                # common case identically. Rob's rule: SAM3 emits physical pixel-nouns
+                # common case identically. The rule: SAM3 emits physical pixel-nouns
                 # (rock/wall/shirt), never canon Place/Being names — so slug the label
                 # and let the slug BE the region identity. Counter-key == slug-key means
                 # the ordinal and the token can't drift by construction.
@@ -2024,7 +2001,7 @@ class Eye:
 
     # ── gaze: SEE_POSE (image → skeleton PNG + COCO-WholeBody-133 keypoints) ────
     #
-    # LOCAL, in-process (Rob, task #28 CLOSED; forge fallback removed 2026-07-16 —
+    # LOCAL, in-process (task #28 CLOSED; forge fallback removed 2026-07-16 —
     # it crashed the render server, so it's gone). Pose runs via RTMW (rtmlib +
     # onnxruntime), so EVERY gaze is on-device and Iris is fully standalone — no
     # forge dependency anywhere in the perception path. RTMW-x-l is current open-source

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the `percept` container group on SaladCloud — Iris's segment / embed /
-# see_pose gazes on cheap 12 GB cards, reached over the tailnet (no gateway).
+# pose gazes on cheap 12 GB cards, reached over the tailnet (no gateway).
 # Sibling of arke/deploy/salad/deploy-salad.sh; same traps apply (RUNBOOK there):
 #   - org quota counts replicas across ALL groups, running or not
 #   - a new group sits "pending" ~10 min and never autostarts → POST …/start

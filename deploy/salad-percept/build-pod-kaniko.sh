@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Runs ON the build pod (arke/deploy/salad/build-pod-kaniko.sh, retargeted at the
-# percept Dockerfile). Bare kaniko, models prefetched by fetch-models.sh.
-# image (Dockerfile.layered: v2.1 + nginx/tailscale/allowlist/entrypoint) with bare
-# kaniko and pushes it. buildah/podman are dead on RunPod (no namespaces, no mknod —
-# re-proven 2026-09-03: unshare(CLONE_NEWUSER) EPERM). Base layers are pushed by
-# reference, so the push is only the new layer.
+# percept Dockerfile). Bare kaniko, models prefetched by fetch-models.sh; buildah and
+# podman are dead on RunPod (no namespaces, no mknod). Base layers are pushed by
+# reference, so the push is only the new layers.
 #
 #   DOCKERHUB_USER=<u> DOCKERHUB_TOKEN=<t> IMAGE_TAG=<u>/salad-forge:percept-v1 \
 #     ./build-pod-kaniko.sh          # from /workspace/ctx holding the Dockerfile + files

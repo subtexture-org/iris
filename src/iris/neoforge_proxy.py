@@ -1,6 +1,6 @@
 """neoforge_proxy — THE ONE AND ONLY interface Iris uses to talk to NeoForge (sdapi).
 
-⚠️ THIS IS THE SOLE sdapi INTERFACE FOR THE WHOLE SYSTEM (Rob, 2026-07-12). ⚠️
+⚠️ THIS IS THE SOLE sdapi INTERFACE FOR THE WHOLE SYSTEM (2026-07-12). ⚠️
     EVERY call from Iris to the render server — render, img2img, upscale, and every read
     (options/sd-models/loras/…) — goes THROUGH THIS MODULE. There is no second door.
     Nothing else in the codebase may open a socket / POST to the forge (no raw urllib, no
@@ -19,7 +19,7 @@
     (Pose has since moved off the forge ENTIRELY — even better than funneling it.)
 
     THE GPU FUNNEL: every GPU-bound forge call goes through submit_gpu_job() (render/
-    img2img/upscale). The one-GPU guard lives INSIDE it — impossible to bypass.
+    img2img/upscale). The admission guard lives INSIDE it — impossible to bypass.
     Reads (GET options/sd-models/loras) go through forward(). Both sit on the ONE urllib
     chokepoint, _request(). If you need to reach the forge and none of these fits, EXTEND
     this module — do NOT open a socket elsewhere.
@@ -35,7 +35,7 @@ WHY THIS EXISTS
     what leaves the door open for dynamic render-server switching with zero call-site
     changes.
 
-TRUE PROXY (Rob, Day 10): relay the upstream status code + body VERBATIM whenever the
+TRUE PROXY: relay the upstream status code + body VERBATIM whenever the
     render server answers (200 / 4xx / 5xx alike — NOT remapped). Iris originates a
     status ONLY when there is no upstream response at all (unreachable/refused/crashed)
     → RenderUnavailableError → the app's standard 503 bounce Pool already speaks. No
@@ -48,7 +48,7 @@ VISIBILITY (internal by default): each proxied path declares a scope in SCOPES. 
     proxy route is NOT exposed unless you say so. This is Iris' access policy, distinct
     from NeoForge's own `/internal/` path naming (a coincidence of words, not the gate).
 
-RENDER = ADD-TO-QUEUE + WAIT (Rob, 2026-07-12): NeoForge's sdapi txt2img/img2img is
+RENDER = ADD-TO-QUEUE + WAIT (2026-07-12): NeoForge's sdapi txt2img/img2img is
     SYNCHRONOUS — the POST blocks in the server's global `queue_lock` until the render is
     done, then returns the image. The server does ALL the queueing: it FIFO-round-robins
     Iris against every other caller (other renders AND open UI tabs) through that one lock.
@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import http.client as _http_client
 import json as _json
+import re as _re
 import sys
 import threading
 import time
@@ -105,7 +106,7 @@ def active_url() -> str:
 
 # ── family-default fill: read the render server's OWN /options recipe, apply to renders ──
 #
-# WHY (Rob + Selkie, 2026-07-12): the render server stores per-family default recipes
+# WHY (2026-07-12): the render server stores per-family default recipes
 # (settable in the NeoForge UI, e.g. "krea t2i = 8 steps / cfg 1 / Euler / Simple / 1024x1536")
 # in /sdapi/v1/options — but the sdapi RENDER path does NOT apply them. It falls back to the
 # pydantic schema defaults (steps=50, cfg=7, distilled=3.5, 512x512) — the "mess" that broke
@@ -138,14 +139,12 @@ _RECIPE_FIELD_MAP = {
 # Cache: {"family": <forge_preset>, "t2i": {sdapi_field: val}, "i2i": {...}}. Rebuilt on
 # startup and whenever the loaded checkpoint changes (a checkpoint swap = a new family).
 #
-# ...AND EVERY render.recipe_ttl_secs (2026-09-02, Rob's find). Until tonight this was read
-# ONCE at boot and held until the next restart: Rob set krea_t2i_step 10→12 on clxbox, the
-# server said 12, and Iris kept filling 10 for hours — and told him Horae was doing it.
-# The server is the authority; a copy that never re-reads the authority is just a stale
-# default with extra steps. Sixty seconds is the default: one ~1s GET per minute on a
-# render path measured in tens of seconds, and a UI change lands on the next flight.
+# ...AND EVERY render.recipe_ttl_secs (2026-09-02). Before that it was read ONCE at boot
+# and held until the next restart: a step change made in the server's UI went unread for
+# hours while Iris kept filling the old value. The server is the authority; a copy that
+# never re-reads the authority is a stale default. Sixty seconds: one ~1 s GET per minute
+# on a render path measured in tens of seconds, and a UI change lands on the next flight.
 _recipe_cache: dict | None = None
-import re as _re
 _REASON_TOKEN = _re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _recipe_read_at: float = 0.0
 _RECIPE_TTL_S = float(config.get("render", "recipe_ttl_secs", default=60) or 60)
@@ -221,7 +220,7 @@ def refresh_recipes(*, force: bool = False) -> dict | None:
 
 
 def apply_family_defaults(payload: dict, *, is_i2i: bool) -> dict:
-    """Overlay the caller's render ON TOP of the loaded family's recipe (Rob's design):
+    """Overlay the caller's render ON TOP of the loaded family's recipe:
     final = {**recipe_base, **caller_provided_keys}. Absence → the family default fills;
     any key the CALLER sent wins (presence is the signal — an explicit 0/`` from the caller
     is respected, since it's in the payload). Picks the t2i or i2i recipe by mode. If the
@@ -273,7 +272,7 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
             return resp.status, payload, resp.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
         # NeoForge answered with an error status → proxy its EXACT code + body.
-        # LOG THE BODY (2026-08-08, Rob): the render server explains every failure in this
+        # LOG THE BODY (2026-08-08): the render server explains every failure in this
         # body — errors, tracebacks, the actual reason — and until today Iris read it,
         # stuffed it in an exception string bound for the CALLER, and never wrote it to
         # its own log. 1,246 HTTP500s went by with the answer inside them and the log said
@@ -305,7 +304,7 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
 
 # ── the render call: add-task-to-queue + wait for the image (no poll) ─────────────
 
-# N renders in flight, where N = the number of render BOXES (Rob, Day 11 → 2026-08-26).
+# N renders in flight, where N = the number of render BOXES (2026-08-26).
 # The original invariant was ONE render at a time — full stop: the task-poll +
 # asyncio.to_thread offload had removed Iris's accidental structural serialism → two
 # renders could stack on the ONE render server's GPU → OOM/crash. That per-BOX
@@ -375,41 +374,21 @@ def admission_state() -> dict:
         return {"max_in_flight": _RENDER_MAX_IN_FLIGHT, "current_in_flight": _in_flight_n}
 
 
-def acquire_gpu_slot(what: str = "render", *, block: bool = False,
-                     wait_timeout: float = 30.0) -> None:
-    """Claim an ADMISSION slot (one of render.max_in_flight; historically the single
-    GPU slot) for a forge-bound path that does NOT go through submit_render directly
-    (upscale). MUST be paired with release_gpu_slot() in a finally. The per-BOX
-    no-two-concurrent-GPU-jobs invariant (the OOM guard) is enforced in Arke's
-    per-backend locks; this semaphore caps how many jobs Iris holds in flight total.
-
-    Two contention policies:
-    - block=False (DEFAULT, render/upscale): NON-BLOCKING. Slot busy → raise
-      RenderUnavailableError immediately (→503, Pool requeues the whole job, no burn).
-      Right for a full render/upscale — there's nothing to salvage, requeue it.
-    - block=True (pose): WAIT up to wait_timeout for the slot, then run. Right for pose,
-      which runs in the perception tail AFTER the image already exists — we don't want to
-      silently drop the skeleton just because a later render grabbed the GPU. Bounded wait
-      (~one render); on timeout, raise RenderUnavailableError so the caller's best-effort
-      contract (see_pose → {}) still holds rather than hanging /run forever."""
+def acquire_gpu_slot(what: str = "render") -> None:
+    """Claim an ADMISSION slot (one of render.max_in_flight). MUST be paired with
+    release_gpu_slot() in a finally. Non-blocking: slot busy → RenderUnavailableError
+    at once (→ 503 reason=admission; the caller requeues the whole job, no attempt
+    burned). The per-BOX one-job invariant lives in Arke's per-backend locks; this
+    semaphore only caps how many jobs Iris holds in flight in total."""
     global _in_flight_n
-
-    def _refuse(msg: str) -> RenderUnavailableError:
-        err = RenderUnavailableError(msg)
-        err.reason = "admission"            # we are full; the fleet is fine
-        err.admission = admission_state()   # ceiling in the refusal — @nomia, 2026-08-29
-        return err
-
     _reap_stale_slots()
-    if block:
-        if not _render_in_flight.acquire(blocking=True, timeout=wait_timeout):
-            raise _refuse(
-                f"GPU slot busy > {wait_timeout:.0f}s — {what} gave up waiting "
-                f"(best-effort, no burn)")
-    elif not _render_in_flight.acquire(blocking=False):
-        raise _refuse(
+    if not _render_in_flight.acquire(blocking=False):
+        err = RenderUnavailableError(
             f"admission full — Iris holds {_RENDER_MAX_IN_FLIGHT} render(s) in flight; "
             f"{what} rejected (Pool requeues, no burn)")
+        err.reason = "admission"            # we are full; the fleet is fine
+        err.admission = admission_state()   # the ceiling rides in the refusal
+        raise err
     token = object()
     with _in_flight_lock:
         _in_flight_n += 1
@@ -431,50 +410,33 @@ def release_gpu_slot() -> None:
 
 
 def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
-                   block: bool = False, wait_timeout: float = 45.0,
                    timeout: float | None = None) -> dict:
-    """THE ONE FUNNEL for every GPU-bound forge call — render, img2img, upscale, pose.
+    """THE ONE FUNNEL for every GPU-bound forge call — render, img2img, upscale.
     POST the request, WAIT for the finished result, return NeoForge's parsed JSON body.
 
-    This exists so the ONE-GPU-JOB guard lives in exactly ONE place and is IMPOSSIBLE to
-    bypass. Before (Day 11), each forge-GPU call site held the guard itself (upscale) or —
-    the bug that birthed this — FORGOT it entirely (pose POSTed raw urllib, unguarded →
-    stacked a 2nd GPU job on a live render → clxbox OOM). Making the guard a wrap-it-
-    yourself step at each call site is fragile: the next call can forget too. So now every
-    GPU-bound forge call goes THROUGH here; there is no other way to POST GPU work. Forgetting
-    the guard is no longer a mistake you can make. (Rob, 2026-07-12: "I don't trust this guard,
-    it had such a huge hole" — the fix is to remove the ability to bypass it, not patch holes.)
+    The admission guard lives in exactly ONE place and cannot be bypassed: every
+    GPU-bound forge call goes through here, so forgetting the guard is not a mistake
+    the code can express. (A per-call-site guard was once forgotten — an unguarded
+    pose POST stacked a second GPU job on a live render and OOMed the box.)
 
     "Add task to queue, wait until you get it back": NeoForge's sdapi is SYNCHRONOUS — the
-    POST blocks in the server's global `queue_lock` (modules/call_queue.py) until the job
-    completes, then returns inline. `add_task_to_queue` (api.py) puts us in the FIFO
-    `pending_tasks`; `queue_lock` round-robins us fairly against EVERY other caller (other
-    sdapi calls AND open UI tabs — one global lock). So a plain blocking POST participates in
-    the exact multi-caller round-robin the UI shows; free, just by waiting. NO force_task_id,
-    NO /internal/progress poll (removed 2026-07-12 — browser ceremony; the server names the
-    task itself via create_task_id and queues it identically).
+    POST blocks in the server's global `queue_lock` until the job completes, then returns
+    inline; the server round-robins us fairly against every other caller. No task id, no
+    progress poll. The blocking POST runs on a daemon thread + join so it stays off the
+    event loop (pure HTTP, MLX-free).
 
-    Runs the blocking POST on a daemon thread + joins — NOT to poll, just to keep the POST off
-    the event loop (pure HTTP, MLX-free, so a thread is safe; MLX never goes off main thread).
-
-    CONTENTION POLICY (via acquire_gpu_slot):
-    - block=False (DEFAULT, render/img2img/upscale): slot busy → REJECT immediately
-      (RenderUnavailableError → 503 → Pool requeues the whole job, no burn). Right when
-      there's nothing to salvage — requeue it.
-    - block=True (pose): WAIT up to wait_timeout for the slot. Right for pose, which runs in
-      the perception tail AFTER the image exists — we don't drop the skeleton just because a
-      later render grabbed the GPU. On timeout → raises (caller's best-effort {} contract holds).
+    Slot busy → RenderUnavailableError at once (→ 503 reason=admission; the caller
+    requeues the whole job, no attempt burned).
 
     `timeout`: socket timeout for the POST. None (default) for renders — a job WAITING its
-    turn in the FIFO is queued, not stuck, so we sit through the whole wait. Pose/upscale pass
-    a real timeout (they have a bounded detect/upscale cost + shouldn't hang /run).
+    turn in the FIFO is queued, not stuck. Upscale passes a real timeout.
     """
-    acquire_gpu_slot(what, block=block, wait_timeout=wait_timeout)
+    acquire_gpu_slot(what)
     try:
         body_bytes = _json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
 
-        # LOG THE EXACT OUTBOUND PAYLOAD (2026-08-08, Rob). The old `render:` diag printed
+        # LOG THE EXACT OUTBOUND PAYLOAD (2026-08-08). The old `render:` diag printed
         # the CALLER's pre-fill values, so what actually went on the wire — after the
         # /options family fill overlaid steps/cfg/sampler/scheduler/dims — was never
         # recorded anywhere. Every past crash is unreconstructable because of that gap.
@@ -544,8 +506,7 @@ def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict
     (submit_gpu_job). The family fill is RENDER-SPECIFIC (steps/cfg/sampler/scheduler/dims
     for txt2img/img2img) and lives HERE, not in the funnel — upscale and pose must NOT get
     render defaults injected into their payloads. Overlay: caller values win over the recipe;
-    i2i vs t2i by init_images presence. No-ops if /options was unreachable. (Rob+Selkie,
-    2026-07-12.)"""
+    i2i vs t2i by init_images presence. No-ops if /options was unreachable (2026-07-12)."""
     is_i2i = bool(payload.get("init_images"))
     payload = apply_family_defaults(payload, is_i2i=is_i2i)
-    return submit_gpu_job(endpoint, payload, what=what)   # non-blocking guard (503-requeue)
+    return submit_gpu_job(endpoint, payload, what=what)

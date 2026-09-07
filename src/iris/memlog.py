@@ -13,7 +13,7 @@ Two entry points:
      CSV row per tick to the memlog file. This is the "over time" baseline.
   2. snapshot() — a one-shot dict (used by the CLI + the /meminfo route) for "right now".
 
-The point (Rob, 2026-07-03): a baseline to compare against when swapping models/quants
+The point (2026-07-03): a baseline to compare against when swapping models/quants
 — so a model change's real GB cost is MEASURED, not guessed from a spec sheet. Pairs
 with the capacity-tier work (auto-pick a roster by RAM) and the small-Qwen A/B (what's
 lost going smaller, at what GB saving).

@@ -91,7 +91,7 @@ paths:
   hy_motion_spike: "~/repos/repolex-ai/hy-motion-spike/HY-Motion-1.0"
 
 render:
-  # forge sdapi base url (render, upscale, see_pose → /controlnet/detect, dw_openpose_full).
+  # forge sdapi base url (render, upscale). Pose is local (rtmlib) and never touches it.
   # DIRECT to clxbox — no SSH tunnel (one forge, default port, accessed directly).
   # Back to clxbox.local (Day 8 / 2026-06-30): crunch can't carry the i2i path
   # (the dims-fix removes the resize-wedge, but crunch's FLUX-bf16 / encoder setup still
@@ -156,9 +156,10 @@ pose:
 
 # ── percept: Iris's three small gazes on Salad CUDA nodes (deploy/salad-percept) ──
 # Served ONLY at /percept/segment, /percept/embed, /percept/pose (+ /percept/health)
-# on the door. The local /segment, /embed, /see_pose never use the nodes (decided
-# 2026-09-05: separate endpoints, Pool's local workload untouched). No node ready →
-# 503 backend_down, never a fallback to the Mac. Same bodies as the local routes.
+# on the door. The local /segment, /embed, /see_pose never use the nodes (separate
+# endpoints, 2026-09-05). No node ready → 503 backend_down; nodes up but every queue
+# full → 503 busy; never a fallback to the Mac. The node's answer is forwarded
+# unchanged: the local bodies plus model/precision/provider stamped by the node.
 percept:
   enabled: false
   tag: "tag:percept"                          # tailnet tag the nodes advertise

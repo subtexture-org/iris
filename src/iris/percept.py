@@ -1,17 +1,15 @@
-"""percept — where a gaze goes when a tailnet perception node can answer it.
+"""percept — the door's relay to the tailnet perception nodes (deploy/salad-percept).
 
-Three of Iris's gazes (segment, embed, pose) are small models that block irisd's
-main thread for seconds each. A `percept` node (deploy/salad-percept) serves the same
-three routes with the same bodies on a cheap CUDA card over the tailnet. This module
-is the ONE place Iris decides whether to send a gaze there:
+A node serves /segment, /embed and /pose on a cheap CUDA card. The door's /percept/*
+routes, and only those, come here:
 
     percept.call("segment", image=png_bytes, data={"prompts": "woman,dog"})  → dict | None
 
-None means "nobody could" — no node ready, or every ready node failed — and the caller
-runs the gaze locally exactly as before. Degraded is not broken: a node coming or
-going changes latency, never the answer. The door uses this for the three routes
-(so an external caller never waits behind irisd's thread), and the Eye uses it for
-the same three gazes inside /run and /see_embed (so the pipeline gets the same win).
+The node's answer comes back unchanged. None means no node could take the gaze — none
+ready, every candidate's queue full, or every ready node failed — and the door answers
+503 (reason busy when nodes are up but full, backend_down when none is up). There is
+no fallback to the Mac: the local routes never use these nodes, and these routes never
+use irisd.
 
 Discovery mirrors arke.discovery: `tailscale status --json`, keep peers carrying the
 configured tag, dedupe a recreated container's ghost by hostname (prefer online, then
@@ -27,6 +25,7 @@ Config (iris.yml):
       api_auth: "user:pass"          # == PERCEPT_API_AUTH on the Salad group
       timeout_s: 120                 # one gaze, one node
       refresh_s: 20                  # how stale the node list may be
+      max_queue: 2                   # per node per model: send only where the queue is under this
 """
 from __future__ import annotations
 
@@ -164,8 +163,8 @@ _MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose"}
 def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:
     """The candidates whose queue for this gaze's model is under max_queue, least
     loaded first (ties keep round-robin order). A node whose /healthz does not answer
-    in 2 s, or reports no queue (a v1.1 node), is treated as loaded to the limit:
-    it may still be tried, but after every node that answered."""
+    in 2 s is not a candidate this time; one that reports no queue at all is treated
+    as full."""
     model = _MODEL_FOR.get(gaze, gaze)
     scored: list[tuple[int, int, str]] = []
     for i, url in enumerate(urls):
@@ -196,12 +195,11 @@ def _auth(s: dict) -> tuple[str, str] | None:
 
 def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
          data: dict | None = None) -> dict | None:
-    """One gaze, on the first ready node that answers. Tries each ready node once,
+    """One gaze, on the first ready node that answers. Tries each candidate once,
     starting round-robin so two callers do not pile onto the same card. A node that
     cannot be reached, or says 5xx, is marked down until the next refresh. A 4xx is
-    the request's fault, not the node's — it comes back as {"_percept_error": ...}
-    so the caller can decide; today every caller treats that as None and goes local.
-    Returns None when no node could — the caller runs the gaze on the Mac."""
+    the request's fault, not the node's: the first one ends the attempt. Returns
+    None when no node could."""
     global _rr
     s = spec()
     if s is None:
@@ -213,12 +211,10 @@ def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
         start = _rr % len(urls)
         _rr += 1
     order = urls[start:] + urls[:start]
-    # NEVER WAIT IN A NODE'S LINE (2026-09-05): a relayed gaze holds irisd's main
-    # thread for as long as the node takes, and one saturated 3060 took 12–30 s per
-    # gaze. Ask each candidate how deep its queue is for THIS model (one 2 s GET,
-    # ~100 ms on the wire) and send only where it is under `max_queue`; if every node
-    # is busier than that, answer None and the Mac does the gaze itself right now.
-    max_queue = int(s.get("max_queue", 1) or 1)
+    # Ask each candidate how deep its queue is for THIS model (one 2 s GET) and send
+    # only where it is under `max_queue`; a saturated card must not silently double
+    # every caller's latency. Every node busier than that → None → the door's 503 busy.
+    max_queue = int(s.get("max_queue", 2) or 2)
     order = _least_loaded(order, gaze, max_queue)
     if not order:
         return None

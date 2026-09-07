@@ -1,6 +1,6 @@
 # percept on SaladCloud — build, deploy, verify
 
-Iris's three small gazes (segment = SAM3, see_pose = RTMW, embed = Qwen3-VL-Embedding-2B)
+Iris's three small gazes (segment = SAM3, pose = RTMW, embed = Qwen3-VL-Embedding-2B)
 on a 12 GB CUDA card, reached over the tailnet, in the salad-forge v2.2 node shape.
 The Mac keeps captions and compose. Read arke/deploy/salad/RUNBOOK.md first — every
 trap there (quota, pending groups, merge-patch env replacement, TS_DEBUG_MTU, kaniko
@@ -57,20 +57,23 @@ so the vectors land in the Pool's existing space — do not "improve" it.
 8. Salad group RAM: 24 GB (`resources.memory` 24576). At 12 GB the models' CPU-side
    load could be killed before reaching the card.
 
-## Build, app.py-only (no pod, ~10 s)
+## Build, one file at a time (no pod, ~10 s)
 
-When only `app.py` changes, do not rebuild: put the file on as one layer from the Mac.
+When only `app.py` or `nginx.conf` changes, do not rebuild: put the file on as one
+layer from the Mac, at the path the image expects (`/app/percept/app.py`,
+`/etc/nginx/percept.conf`).
 
     mkdir -p stage/app/percept && cp app.py stage/app/percept/ && chmod 644 stage/app/percept/app.py
     (cd stage && tar --format=ustar --uid 0 --gid 0 -cf ../layer.tar app)
     crane auth login index.docker.io -u goodlux --password-stdin < ~/.config/arke/dockerhub-push.token
-    crane append -b docker.io/goodlux/salad-forge:percept-v1.3 -f layer.tar -t docker.io/goodlux/salad-forge:percept-v1.4
-    crane config docker.io/goodlux/salad-forge:percept-v1.4 | jq .config.Entrypoint   # ["/entrypoint.sh"]
+    crane append -b docker.io/goodlux/salad-forge:percept-v1.4 -f layer.tar -t docker.io/goodlux/salad-forge:percept-v1.5
+    crane config docker.io/goodlux/salad-forge:percept-v1.5 | jq .config.Entrypoint   # ["/entrypoint.sh"]
 
 `crane append` keeps the base image's config (entrypoint, env) and pushes only the
-new layer. v1.4 (2026-09-05) was built this way. Verify the result LIVE before the
-old group goes: create the new group alongside, wait for its node's /healthz 200,
-call /pose and /embed on that node directly and check the answer, then delete the old.
+new layer. v1.4 and v1.5 (2026-09-05) were built this way. Verify the result LIVE
+before the old group goes: create the new group alongside, wait for its node's
+/healthz 200, call /pose, /embed and /segment on that node directly and check the
+answer (and that /see_pose is a 404), then delete the old.
 
 ## Deploy
 
@@ -106,8 +109,8 @@ listed. v1.4 renamed the route in app.py only and shipped a node whose /pose was
 
 - `curl http://<node>:8000/healthz` → `{"ok":true,"ready":{"pose":true,"sam3":true,"embed":true}}`
 - `curl -u iris:<secret> -F image=@x.png -F prompts=woman http://<node>:8000/segment`
-- `curl -s localhost:1215/health | jq .percept` → the node listed under `ready`
-- `curl -F image=@x.png localhost:1215/embed` — answered by the node; check the
-  door's log for `iris.percept: +percept-…` and that irisd's log did NOT run it.
-- Only `/segment`, `/embed`, `/see_pose` (POST, auth) and `/healthz` (GET) exist on
+- `curl -s localhost:1215/percept/health` → the node under `ready`, with its queues
+- `curl -F image=@x.png localhost:1215/percept/pose` — answered by the node, with
+  `model`, `precision`, `provider` in the body; the local `/see_pose` is untouched.
+- Only `/segment`, `/embed`, `/pose` (POST, auth) and `/healthz` (GET) exist on
   :8000; everything else is 404.

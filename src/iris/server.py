@@ -257,7 +257,7 @@ def eye() -> Eye:
         # NO `or <default>` HERE — it clobbers a deliberate 0. `reload_every: 0`
         # MEANS "disable the state-creep reload", and `0 or 40` is 40, so the
         # feature ran anyway: it fired ~250 times on 2026-08-23 and the last one
-        # HUNG mid-reload, taking Iris off the air for six hours (Rob's queue).
+        # HUNG mid-reload, taking Iris off the air for six hours.
         # config.get already returns `default` when the key is absent, so the
         # fallback is pure redundancy that can only do harm. Same for `timeout`.
         reload_every = int(config.get("reload_every", default=40))
@@ -303,7 +303,7 @@ def _assert_timeout_ordering():
 
 # ── managed Arke: iris start brings the perimeter up, iris stop takes it down ────
 #
-# WHY (Rob, 2026-08-27, the power-outage reboot): render.url points THROUGH Arke
+# WHY (2026-08-27, the power-outage reboot): render.url points THROUGH Arke
 # (:1216) as of task #40, so an Iris that boots without Arke serves a broken render
 # lane — exactly what happened after the outage (Iris came back, Arke didn't, every
 # render 503'd until a human noticed). Iris depends on Arke, so Iris's lifecycle
@@ -375,9 +375,8 @@ def _boot_load_models():
     per model: a load failure logs loud but does NOT abort the daemon (the lazy
     `_load_*` guard will retry on first use), so a missing/slow model never wedges
     boot. After this, /health `ready.*` is all-true and W4R3Z's warmup probe has
-    something real to read. (Eager-load decided Day 89 — Rob: "just load them and
-    keep them loaded." The first-ever SAM3 cold-DOWNLOAD is still a one-time disk
-    fetch; this only governs loading the on-disk checkpoint into MLX memory.)"""
+    something real to read. (The first-ever SAM3 cold-DOWNLOAD is still a one-time
+    disk fetch; this only governs loading the on-disk checkpoint into MLX memory.)"""
     e = eye()
     for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
                        ("sam3", e._load_sam3), ("text", e._load_text_llm)):
@@ -396,8 +395,8 @@ def _boot_load_models():
     except Exception as ex:
         print(f"  iris.boot: memlog sampler not started "
               f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
-    # WARM the family-default recipe cache from the render server's /options (Rob+Selkie,
-    # 2026-07-12): read the loaded family's t2i/i2i recipe so bare {prompt} renders get the
+    # WARM the family-default recipe cache from the render server's /options
+    # (2026-07-12): read the loaded family's t2i/i2i recipe so bare {prompt} renders get the
     # right steps/cfg/sampler/dims filled. Best-effort — if the render server is down at boot,
     # the fill lazily reads /options on the first render instead (never wedges boot).
     try:
@@ -431,8 +430,8 @@ class _TempImage:
             p = Path(self.image_path).expanduser()
             if not p.exists():
                 raise HTTPException(404, f"image_path not found: {p}")
-            # NOTE(lUX-walk, Day 88, candidate #98): LFI surface — this accepts ANY
-            # existing local path and hands it to the model subprocess. Verified live:
+            # KNOWN SURFACE (candidate #98): this accepts ANY existing local path and
+            # hands it to the model subprocess. Verified live:
             # image_path=/etc/hosts → 200 {} (the VL fails to decode + see() returns {});
             # a real PNG anywhere on disk would be SEEN. It does NOT read+return file
             # CONTENTS to the caller (the classic LFI), so the risk is NARROWER than
@@ -643,7 +642,7 @@ async def vl(image: Optional[UploadFile] = File(None),
     error → caller retries/skips). /see remains the fixed caption contract; this is
     the bare model. Runs INLINE on the event loop (MLX main-thread law), so calls
     naturally serialize — send one at a time. First of the 'dumber endpoints'
-    (Rob, 2026-07-16); first consumer: Selkie's aesthetic pass (2026-07-21)."""
+    (2026-07-16)."""
     async with _TempImage(image, image_path) as p:
         return eye().vl(p, prompt, max_tokens=max_tokens, temperature=temperature)
 
@@ -744,7 +743,7 @@ async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
                         system: Optional[str] = Form(None)):
     """plain text generation via the resident text LLM.
 
-    `system` is a ONE-OFF for the iprompt tool test (Rob, 2026-08-20): it rides
+    `system` is a ONE-OFF for the iprompt tool test (2026-08-20): it rides
     the chat template as a TRUE system role, which an external composer needs —
     inlined instructions get echoed back instead of followed (the Day-82 compose
     regression, see eye.generate_text). No Iris-internal caller uses it. REMOVE
@@ -780,7 +779,7 @@ async def compose2(brief: dict = Body(...),
     return eye().compose2(brief, compose_model=compose_model, max_tokens=max_tokens)
 
 
-# ── THE NETWORK LANE (Rob, 2026-08-26) ────────────────────────────────────────────
+# ── THE NETWORK LANE (2026-08-26) ────────────────────────────────────────────
 # `def`, NOT `async def`, and that one word is the whole change. FastAPI runs a SYNC
 # route on a worker thread; an ASYNC route runs on the single event loop. Every route
 # in Iris used to be `async def` doing blocking work inline, which made the whole
@@ -885,7 +884,7 @@ def render(req: dict = Body(...)):
         reference_b64=req.get("reference_b64"),
         reference_strength=_pick("denoising_strength", "reference_strength"),
     )
-    # ── BATCH RESPONSE (Rob, 2026-08-26) ──────────────────────────────────────────
+    # ── BATCH RESPONSE (2026-08-26) ──────────────────────────────────────────
     # `images` is the real shape: EVERY png the forge produced, in its order. A batch
     # request (batch_size / n_iter) returns >1 and the CALLER splits them — Horae hands
     # each image to Pool separately, so Iris never has to know how a batch is divided.
@@ -895,17 +894,12 @@ def render(req: dict = Body(...)):
     # kind of cutover that fails at 3am on someone else's machine. Both keys, one
     # source, no flag day — a single-image render's response is byte-identical to what
     # it was before this change.
-    # ── `info` — FORGE'S OWN BLOB, VERBATIM (Rob, 2026-08-26) ─────────────────────
+    # ── `info` — FORGE'S OWN BLOB, VERBATIM (2026-08-26) ──────────────────────────
     # Iris does not interpret it, split it, reorder it, or derive anything from it.
-    # It is what the render server said, handed over unchanged.
-    #
-    # WHY THIS IS A RULE AND NOT A SHORTCUT: batches return one seed per image in
-    # here (all_seeds). I built a splitter that fanned those out per image, and Rob
-    # killed it — correctly. Horae already knows what seed it sent, forge reports
-    # what it rolled, and anything Iris computes in between is a third version of
-    # the truth that nobody asked for. Three months from now the question is "why is
-    # this seed changing", and the answer would have been a transformation buried in
-    # a passthrough. A gateway that edits the payload is not a gateway.
+    # It is what the render server said, handed over unchanged. Batches report one
+    # seed per image in here (all_seeds); reading that is the caller's job. Anything
+    # Iris computed in between would be a third version of the truth nobody asked
+    # for. A gateway that edits the payload is not a gateway.
     #
     # So: consumers read `info` and decide for themselves. `provenance` remains the
     # pre-existing re-keyed receipt /run depends on — untouched, and NOT extended.
@@ -1093,7 +1087,7 @@ async def run(pkg: dict = Body(...)):
     skeleton + the brief-adapter. The per-mode chain bodies + bundle assembly + the
     stamp-to-eye-tempfile mechanics are the live-pairing work (Selkie on mode→chain +
     stamped_meta cross-gaze assembly; the cid-agreement seam pinned with w4r3z, §6)."""
-    # THE TWO AXES (Rob's nomenclature — descriptive names only): a package carries a MODE
+    # THE TWO AXES (descriptive names only): a package carries a MODE
     # (the verb the eye RUNS: compose_render_see / render_see / img2img / raw / see_only /
     # recaption_embed) and an ORIGIN (the provenance STAMPED on the output Moment:
     # direct-prompt / conversational / composed-chevron / ...). The eye dispatches on
@@ -1140,15 +1134,12 @@ async def run(pkg: dict = Body(...)):
         raise HTTPException(422, f"unknown mode {mode!r} (known: {sorted(_MODES)})")
 
     e = eye()
-    # THREADING RULE (Rob, 2026-07-11): MLX NEVER runs off the main thread. MLX binds its
+    # THREADING RULE (2026-07-11): MLX NEVER runs off the main thread. MLX binds its
     # Metal command stream to the thread that created it; running a gaze on a rotating
     # asyncio.to_thread worker → `libc++abi: There is no Stream(gpu, N) in current thread`
-    # → HARD process kill (an uncaught C++ error bypasses Python try/except). That is the
-    # ticket-9694 crash: my Day-10 offload (7fc1f1b) dragged the MLX see/embed tail onto a
-    # threadpool worker. REVERTED — every /run mode runs INLINE on the main thread where
-    # the models live. Cost: /health + /neoforge/* block for a render's duration (the
-    # task-#19 stall). Accepted for now; the real fix is splitting render-service from
-    # model-service (Rob's forward-design doc) — a mixing this endpoint embodies.
+    # → HARD process kill (an uncaught C++ error bypasses Python try/except). Every /run
+    # mode runs INLINE on the main thread where the models live. The render lane lives
+    # in the door process now, so this blocks only other gazes.
     if mode == "compose_render_see":
         return _run_compose_render_see(e, pkg, render_opts)
     if mode == "render_see":
@@ -1200,7 +1191,7 @@ def _assemble_render_bundle(e: "Eye", mode: str, pkg: dict, png: bytes, provenan
     return {
         "moment_id": moment_id,
         # which_mode = the §4 bundle field telling the worker WHICH mode the eye ran.
-        # (Descriptive names only, Rob 2026-07-06.) This is a WIRE field the worker
+        # (Descriptive names only, 2026-07-06.) This is a WIRE field the worker
         # reads; W4R3Z's reader must match — informed.
         "which_mode": mode,
         "image": {"png_b64": _b64.b64encode(final_png).decode("ascii"),
@@ -1336,7 +1327,7 @@ def _run_raw(e: "Eye", pkg: dict, render_opts: dict) -> dict:
     The escape hatch is on the INPUT only: the caller's full sdapi request is pushed to
     the forge unchanged (NO compose). The OUTPUT is still a first-class Moment, so it gets
     the same perception tail as every other render-producing mode — a raw render is a
-    Moment like any other (2026-06-30, Rob: the earlier seg/pose skip was an oversight, not
+    Moment like any other (2026-06-30: the earlier seg/pose skip was an oversight, not
     design). Path is unchanged: CoPIA → Pool Door → worker → here; `raw` is the prompt/
     settings SHAPE, never a direct-to-forge bypass — Pool still owns the write."""
     raw_request = pkg.get("raw_request")
@@ -1771,28 +1762,6 @@ def _serve():
 
     print(f"irisd (models) serving on http://{host}:{port}  (config: {config.source()})")
     uvicorn.run(app, host=host, port=port)
-
-
-def _stop_managed_arke() -> None:
-    """`iris stop` takes the managed perimeter down with it (Rob, 2026-08-27) —
-    Iris owns Arke's lifecycle now, so stop stops the pair and restart cycles the
-    pair. No-op when unmanaged (ensure_arke_cmd unset / render.url remote). Found
-    by PORT, never by cmdline pattern (same lsof law as _listener_pid)."""
-    import os
-    import signal
-    managed = _managed_arke()
-    if not managed:
-        return
-    _, arke_port = managed
-    pid = _listener_pid(arke_port)
-    if pid is None:
-        print(f"iris: managed arke — nothing listening on :{arke_port}")
-        return
-    print(f"iris: stopping managed arke pid {pid} on :{arke_port}...")
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
 
 
 def _stop() -> bool:

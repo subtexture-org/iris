@@ -93,7 +93,7 @@ def test_pixelcid_contract_fixtures_are_stable():
 
 def test_record_regions_groups_ordinal_on_slug_not_raw(tmp_path):
     """Region ids: the /NN ordinal groups on the SLUG, not the raw descriptor
-    (2026-07-08, Rob + W4R3Z). Two DISTINCT raws that slug IDENTICALLY ("cloud nine"
+    (2026-07-08). Two DISTINCT raws that slug IDENTICALLY ("cloud nine"
     vs "cloud-nine") must get DISTINCT ids (cloud-nine/01, cloud-nine/02) — under the
     old group-on-raw they both minted /01 → a same-rdf:about collision → the walker
     last-write-wins one polygon. This pins the fix eye-side so a future edit can't

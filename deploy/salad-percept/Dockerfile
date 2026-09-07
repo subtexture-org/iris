@@ -1,4 +1,4 @@
-# percept — Iris's segment / embed / see_pose gazes on a cheap CUDA card, in the
+# percept — Iris's segment / embed / pose gazes on a cheap CUDA card, in the
 # salad-forge v2.2 node shape (tailnet + allowlisting nginx + loopback-only app).
 #
 # FROM is the RunPod pod image the build runs on (arke/deploy/salad/RUNBOOK.md rule 1:

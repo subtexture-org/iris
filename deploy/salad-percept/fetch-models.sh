@@ -9,7 +9,7 @@
 #
 # facebook/sam3 requires the HF account behind HF_TOKEN to have ACCEPTED the gate on
 # https://huggingface.co/facebook/sam3 ("Access denied. This repository requires
-# approval" otherwise — 2026-09-04, Rob's account had not). The ungated pieces come
+# approval" otherwise — 2026-09-04, ours had not). The ungated pieces come
 # first so embed + pose can be tested while the gate is pending; rerun to fill sam3.
 set -uo pipefail
 : "${HF_TOKEN:?HF_TOKEN required}"
@@ -34,7 +34,7 @@ EOF
 ls "${CTX}/models/cache/rtmlib/hub/checkpoints" 2>/dev/null
 
 echo "== SAM3 checkpoint"
-# facebook/sam3 is gated ("requires approval" — Rob's request sat in Meta's queue,
+# facebook/sam3 is gated ("requires approval" — our request sat in Meta's queue,
 # 2026-09-04). jetjodh/sam3 is an ungated mirror whose sam3.pt is BYTE-IDENTICAL to the
 # official file — same LFS sha256 as facebook/sam3's listing, verified below, so the
 # provenance is the hash, not the uploader. The Mac's own SAM3 is mlx-community's
