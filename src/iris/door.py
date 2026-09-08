@@ -339,9 +339,10 @@ async def percept_segment(prompts: str = Form(..., description="comma-separated 
 @app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node")
 async def percept_embed(image: UploadFile | None = File(None),
                         image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                        text: str | None = Form(None, description="embed this text instead of an image")):
-    """Same body as the local /embed: {"vector": [2048 floats, unit-norm], "dim": 2048}.
-    Same model and vector space as the Mac (Qwen3-VL-Embedding-2B)."""
+                        text: str | None = Form(None, description="text embedded JOINTLY with the image (one vector), or alone if no image")):
+    """{"vector": [2048 floats, unit-norm], "dim": 2048, "model", "precision", "provider"}.
+    image alone, text alone, or image + text as one joint vector (Qwen3-VL-Embedding-2B,
+    same vector space as the Mac). Forwarded to the Salad perception server unchanged."""
     return await _percept_gaze("embed", image=image, image_path=image_path, data={"text": text})
 
 

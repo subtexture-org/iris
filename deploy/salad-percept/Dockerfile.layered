@@ -1,4 +1,4 @@
-# percept v1.5 — layered on v1.3: app.py + nginx.conf (/pose replaces /see_pose in
+# percept v1.6 — v1.5 + app.py: /embed takes image AND text as one joint vector. v1.5 — layered on v1.3: app.py + nginx.conf (/pose replaces /see_pose in
 # both; every answer carries model/precision/provider from the node itself, so a
 # caller gets the same fields with or without the Iris door). v1.3 already holds every
 # package, so this is COPY only. The live tags were built without a pod, one file per

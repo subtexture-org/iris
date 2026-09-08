@@ -1,7 +1,7 @@
 """percept — Iris's three non-LLM gazes on a CUDA card, behind the same contract irisd serves.
 
     POST /segment   prompts=<a,b,c> image=<file> [confidence] [polygon_verts] → {"regions":[…]}
-    POST /embed     image=<file> | text=<str>                               → {"vector":[…],"dim":2048}
+    POST /embed     image=<file> [text=<str>] | text=<str>                  → {"vector":[…],"dim":2048}  (image+text → ONE joint vector)
     POST /pose      image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
     GET  /healthz                                                           → 200 once all three are hot, 503 before
 
@@ -350,14 +350,18 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
 @app.post("/embed")
 async def embed(image: Optional[UploadFile] = File(None),
                 text: Optional[str] = Form(None)):
+    """One vector. image alone, text alone, or image AND text embedded jointly (the
+    model takes both in one input) — never text silently winning over an image."""
     model = _require("embed")
-    if text:
+    if image is None:
+        if not text:
+            raise HTTPException(400, "image or text required")
         with _gaze("embed"):
             vec = model.embed({"text": text})
         return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
     async with _Upload(image) as p:
         with _gaze("embed"):
-            vec = model.embed({"image": str(p)})
+            vec = model.embed({"image": str(p), "text": text or None})
         return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
 
 
