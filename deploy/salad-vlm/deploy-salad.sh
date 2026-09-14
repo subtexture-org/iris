@@ -25,7 +25,7 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${VLM_API_AUTH:?}"
 
 GROUP_NAME="${GROUP_NAME:-salad-vlm}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.1}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.2}"
 REPLICAS="${REPLICAS:-1}"
 PRIORITY="${PRIORITY:-low}"
 TS_TAG="${TS_TAG:-tag:vlm}"
