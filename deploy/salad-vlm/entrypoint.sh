@@ -86,16 +86,36 @@ export VLLM_ATTENTION_BACKEND="${VLLM_ATTENTION_BACKEND:-TRITON_ATTN}"
 export VLLM_WSL2_ENABLE_PIN_MEMORY="${VLLM_WSL2_ENABLE_PIN_MEMORY:-1}"
 export VLLM_USE_V2_MODEL_RUNNER="${VLLM_USE_V2_MODEL_RUNNER:-0}"
 
-GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.93}"
-MAX_MODEL_LEN="${MAX_MODEL_LEN:-4096}"
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.94}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-3072}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-16}"
 
-EXTRA_ARGS=()
+EXTRA_ARGS=(
+    --max-num-seqs "${MAX_NUM_SEQS}"
+)
+
+# Multi-modal limits: Pan only sends 1 image per request
+LIMIT_MM_PER_PROMPT="${LIMIT_MM_PER_PROMPT:-{\"image\": 1}}"
+if [ -n "$LIMIT_MM_PER_PROMPT" ]; then
+    EXTRA_ARGS+=(--limit-mm-per-prompt "$LIMIT_MM_PER_PROMPT")
+fi
+
+if [ -n "${MM_PROCESSOR_CACHE_GB:-}" ]; then
+    EXTRA_ARGS+=(--mm-processor-cache-gb "$MM_PROCESSOR_CACHE_GB")
+fi
+
 if [ -n "${SPECULATIVE_TOKENS:-}" ] && [ "$SPECULATIVE_TOKENS" -gt 0 ]; then
     EXTRA_ARGS+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${SPECULATIVE_TOKENS}}")
 fi
 
 if [ "${ENFORCE_EAGER:-0}" = "1" ] || [ "${ENFORCE_EAGER:-0}" = "true" ]; then
     EXTRA_ARGS+=(--enforce-eager)
+fi
+
+# Allow passing arbitrary extra arguments via environment variable
+if [ -n "${VLLM_EXTRA_ARGS:-}" ]; then
+    eval "EXTRA_VLLM_ARGS_PARSED=($VLLM_EXTRA_ARGS)"
+    EXTRA_ARGS+=("${EXTRA_VLLM_ARGS_PARSED[@]}")
 fi
 
 exec "$PYTHON" -m vllm.entrypoints.openai.api_server \
@@ -109,4 +129,6 @@ exec "$PYTHON" -m vllm.entrypoints.openai.api_server \
     --attention-backend "${VLLM_ATTENTION_BACKEND}" \
     --reasoning-parser qwen3 \
     --trust-remote-code \
-    "${EXTRA_ARGS[@]}"
+    "${EXTRA_ARGS[@]}" \
+    "$@"
+

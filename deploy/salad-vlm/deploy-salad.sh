@@ -25,7 +25,7 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${VLM_API_AUTH:?}"
 
 GROUP_NAME="${GROUP_NAME:-salad-vlm}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.2}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.3}"
 REPLICAS="${REPLICAS:-1}"
 PRIORITY="${PRIORITY:-low}"
 TS_TAG="${TS_TAG:-tag:vlm}"
@@ -63,8 +63,10 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "VLM_API_AUTH": "${VLM_API_AUTH}",
       "TS_DEBUG_MTU": "${TS_DEBUG_MTU}",
       "MIN_VRAM_MIB": "30000",
-      "GPU_MEMORY_UTILIZATION": "0.93",
+      "GPU_MEMORY_UTILIZATION": "0.94",
       "MAX_MODEL_LEN": "3072",
+      "MAX_NUM_SEQS": "16",
+      "LIMIT_MM_PER_PROMPT": "{\"image\": 1}",
       "SPECULATIVE_TOKENS": "0",
       "ENFORCE_EAGER": "1",
       "VLLM_WSL2_ENABLE_PIN_MEMORY": "1",
