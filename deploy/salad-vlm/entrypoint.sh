@@ -95,7 +95,9 @@ EXTRA_ARGS=(
 )
 
 # Multi-modal limits: Pan only sends 1 image per request
-LIMIT_MM_PER_PROMPT="${LIMIT_MM_PER_PROMPT:-{\"image\": 1}}"
+if [ -z "${LIMIT_MM_PER_PROMPT:-}" ]; then
+    LIMIT_MM_PER_PROMPT='{"image": 1}'
+fi
 if [ -n "$LIMIT_MM_PER_PROMPT" ]; then
     EXTRA_ARGS+=(--limit-mm-per-prompt "$LIMIT_MM_PER_PROMPT")
 fi
