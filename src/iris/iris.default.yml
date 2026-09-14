@@ -168,7 +168,22 @@ percept:
   api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
-  max_queue: 2                                # send a gaze only to a node with fewer than this many in its queue for that model; all full → 503 busy, none ready → 503 backend_down
+# ── vlm: Qwen 3.8 27B FP8 on Salad RTX 5090 nodes (deploy/salad-vlm) ────────────
+# Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
+# When enabled, dispatches chat-completions requests to ready 5090 nodes in native FP8.
+# If no 5090 node is ready, falls back to Phala if phala.enabled is true.
+# Provenance is stamped as response headers (X-Iris-Backend, X-Iris-Device, etc.);
+# the JSON body remains a byte-for-byte passthrough.
+vlm:
+  enabled: false
+  tag: "tag:vlm"
+  port: 8000
+  bin: "/opt/homebrew/bin/tailscale"
+  api_auth: ""                                # user:pass == VLM_API_AUTH on the Salad group
+  timeout_s: 180
+  refresh_s: 15
+  max_in_flight: 2                            # max concurrent requests per node
+  fallback_to_phala: true
 
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body
@@ -184,3 +199,4 @@ phala:
   model: "qwen/qwen3.8-27b"
   aci_verified: true                          # refuse an unattested host rather than use it
   timeout_s: 180
+

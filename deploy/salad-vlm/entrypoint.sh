@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# salad-vlm entrypoint — VRAM guard (32GB 5090), tailnet join, nginx allowlist, vLLM.
+#
+# Environment variables:
+#   VLM_API_AUTH      user:pass for Basic auth (required)
+#   TS_AUTHKEY        tag-scoped tailnet auth key (tag:vlm)
+#   TS_TAG            default tag:vlm
+#   TS_DEBUG_MTU      1150 on Salad (prevents WireGuard packet drop)
+#   MIN_VRAM_MIB      default 30000 (32GB RTX 5090 guard)
+#   MODEL_REPO        HuggingFace model repo (default Qwen/Qwen3.8-27B-FP8)
+#   MODEL_DIR         local cache directory (default /app/models/qwen3.8-27b-fp8)
+
+set -euo pipefail
+echo "=== salad-vlm boot $(date -u +%FT%TZ) ==="
+
+# ── 1. VRAM & Hardware Verification ──────────────────────────────────────────
+nvidia-smi || { echo "FATAL: no GPU visible"; exit 1; }
+MIN_VRAM_MIB="${MIN_VRAM_MIB:-30000}"
+vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1 | tr -d ' ')
+if [ "${vram:-0}" -lt "$MIN_VRAM_MIB" ]; then
+    echo "FATAL: node VRAM ${vram}MiB < required ${MIN_VRAM_MIB}MiB — RTX 5090 32GB required, rejecting"
+    exit 1
+fi
+echo "GPU verified: VRAM ${vram}MiB"
+
+: "${VLM_API_AUTH:?FATAL: VLM_API_AUTH (user:pass) is required}"
+
+# ── 2. Tailscale Userspace Join ───────────────────────────────────────────────
+if [ -n "${TS_AUTHKEY:-}" ]; then
+    mkdir -p /var/lib/tailscale /run/tailscale
+    TS_SOCK=/run/tailscale/tailscaled.sock
+    tailscaled --tun=userspace-networking \
+               --state=/var/lib/tailscale/tailscaled.state \
+               --socket="$TS_SOCK" >/tmp/tailscaled.log 2>&1 &
+    for i in $(seq 1 30); do
+        tailscale --socket="$TS_SOCK" status >/dev/null 2>&1 && break
+        sleep 1
+    done
+    TS_HOST="salad-vlm-${SALAD_MACHINE_ID:-$(hostname)}"
+    TS_HOST="${TS_HOST:0:63}"
+    if ! tailscale --socket="$TS_SOCK" up \
+            --authkey="$TS_AUTHKEY" --hostname="$TS_HOST" \
+            --advertise-tags="${TS_TAG:-tag:vlm}" \
+            --accept-dns=false --accept-routes=false; then
+        echo "FATAL: tailscale up failed"
+        tail -20 /tmp/tailscaled.log
+        exit 1
+    fi
+    echo "tailnet connected: $(tailscale --socket="$TS_SOCK" ip -4) as ${TS_HOST} (MTU ${TS_DEBUG_MTU:-1150})"
+else
+    echo "WARN: TS_AUTHKEY unset — running outside tailnet"
+fi
+
+# ── 3. Nginx Allowlist Proxy (:8000 -> 127.0.0.1:8001) ───────────────────────
+htpasswd -bc /etc/nginx/.htpasswd "${VLM_API_AUTH%%:*}" "${VLM_API_AUTH#*:}" >/dev/null 2>&1 \
+    || { echo "FATAL: could not write htpasswd"; exit 1; }
+chmod 644 /etc/nginx/.htpasswd
+
+nginx -t -c /etc/nginx/vlm.conf || { echo "FATAL: nginx config test failed"; exit 1; }
+nginx -c /etc/nginx/vlm.conf -g 'daemon off;' &
+echo "nginx proxy started on port 8000"
+
+# ── 4. Model Weights Check & Download ─────────────────────────────────────────
+MODEL_REPO="${MODEL_REPO:-Qwen/Qwen3.8-27B-FP8}"
+MODEL_DIR="${MODEL_DIR:-/app/models/qwen3.8-27b-fp8}"
+
+if [ ! -f "${MODEL_DIR}/config.json" ]; then
+    echo "fetching model weights from ${MODEL_REPO} into ${MODEL_DIR}..."
+    mkdir -p "${MODEL_DIR}"
+    export HF_HUB_ENABLE_HF_TRANSFER=1
+    python3 -m huggingface_hub.cli.download "${MODEL_REPO}" --local-dir "${MODEL_DIR}"
+    echo "model download complete"
+else
+    echo "model directory exists at ${MODEL_DIR}"
+fi
+
+# ── 5. Launch vLLM with sm_120 Blackwell Optimizations ────────────────────────
+echo "launching vLLM on 127.0.0.1:8001 (serving qwen/qwen3.8-27b)..."
+
+exec python3 -m vllm.entrypoints.openai.api_server \
+    --model "${MODEL_DIR}" \
+    --served-model-name qwen/qwen3.8-27b \
+    --port 8001 \
+    --host 127.0.0.1 \
+    --kv-cache-dtype fp8 \
+    --gpu-memory-utilization 0.92 \
+    --max-model-len 16384 \
+    --attention-backend TRITON_ATTN \
+    --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+    --reasoning-parser qwen3 \
+    --trust-remote-code

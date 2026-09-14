@@ -372,14 +372,15 @@ def percept_health():
                 queues[name] = (r.json().get("queue") if r.status_code == 200 else None)
             except Exception:                            # noqa: BLE001
                 queues[name] = None
-    from . import phala
-    return snap | {"queues": queues, "vlm": phala.health()}
+    from . import phala, vlm
+    vlm_info = vlm.snapshot() if vlm.spec() else phala.health()
+    return snap | {"queues": queues, "vlm": vlm_info}
 
 
-# ── /percept/vlm: the caller's chat-completions body, forwarded to Phala ───────
-# The caller writes the exact request Phala sees; the door adds the API key and
-# returns Phala's answer with Phala's status. Same law as the rest of /percept/*:
-# never irisd, and the local routes never use Phala.
+# ── /percept/vlm: chat completions for Qwen 3.8 27B (Salad 5090 pool or Phala) ──
+# The caller writes the exact request the model sees; the door dispatches to a ready
+# Salad 5090 node (tag:vlm) or falls back to Phala. The caller's body and the response
+# body remain byte-for-byte passthroughs. Provenance is stamped in HTTP headers.
 _VLM_EXAMPLE = {
     "model": "qwen/qwen3.8-27b",
     "messages": [{"role": "user", "content": [
@@ -392,24 +393,30 @@ _VLM_EXAMPLE = {
 
 
 @app.post("/percept/vlm", tags=["percept"],
-          summary="Forward a chat-completions request to Phala (Qwen 3.8 27B, attested) unchanged",
+          summary="Forward a chat-completions request to Salad 5090 pool or Phala unchanged",
           openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
               "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
 async def percept_vlm(request: Request):
-    """POST the OpenAI-style chat-completions body Phala should receive (see the example:
-    model, messages with the image as a data: URL, provider.aci_verified, and any
-    sampling or chat_template_kwargs fields). The door adds the Authorization header and
-    forwards the bytes as they arrived; Phala's response body and status come back as
-    they are. 503 reason=backend_down only when Phala cannot be reached at all."""
-    from . import phala
+    """POST the OpenAI-style chat-completions body the provider should receive (see the example).
+    Dispatches to ready Salad RTX 5090 nodes (tag:vlm) in FP8, falling back to Phala if
+    configured. Body and status come back as they are. Provenance is returned in HTTP
+    headers: X-Iris-Backend, X-Iris-Device, X-Iris-Precision, X-Iris-Latency-Ms.
+    503 backend_down only when no backend can be reached."""
+    from . import phala, vlm
     body = await request.body()
     try:
-        status, content, ctype = await asyncio.to_thread(phala.forward, body)
-    except phala.PhalaError as e:
+        status, content, ctype, hdrs = await asyncio.to_thread(vlm.forward, body)
+    except (vlm.VLMUnavailableError, phala.PhalaError) as e:
+        unavail = "phala" if isinstance(e, phala.PhalaError) else "vlm"
+        reason = getattr(e, "reason", "backend_down")
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
-                            content={"unavailable": "phala", "reason": "backend_down", "scope": "fleet",
+                            content={"unavailable": unavail, "reason": reason, "scope": "fleet",
                                      "detail": str(e)[:300]})
-    return Response(content=content, status_code=status, media_type=ctype)
+    resp = Response(content=content, status_code=status, media_type=ctype)
+    for k, v in hdrs.items():
+        resp.headers[k] = v
+    return resp
+
 
 
 @app.api_route("/{path:path}",
