@@ -80,15 +80,33 @@ fi
 # ── 5. Launch vLLM with sm_120 Blackwell Optimizations ────────────────────────
 echo "launching vLLM on 127.0.0.1:8001 (serving qwen/qwen3.8-27b)..."
 
+export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
+export VLLM_USE_FLASHINFER="${VLLM_USE_FLASHINFER:-0}"
+export VLLM_ATTENTION_BACKEND="${VLLM_ATTENTION_BACKEND:-TRITON_ATTN}"
+export VLLM_WSL2_ENABLE_PIN_MEMORY="${VLLM_WSL2_ENABLE_PIN_MEMORY:-1}"
+export VLLM_USE_V2_MODEL_RUNNER="${VLLM_USE_V2_MODEL_RUNNER:-0}"
+
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.93}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-4096}"
+
+EXTRA_ARGS=()
+if [ -n "${SPECULATIVE_TOKENS:-}" ] && [ "$SPECULATIVE_TOKENS" -gt 0 ]; then
+    EXTRA_ARGS+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${SPECULATIVE_TOKENS}}")
+fi
+
+if [ "${ENFORCE_EAGER:-0}" = "1" ] || [ "${ENFORCE_EAGER:-0}" = "true" ]; then
+    EXTRA_ARGS+=(--enforce-eager)
+fi
+
 exec "$PYTHON" -m vllm.entrypoints.openai.api_server \
     --model "${MODEL_DIR}" \
     --served-model-name qwen/qwen3.8-27b \
     --port 8001 \
     --host 127.0.0.1 \
     --kv-cache-dtype fp8 \
-    --gpu-memory-utilization 0.92 \
-    --max-model-len 16384 \
-    --attention-backend TRITON_ATTN \
-    --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+    --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION}" \
+    --max-model-len "${MAX_MODEL_LEN}" \
+    --attention-backend "${VLLM_ATTENTION_BACKEND}" \
     --reasoning-parser qwen3 \
-    --trust-remote-code
+    --trust-remote-code \
+    "${EXTRA_ARGS[@]}"

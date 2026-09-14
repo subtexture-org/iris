@@ -62,8 +62,11 @@ REPLICAS=2 \
 
 ### Critical Salad Constraints:
 * **MTU:** `TS_DEBUG_MTU=1150` is hardcoded in the deploy script. Do NOT remove it.
+* **WSL2 Pinned Memory:** Salad nodes run on Windows host machines via WSL2. To avoid `RuntimeError: UVA is not available` on vLLM, `VLLM_WSL2_ENABLE_PIN_MEMORY=1` and `VLLM_USE_V2_MODEL_RUNNER=0` are mandatory.
+* **Blackwell FlashInfer Workaround:** On compute capability `sm_120` (RTX 5090), FlashInfer JIT checks fail (`RuntimeError: FlashInfer requires GPUs with sm75 or higher`). Disable FlashInfer via `VLLM_USE_FLASHINFER_SAMPLER=0`, `VLLM_USE_FLASHINFER=0`, and force `VLLM_ATTENTION_BACKEND=TRITON_ATTN`.
+* **Startup Probe Window:** The container startup probe must accommodate weight download over residential WAN. Set `initial_delay_seconds: 1200`, `period_seconds: 120`, and `failure_threshold: 20` (60-minute window).
+* **GPU Memory Utilization Margin:** On RTX 5090 (31.84 GiB), host display driver / PyTorch context consumes ~1.64 GiB leaving ~30.20 GiB free at startup. Setting `GPU_MEMORY_UTILIZATION: "0.93"` (29.61 GiB requested) leaves a 590 MiB startup safety margin while reserving 880 MiB for FP8 KV cache above the 28.75 GiB model weights.
 * **Replica Quota:** Salad org quota counts replicas across ALL groups. Ensure render groups (`forge-3090-batch`) or test groups leave headroom for 2 replicas.
-* **Pull Times:** The container base is ~5 GB; weights are pulled at boot via HuggingFace transfer in ~3-5 minutes. Total boot time is ~5-8 minutes.
 
 ---
 

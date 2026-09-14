@@ -25,8 +25,8 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${VLM_API_AUTH:?}"
 
 GROUP_NAME="${GROUP_NAME:-salad-vlm}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.0}"
-REPLICAS="${REPLICAS:-2}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.1}"
+REPLICAS="${REPLICAS:-1}"
 PRIORITY="${PRIORITY:-low}"
 TS_TAG="${TS_TAG:-tag:vlm}"
 TS_DEBUG_MTU="${TS_DEBUG_MTU:-1150}"
@@ -62,7 +62,16 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "TS_TAG": "${TS_TAG}",
       "VLM_API_AUTH": "${VLM_API_AUTH}",
       "TS_DEBUG_MTU": "${TS_DEBUG_MTU}",
-      "MIN_VRAM_MIB": "30000"
+      "MIN_VRAM_MIB": "30000",
+      "GPU_MEMORY_UTILIZATION": "0.93",
+      "MAX_MODEL_LEN": "4096",
+      "SPECULATIVE_TOKENS": "0",
+      "ENFORCE_EAGER": "0",
+      "VLLM_WSL2_ENABLE_PIN_MEMORY": "1",
+      "VLLM_USE_V2_MODEL_RUNNER": "0",
+      "VLLM_USE_FLASHINFER_SAMPLER": "0",
+      "VLLM_USE_FLASHINFER": "0",
+      "VLLM_ATTENTION_BACKEND": "TRITON_ATTN"
     },
     "registry_authentication": {
       "basic": { "username": "${DOCKERHUB_USER}", "password": "${DOCKERHUB_TOKEN}" }

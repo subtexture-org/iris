@@ -11,8 +11,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1 \
     TORCH_CUDA_ARCH_LIST="12.0" \
-    VLLM_FLASH_ATTN_VERSION=2 \
-    HF_HUB_ENABLE_HF_TRANSFER=1
+    HF_HUB_ENABLE_HF_TRANSFER=1 \
+    VLLM_USE_FLASHINFER_SAMPLER=0 \
+    VLLM_USE_FLASHINFER=0 \
+    VLLM_ATTENTION_BACKEND=TRITON_ATTN \
+    VLLM_WSL2_ENABLE_PIN_MEMORY=1 \
+    VLLM_USE_V2_MODEL_RUNNER=0
 
 # Install system dependencies, tailscale static binary, nginx
 RUN apt-get update && apt-get install -y --no-install-recommends \
