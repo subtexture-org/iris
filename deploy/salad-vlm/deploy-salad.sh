@@ -81,10 +81,10 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
   },
   "startup_probe": {
     "http": { "path": "/healthz", "port": 8000, "scheme": "http", "headers": [] },
-    "initial_delay_seconds": 120,
+    "initial_delay_seconds": 180,
     "period_seconds": 30,
     "timeout_seconds": 15,
-    "failure_threshold": 30,
+    "failure_threshold": 20,
     "success_threshold": 1
   }
 }
