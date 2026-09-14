@@ -1,37 +1,32 @@
 # Dockerfile for salad-vlm — Qwen3.8-27B FP8 on RTX 5090 (Blackwell sm_120)
-FROM nvidia/cuda:12.8.0-runtime-ubuntu24.04
+#
+# FROM is the RunPod pod image the build runs on (arke/deploy/salad/RUNBOOK.md rule 1:
+# bare kaniko unpacks the base over the live host, so base == host or the pod dies).
+# torch 2.8 / cu128 comes pre-installed in /usr/local/bin/python.
+FROM runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404
+
+ARG TAILSCALE_VERSION=1.102.3
 
 ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1 \
     TORCH_CUDA_ARCH_LIST="12.0" \
     VLLM_FLASH_ATTN_VERSION=2 \
     HF_HUB_ENABLE_HF_TRANSFER=1
 
-# Install system dependencies, tailscale, nginx
+# Install system dependencies, tailscale static binary, nginx
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    gnupg \
-    lsb-release \
-    nginx \
-    apache2-utils \
-    git \
-    pciutils \
-    python3 \
-    python3-pip \
-    python3-venv \
-    && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg | tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null \
-    && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list | tee /etc/apt/sources.list.d/tailscale.list \
-    && apt-get update && apt-get install -y --no-install-recommends tailscale \
-    && rm -rf /var/lib/apt/lists/*
+        nginx apache2-utils ca-certificates curl pciutils \
+    && curl -fsSL "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_amd64.tgz" | tar -xz -C /tmp \
+    && install -m 0755 /tmp/tailscale_${TAILSCALE_VERSION}_amd64/tailscale  /usr/local/bin/tailscale \
+    && install -m 0755 /tmp/tailscale_${TAILSCALE_VERSION}_amd64/tailscaled /usr/local/bin/tailscaled \
+    && rm -rf /tmp/tailscale_* /var/lib/apt/lists/*
 
-# Install PyTorch & vLLM with sm_120 support
-RUN python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
-    && python3 -m pip install --no-cache-dir \
-        torch torchvision --index-url https://download.pytorch.org/whl/cu128 \
-    && python3 -m pip install --no-cache-dir \
+# Install vLLM & multimodal serving dependencies into /usr/local/bin/python
+RUN /usr/local/bin/python -m pip install --no-cache-dir \
         "vllm>=0.26.1" \
         "transformers>=5.8.0" \
+        "qwen-vl-utils>=0.0.14" \
         accelerate \
         hf_transfer \
         "huggingface_hub[cli]"

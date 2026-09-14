@@ -53,6 +53,7 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "cpu": 4,
       "memory": 32768,
       "shm_size": 64,
+      "storage_amount": 107374182400,
       "gpu_classes": ${GPU_CLASSES}
     },
     "priority": "${PRIORITY}",

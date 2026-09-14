@@ -13,6 +13,9 @@
 set -euo pipefail
 echo "=== salad-vlm boot $(date -u +%FT%TZ) ==="
 
+PYTHON="${PYTHON:-/usr/local/bin/python}"
+[ -x "$PYTHON" ] || PYTHON=python3
+
 # ── 1. VRAM & Hardware Verification ──────────────────────────────────────────
 nvidia-smi || { echo "FATAL: no GPU visible"; exit 1; }
 MIN_VRAM_MIB="${MIN_VRAM_MIB:-30000}"
@@ -68,7 +71,7 @@ if [ ! -f "${MODEL_DIR}/config.json" ]; then
     echo "fetching model weights from ${MODEL_REPO} into ${MODEL_DIR}..."
     mkdir -p "${MODEL_DIR}"
     export HF_HUB_ENABLE_HF_TRANSFER=1
-    python3 -m huggingface_hub.cli.download "${MODEL_REPO}" --local-dir "${MODEL_DIR}"
+    "$PYTHON" -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='${MODEL_REPO}', local_dir='${MODEL_DIR}')"
     echo "model download complete"
 else
     echo "model directory exists at ${MODEL_DIR}"
@@ -77,7 +80,7 @@ fi
 # ── 5. Launch vLLM with sm_120 Blackwell Optimizations ────────────────────────
 echo "launching vLLM on 127.0.0.1:8001 (serving qwen/qwen3.8-27b)..."
 
-exec python3 -m vllm.entrypoints.openai.api_server \
+exec "$PYTHON" -m vllm.entrypoints.openai.api_server \
     --model "${MODEL_DIR}" \
     --served-model-name qwen/qwen3.8-27b \
     --port 8001 \
