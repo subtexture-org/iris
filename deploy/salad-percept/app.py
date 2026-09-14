@@ -40,17 +40,16 @@ from fastapi.responses import JSONResponse
 
 app = FastAPI(title="percept", description="segment / embed / pose on CUDA")
 
-# One lock PER MODEL (v1.2): embed, segment and pose run side by side on the card —
-# 9.2 GB resident leaves room for their activations on 12 GB. v1 had one lock for all
-# three and a single 3060 fell 12–30 s behind the render pipeline (2026-09-05).
-_locks = {"sam3": threading.Lock(), "embed": threading.Lock(), "pose": threading.Lock()}
-_queue = {"sam3": 0, "embed": 0, "pose": 0}       # gazes waiting or running, per model
+# One lock PER MODEL (v1.2): embed, segment, pose and depth run side by side on the card
+_locks = {"sam3": threading.Lock(), "embed": threading.Lock(), "pose": threading.Lock(), "depth": threading.Lock()}
+_queue = {"sam3": 0, "embed": 0, "pose": 0, "depth": 0}       # gazes waiting or running, per model
 _queue_lock = threading.Lock()
 _models: dict = {}
-_ready = {"pose": False, "sam3": False, "embed": False}
+_ready = {"pose": False, "sam3": False, "embed": False, "depth": False}
 _boot_error: Optional[str] = None
 
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "Qwen/Qwen3-VL-Embedding-2B")
+DEPTH_MODEL = os.environ.get("DEPTH_MODEL", "depth-anything/Depth-Anything-V2-Base-hf")
 PROVIDER = os.environ.get("PERCEPT_PROVIDER", "salad")
 # Provenance stamped on every answer. A vector from this node is the same network as
 # the Mac's 8-bit MLX copy at a different precision — same space, not the same bytes —
@@ -59,6 +58,7 @@ _PROVENANCE = {
     "sam3":  {"model": "facebook/sam3", "precision": "fp32+bf16-autocast", "provider": PROVIDER},
     "embed": {"model": EMBED_MODEL, "precision": "bf16-cuda", "provider": PROVIDER},
     "pose":  {"model": "rtmlib/RTMW-x-l", "precision": "onnx-cuda", "provider": PROVIDER},
+    "depth": {"model": DEPTH_MODEL, "precision": "fp16-cuda", "provider": PROVIDER},
 }
 EMBED_INSTRUCTION = "Represent the user's input."
 EMBED_MAX_LENGTH = 8192
@@ -168,14 +168,27 @@ def _load_embed():
     _vram("embed")
 
 
+def _load_depth():
+    import torch
+    from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+    device = os.environ.get("DEPTH_DEVICE", "cuda")
+    _log(f"loading Depth Anything V2 Base from {DEPTH_MODEL} (device={device})")
+    processor = AutoImageProcessor.from_pretrained(DEPTH_MODEL)
+    model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL, torch_dtype=torch.float16).to(device)
+    model.eval()
+    _models["depth"] = (processor, model)
+    _ready["depth"] = True
+    _vram("depth")
+
+
 def _boot():
     """Each gaze loads on its own; one failing never hides the others. /healthz stays
-    503 until all three are hot, so a node missing a model is never handed work, but
+    503 until all four are hot, so a node missing a model is never handed work, but
     its log says exactly which one and why."""
     global _boot_error
     t0 = time.time()
     errors = []
-    for name, loader in (("pose", _load_pose), ("sam3", _load_sam3), ("embed", _load_embed)):
+    for name, loader in (("pose", _load_pose), ("sam3", _load_sam3), ("embed", _load_embed), ("depth", _load_depth)):
         try:
             loader()
         except Exception as e:                                 # noqa: BLE001
@@ -185,6 +198,7 @@ def _boot():
         _boot_error = "; ".join(errors)
     else:
         _log(f"all gazes hot in {time.time() - t0:.0f}s")
+
 
 
 @app.on_event("startup")
@@ -405,3 +419,50 @@ def _pose(model, path: Path, with_keypoints: bool) -> dict:
         if poses:
             result["keypoints"] = poses
     return result
+
+
+@app.post("/depth")
+async def depth(image: Optional[UploadFile] = File(None)):
+    model = _require("depth")
+    async with _Upload(image) as p:
+        with _gaze("depth"):
+            return _depth(model, p) | _PROVENANCE["depth"]
+
+
+def _depth(model_tuple, path: Path) -> dict:
+    """Monocular depth estimation via Depth Anything V2 Base.
+    Returns normalized 8-bit depth PNG (base64) plus min/max and dimensions."""
+    import torch
+    from PIL import Image
+    import cv2
+    processor, model = model_tuple
+    try:
+        raw_image = Image.open(str(path)).convert("RGB")
+        inputs = processor(images=raw_image, return_tensors="pt")
+        inputs = {k: v.to(model.device) for k, v in inputs.items()}
+        if model.dtype == torch.float16:
+            inputs = {k: v.half() if v.is_floating_point() else v for k, v in inputs.items()}
+        with torch.inference_mode():
+            outputs = model(**inputs)
+            post_processed = processor.post_process_depth_estimation(
+                outputs,
+                target_sizes=[(raw_image.height, raw_image.width)]
+            )
+            predicted_depth = post_processed[0]["predicted_depth"]
+        depth_np = predicted_depth.detach().cpu().numpy()
+        d_min, d_max = float(depth_np.min()), float(depth_np.max())
+        norm = (depth_np - d_min) / (d_max - d_min + 1e-8)
+        depth_u8 = (norm * 255.0).astype(np.uint8)
+        ok, buf = cv2.imencode(".png", depth_u8)
+        depth_b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
+        return {
+            "depth_png_b64": depth_b64,
+            "min": round(d_min, 4),
+            "max": round(d_max, 4),
+            "width": raw_image.width,
+            "height": raw_image.height,
+        }
+    except Exception as e:                                     # noqa: BLE001
+        _log(f"depth: estimation failed ({type(e).__name__}: {str(e)[:160]})")
+        return {}
+

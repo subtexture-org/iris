@@ -355,6 +355,15 @@ async def percept_pose(image: UploadFile | None = File(None),
                                data={"with_keypoints": "true" if with_keypoints else "false"})
 
 
+@app.post("/percept/depth", tags=["percept"], summary="Monocular depth estimation from a Salad perception node")
+async def percept_depth(image: UploadFile | None = File(None),
+                        image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes")):
+    """Monocular depth estimation via Depth Anything V2 Base.
+    Returns {"depth_png_b64": ..., "min": float, "max": float, "width": int, "height": int, "model", "precision", "provider"}."""
+    return await _percept_gaze("depth", image=image, image_path=image_path, data={})
+
+
+
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad nodes (segment/embed/pose) and Phala (vlm)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue

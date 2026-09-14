@@ -157,7 +157,7 @@ def _mark_down(url: str, why: str) -> None:
                 p["ready"], p["error"] = False, why
 
 
-_MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose"}
+_MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose", "depth": "depth"}
 
 
 def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:

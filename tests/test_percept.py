@@ -194,3 +194,22 @@ def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
     c = TestClient(door.app)
     r = c.post("/percept/pose", files={"image": ("a.png", b"x")})
     assert r.status_code == 503 and "disabled" in r.json()["detail"]
+
+
+def test_percept_depth_route_forwards_to_node(monkeypatch):
+    from iris import door, percept
+    monkeypatch.setattr(percept, "spec", lambda: _spec())
+    seen = []
+
+    def fake_call(gaze, *, image=None, filename="image.png", data=None):
+        seen.append((gaze, image, filename, dict(data or {})))
+        return {"depth_png_b64": "b64data", "min": 0.1, "max": 10.0, "width": 512, "height": 512}
+
+    monkeypatch.setattr(percept, "call", fake_call)
+    from fastapi.testclient import TestClient
+    c = TestClient(door.app)
+    r = c.post("/percept/depth", files={"image": ("depth.png", b"PNG")})
+    assert r.status_code == 200
+    assert r.json()["depth_png_b64"] == "b64data"
+    assert seen == [("depth", b"PNG", "depth.png", {})]
+
