@@ -87,11 +87,11 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
   "replicas": ${REPLICAS},
   "liveness_probe": {
     "http": { "path": "/healthz", "port": 8000, "scheme": "http", "headers": [] },
-    "initial_delay_seconds": 180,
-    "period_seconds": 30,
+    "initial_delay_seconds": 1200,
+    "period_seconds": 120,
     "timeout_seconds": 15,
     "success_threshold": 1,
-    "failure_threshold": 5
+    "failure_threshold": 20
   },
   "startup_probe": {
     "http": { "path": "/healthz", "port": 8000, "scheme": "http", "headers": [] },
