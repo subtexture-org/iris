@@ -30,6 +30,13 @@ if [ "${vram:-0}" -lt "$MIN_VRAM_MIB" ]; then
     exit 1
 fi
 echo "GPU verified: VRAM ${vram}MiB"
+# System memory is the other budget on Salad (the container is capped at what the group
+# asked for): print it at boot and sample it every 15 s into the log so a silent kill
+# can be read as what it was.
+echo "host memory: $(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "%d MB total, %d MB available", t/1024, a/1024}' /proc/meminfo); cgroup limit: $(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo unknown)"
+( while sleep 15; do
+    echo "mem $(date -u +%T) used=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{print int((t-a)/1024)}' /proc/meminfo)MB cgroup=$(( $(cat /sys/fs/cgroup/memory.current 2>/dev/null || cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null || echo 0) / 1048576 ))MB gpu=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)MiB"
+  done ) &
 
 : "${VLM_API_AUTH:?FATAL: VLM_API_AUTH (user:pass) is required}"
 
