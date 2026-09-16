@@ -120,3 +120,20 @@ def test_door_percept_vlm_returns_headers_and_status(monkeypatch):
     assert r.headers["X-Iris-Device"] == "NVIDIA GeForce RTX 5090"
     assert r.headers["X-Iris-Precision"] == "FP8"
     assert r.headers["X-Iris-Latency-Ms"] == "42"
+
+
+def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
+    """A tag:vlm peer that is on the tailnet but offline must appear in the roster as
+    online false, ready false — not raise. The roster is what /percept/health shows."""
+    from iris import vlm
+    monkeypatch.setattr(vlm, "_nodes", {})
+    monkeypatch.setattr(vlm, "_nodes_at", 0.0)
+    monkeypatch.setattr(vlm, "spec", lambda: {"enabled": True, "tag": "tag:vlm", "port": 8000, "bin": "x"})
+    status = {"Peer": {"a": {"HostName": "salad-vlm-1", "TailscaleIPs": ["100.64.0.9"], "Online": False,
+                             "Tags": ["tag:vlm"], "LastHandshake": "2026-09-16T00:00:00Z"}}}
+    monkeypatch.setattr(vlm, "_status", lambda s: status)
+    vlm.refresh(force=True)
+    snap = vlm.snapshot()
+    assert snap["nodes"]["salad-vlm-1"] == {"url": "http://100.64.0.9:8000", "online": False,
+                                            "ready": False, "error": None, "in_flight": 0}
+    assert snap["ready"] == []

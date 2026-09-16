@@ -385,7 +385,11 @@ def percept_health():
             except Exception:                            # noqa: BLE001
                 queues[name] = None
     from . import phala, vlm
-    vlm_info = vlm.snapshot() if vlm.spec() else phala.health()
+    if vlm.spec():
+        vlm.refresh()                 # the roster must reflect the tailnet without waiting for traffic
+        vlm_info = vlm.snapshot()
+    else:
+        vlm_info = phala.health()
     return snap | {"queues": queues, "vlm": vlm_info}
 
 

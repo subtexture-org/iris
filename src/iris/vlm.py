@@ -82,10 +82,10 @@ def refresh(force: bool = False) -> None:
                 _nodes = {}
         return
     for name, node in found.items():
+        with _guard:
+            node["in_flight"] = _nodes.get(name, {}).get("in_flight", 0)   # every node, online or not
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
-            with _guard:
-                node["in_flight"] = _nodes.get(name, {}).get("in_flight", 0)
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}
@@ -101,7 +101,7 @@ def snapshot() -> dict:
         return {
             "enabled": spec() is not None,
             "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
-            "nodes": {n: {k: p[k] for k in ("url", "online", "ready", "error", "in_flight")}
+            "nodes": {n: {k: p.get(k) for k in ("url", "online", "ready", "error", "in_flight")}
                       for n, p in _nodes.items()},
             "age_s": round(time.time() - _nodes_at, 1) if _nodes_at else None,
         }
