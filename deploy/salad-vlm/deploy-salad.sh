@@ -10,8 +10,8 @@
 #   TS_AUTHKEY         Tailnet auth key with tag:vlm (required)
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
 #   GROUP_NAME         Default: salad-vlm
-#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.0
-#   REPLICAS           Default: 2
+#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.5
+#   REPLICAS           Default: 1
 #   PRIORITY           Default: low
 
 set -euo pipefail
@@ -25,7 +25,7 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${VLM_API_AUTH:?}"
 
 GROUP_NAME="${GROUP_NAME:-salad-vlm}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.3}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.5}"
 REPLICAS="${REPLICAS:-1}"
 PRIORITY="${PRIORITY:-low}"
 TS_TAG="${TS_TAG:-tag:vlm}"
@@ -50,9 +50,9 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
     "image": "${IMAGE}",
     "image_caching": true,
     "resources": {
-      "cpu": 4,
+      "cpu": 8,
       "memory": 32768,
-      "shm_size": 64,
+      "shm_size": 4096,
       "storage_amount": 107374182400,
       "gpu_classes": ${GPU_CLASSES}
     },
@@ -63,12 +63,14 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "VLM_API_AUTH": "${VLM_API_AUTH}",
       "TS_DEBUG_MTU": "${TS_DEBUG_MTU}",
       "MIN_VRAM_MIB": "30000",
-      "GPU_MEMORY_UTILIZATION": "0.94",
-      "MAX_MODEL_LEN": "3072",
-      "MAX_NUM_SEQS": "16",
+      "GPU_MEMORY_UTILIZATION": "0.95",
+      "MAX_MODEL_LEN": "2048",
+      "MAX_NUM_SEQS": "2",
       "LIMIT_MM_PER_PROMPT": "{\"image\": 1}",
+      "MM_PROCESSOR_KWARGS": "{\"max_pixels\": 1003520}",
       "SPECULATIVE_TOKENS": "0",
       "ENFORCE_EAGER": "1",
+      "VLLM_EXTRA_ARGS": "--max-num-batched-tokens 2048",
       "VLLM_WSL2_ENABLE_PIN_MEMORY": "1",
       "VLLM_USE_V2_MODEL_RUNNER": "0",
       "VLLM_USE_FLASHINFER_SAMPLER": "0",
@@ -95,7 +97,7 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
     "initial_delay_seconds": 900,
     "period_seconds": 60,
     "timeout_seconds": 15,
-    "failure_threshold": 20,
+    "failure_threshold": 60,
     "success_threshold": 1
   }
 }

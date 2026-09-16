@@ -74,7 +74,7 @@ if [ ! -f "${MODEL_DIR}/config.json" ]; then
     "$PYTHON" -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='${MODEL_REPO}', local_dir='${MODEL_DIR}')"
     echo "model download complete"
 else
-    echo "model directory exists at ${MODEL_DIR}"
+    echo "model preloaded at ${MODEL_DIR}"
 fi
 
 # ── 5. Launch vLLM with sm_120 Blackwell Optimizations ────────────────────────
@@ -86,9 +86,9 @@ export VLLM_ATTENTION_BACKEND="${VLLM_ATTENTION_BACKEND:-TRITON_ATTN}"
 export VLLM_WSL2_ENABLE_PIN_MEMORY="${VLLM_WSL2_ENABLE_PIN_MEMORY:-1}"
 export VLLM_USE_V2_MODEL_RUNNER="${VLLM_USE_V2_MODEL_RUNNER:-0}"
 
-GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.94}"
-MAX_MODEL_LEN="${MAX_MODEL_LEN:-3072}"
-MAX_NUM_SEQS="${MAX_NUM_SEQS:-16}"
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.93}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-4}"
 
 EXTRA_ARGS=(
     --max-num-seqs "${MAX_NUM_SEQS}"
@@ -100,6 +100,14 @@ if [ -z "${LIMIT_MM_PER_PROMPT:-}" ]; then
 fi
 if [ -n "$LIMIT_MM_PER_PROMPT" ]; then
     EXTRA_ARGS+=(--limit-mm-per-prompt "$LIMIT_MM_PER_PROMPT")
+fi
+
+# Limit vision encoder resolution to 1024x1024 to prevent 16k token cache blowup
+if [ -z "${MM_PROCESSOR_KWARGS:-}" ]; then
+    MM_PROCESSOR_KWARGS='{"max_pixels": 1003520}'
+fi
+if [ -n "$MM_PROCESSOR_KWARGS" ]; then
+    EXTRA_ARGS+=(--mm-processor-kwargs "$MM_PROCESSOR_KWARGS")
 fi
 
 if [ -n "${MM_PROCESSOR_CACHE_GB:-}" ]; then
