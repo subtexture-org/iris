@@ -10,7 +10,7 @@
 #   TS_AUTHKEY         Tailnet auth key with tag:vlm (required)
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
 #   GROUP_NAME         Default: vlm-a
-#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.5
+#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.6
 #   REPLICAS           Default: 1
 #   PRIORITY           Default: low
 
@@ -26,7 +26,7 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 
 # Salad keeps the names of deleted groups reserved; roll to the next letter (vlm-b, ...).
 GROUP_NAME="${GROUP_NAME:-vlm-a}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.5}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.6}"
 REPLICAS="${REPLICAS:-1}"
 PRIORITY="${PRIORITY:-low}"
 TS_TAG="${TS_TAG:-tag:vlm}"

@@ -11,6 +11,11 @@
 #   MODEL_DIR         local cache directory (default /app/models/qwen3.8-27b-fp8)
 
 set -euo pipefail
+# Everything this script and vLLM print also lands in /var/log/vlm.log, which nginx
+# serves at /vlm.log behind the API password: Salad shows container logs only in
+# its portal, and this is how the boot is read from the tailnet.
+mkdir -p /var/log
+exec > >(tee -a /var/log/vlm.log) 2>&1
 echo "=== salad-vlm boot $(date -u +%FT%TZ) ==="
 
 PYTHON="${PYTHON:-/usr/local/bin/python}"
