@@ -52,7 +52,7 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
     "image_caching": true,
     "resources": {
       "cpu": 8,
-      "memory": 32768,
+      "memory": 49152,
       "shm_size": 4096,
       "storage_amount": 107374182400,
       "gpu_classes": ${GPU_CLASSES}
