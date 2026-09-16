@@ -1,6 +1,6 @@
 # salad-vlm on SaladCloud — Qwen 3.8 27B FP8 on RTX 5090 (32 GB)
 
-Build, deploy and verify the `vlm-a` group: Qwen/Qwen3.8-27B-FP8 served by vLLM on an
+Build, deploy and verify the `vlm-b` group: Qwen/Qwen3.8-27B-FP8 served by vLLM on an
 RTX 5090, reached over the tailnet (`tag:vlm`), relayed by the Iris web server's
 `/percept/vlm` (src/iris/vlm.py). Read arke/deploy/salad/RUNBOOK.md first — every trap
 there (quota, groups that never start, merge-patch env replacement, TS_DEBUG_MTU,
@@ -30,6 +30,8 @@ Tags live in the one private Docker Hub repo `goodlux/salad-forge`:
 
 - `vlm-v1.2` — the full build (`Dockerfile.full` on a RunPod pod with
   `build-pod-kaniko.sh`; base == the pod's own image, RUNBOOK rule 1).
+- `vlm-v1.6` — v1.5 plus the boot log: the entrypoint tees everything to `/var/log/vlm.log`
+  and nginx serves it at `/vlm.log` behind the API password (Salad shows logs only in its portal).
 - `vlm-v1.5` — v1.2 plus the current `entrypoint.sh` (the v1.3/v1.4 entrypoint passed
   `--limit-mm-per-prompt` with a stray brace and restart-looped). **This is the deploy
   default.** ~15 GB; weights are fetched at boot.
@@ -65,7 +67,7 @@ REPLICAS=1 PRIORITY=low ./deploy-salad.sh
 
 What the script sets, and why:
 
-- group `vlm-a` (deleted group names stay reserved on Salad — roll to `vlm-b`), one
+- group `vlm-b` (deleted group names stay reserved on Salad — roll to `vlm-c`), one
   replica, 8 vCPU, 32 GB RAM, 4 GB shm, 100 GB disk, US only, started explicitly
   (a created group never starts itself).
 - env: `GPU_MEMORY_UTILIZATION=0.95`, `MAX_MODEL_LEN=2048`, `MAX_NUM_SEQS=2`,
@@ -85,6 +87,7 @@ What the script sets, and why:
 ```bash
 tailscale status | grep salad-vlm-                       # the node, online
 curl http://<node-ip>:8000/healthz                       # 200 once vLLM serves
+curl -u "$VLM_API_AUTH" http://<node-ip>:8000/vlm.log   # the node's boot and vLLM log
 curl -s -u iris:<secret> http://<node-ip>:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen/qwen3.8-27b","messages":[{"role":"user","content":"Describe your capabilities in one sentence."}],"max_tokens":60,"chat_template_kwargs":{"enable_thinking":false}}'
