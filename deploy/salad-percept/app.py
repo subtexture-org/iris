@@ -1,9 +1,10 @@
-"""percept — Iris's three non-LLM gazes on a CUDA card, behind the same contract irisd serves.
+"""percept — Iris's non-LLM gazes on a CUDA card, behind the same contract irisd serves.
 
     POST /segment   prompts=<a,b,c> image=<file> [confidence] [polygon_verts] → {"regions":[…]}
     POST /embed     image=<file> [text=<str>] | text=<str>                  → {"vector":[…],"dim":2048}  (image+text → ONE joint vector)
     POST /pose      image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
-    GET  /healthz                                                           → 200 once all three are hot, 503 before
+    POST /depth     image=<file>                                            → {"depth_png_b64","min","max","width","height"}
+    GET  /healthz                                                           → 200 once all four are hot, 503 before
 
 Bodies are what iris/server.py returns for the same gazes, plus three provenance
 fields on every answer — `model`, `precision`, `provider` — so a caller reading the
@@ -12,7 +13,7 @@ the call came through the Iris door or straight to this node. The door forwards 
 answers unchanged. Only `image` uploads — `image_path` is a Mac path and means nothing
 on a Salad node.
 
-Each model has its own lock, so embed, segment and pose run side by side on the
+Each model has its own lock, so embed, segment, pose and depth run side by side on the
 card; /healthz reports the per-model queue so Iris can route around a busy node. Uploads land in a tempfile
 because rtmlib wants a path and SAM3 wants a PIL image; both read it once.
 

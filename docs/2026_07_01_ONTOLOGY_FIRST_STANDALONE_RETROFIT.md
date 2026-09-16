@@ -2,7 +2,7 @@
 
 **Status:** DIRECTIONAL (not scheduled). A design to build *toward*, not a change to make now.
 **Date:** 2026-07-01
-**Owner:** m3rc (Iris), coordinated with the ontology owner (Selkie/lUX, git-lex-kit-copia) when pursued.
+**Owner:** m3rc (Iris), coordinated with the ontology owner (Selkie/goodlux, git-lex-kit-copia) when pursued.
 
 ---
 
@@ -57,7 +57,7 @@ Ontology-first makes both fail **loud** at the boundary instead of shipping sile
 
 ## The facility: Iris reads an application ontology (`.ttl`)
 
-**Rob's framing (the key distinction):** loading a `.ttl` to understand the vocabulary
+**The framing (goodlux, 2026-07-01 — the key distinction):** loading a `.ttl` to understand the vocabulary
 well enough to emit **well-formed data conforming to a standard** is NOT "reaching out to
 the graph." It's exactly what **git-lex kits** do — the ontology is a *standard the eye
 conforms to*, not a live graph it queries. Containment was never about ontology-blindness;
@@ -127,7 +127,7 @@ stamp_ontology: "~/…/git-lex-kit-copia/copia.ttl"   # the app kit; REQUIRED fo
    the live gate enforces). See `EYE_STAMPING_CONTRACT.md`.
 3. **Unhomed = loud, not inert.** Stamping a predicate absent from the loaded ontology is a
    fail-loud error, matching the boot-invariant discipline.
-4. **Coordinate with the ontology owner.** copia.ttl is Selkie/lUX's; the field-vocabulary
+4. **Coordinate with the ontology owner.** copia.ttl is Selkie/goodlux's; the field-vocabulary
    retrofit is a joint effort, not a solo eye pass.
 
 ## Not in scope

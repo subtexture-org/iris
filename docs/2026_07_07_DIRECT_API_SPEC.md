@@ -2,7 +2,7 @@
 
 **Status:** DRAFT for review. Two endpoints to start; the pattern, then grow.
 **Date:** 2026-07-07
-**Owner:** m3rc (Iris), with Rob.
+**Owner:** m3rc (Iris), with goodlux.
 
 ---
 
@@ -32,7 +32,7 @@ render-health probe, etc. — one at a time.
 
 ---
 
-## 2. Module segregation (Rob's ask: keep it separate from Pool requests)
+## 2. Module segregation (goodlux's ask: keep it separate from Pool requests)
 
 New module: **`src/iris/direct.py`** (a FastAPI `APIRouter`), mounted onto the app in
 `server.py` under a distinct prefix — proposed **`/direct/*`** — so the surface is
@@ -74,7 +74,7 @@ render:
 - `render.url` = the ACTIVE forge (what renders actually use today).
 - **A switch (`POST /direct/forge`) sets the active forge = one of the `forges` entries.**
 
-This does NOT reintroduce the "named forge switch" complexity Rob rejected for *config
+This does NOT reintroduce the "named forge switch" complexity goodlux rejected for *config
 resolution* — the config stays "one url, read at startup." The registry is data the
 Direct API reads; the ACTIVE forge is still a single value.
 
@@ -135,7 +135,7 @@ with registry names only, to keep the surface small + safe.)
    names in the error — legible, not silent).
 2. **Liveness-gate the switch:** probe the target (`/sdapi/v1/options`) BEFORE switching.
    If it's not live → **409 Conflict** ("target forge <name> not reachable; not switched")
-   so the UI can't strand renders by switching to a dead box. (Rob's call: gate on live,
+   so the UI can't strand renders by switching to a dead box. (goodlux's call: gate on live,
    or allow a force-switch? Proposed: gate by default.)
 3. Set the ACTIVE forge = target url. **Mechanism (the real design question, §6).**
 4. Return the new active forge + its status.
@@ -149,7 +149,7 @@ with registry names only, to keep the surface small + safe.)
 
 ## 6. The runtime-switch mechanism (the honest tension)
 
-Rob was explicit: **config is read at startup; no on-the-fly rerouting.** `POST
+goodlux was explicit: **config is read at startup; no on-the-fly rerouting.** `POST
 /direct/forge` is a runtime switch — which *is* changing the render backend without a
 restart. How to reconcile:
 
@@ -191,7 +191,7 @@ resolves the url per-call, so this falls out naturally — no in-flight interrup
   control surface eventually wants real auth — track separately).
 - Any render/Moment-minting endpoint (stays on the Pool `/run` path, permanently).
 
-## 8. Open questions for Rob
+## 8. Open questions for goodlux
 1. Prefix: `/direct/*` ok, or a different namespace?
 2. Switch liveness-gate: gate by default (409 on dead target), or allow a force-switch flag?
 3. Mechanism: Option A (in-memory override, restart reverts) confirmed? Or persist (B)?

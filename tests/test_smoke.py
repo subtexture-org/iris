@@ -21,7 +21,7 @@ def test_config_reads_default():
     assert roster["text_model"]
     assert roster["tier"] in ("max", "medium")
     src = config.source()
-    assert src and src.endswith(".yml")
+    assert src and ".yml" in src                      # names the override AND the default layer
 
 
 def test_eye_constructs_without_loading_models(tmp_path):
@@ -121,7 +121,7 @@ def test_record_regions_groups_ordinal_on_slug_not_raw(tmp_path):
     xmp = (getattr(Image.open(png), "text", {}) or {}).get(_XMP_CHUNK, "")
     if isinstance(xmp, bytes):
         xmp = xmp.decode("utf-8", "replace")
-    ids = _xmp_read_field_list(xmp, "hasRegion")
+    ids = _xmp_read_field_list(xmp, "hasRegionId")
     # the collision resolves to DISTINCT ids (the fix), same-raw repeats still group
     assert "Sam3Region:cloud-nine/01" in ids
     assert "Sam3Region:cloud-nine/02" in ids     # was the bug: this used to collide onto /01

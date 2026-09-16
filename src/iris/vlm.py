@@ -12,18 +12,18 @@ The wire contract:
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
 import threading
 import time
-from typing import Optional
 
 import httpx
 
 from . import config
 from . import percept
 from . import phala
+# The tailnet read, the /healthz probe and the user:pass parse are the same for every
+# Salad node class; one copy lives in percept and this roster shares it.
+from .percept import _auth, _probe, _status  # noqa: F401 — looked up by name at call time
 
 _guard = threading.Lock()
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error", "in_flight"}
@@ -43,22 +43,6 @@ def spec() -> dict | None:
     if not isinstance(s, dict) or not s.get("enabled"):
         return None
     return s
-
-
-def _status(s: dict) -> dict:
-    cmd = [str(s.get("bin") or "tailscale"), "status", "--json"]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    if out.returncode != 0:
-        raise RuntimeError(f"{' '.join(cmd)} → rc {out.returncode}: {out.stderr.strip()[:160]}")
-    return json.loads(out.stdout or "{}")
-
-
-def _probe(url: str, timeout: float = 3.0) -> tuple[bool, str | None]:
-    try:
-        r = httpx.get(url + "/healthz", timeout=timeout)
-        return r.status_code == 200, (None if r.status_code == 200 else f"healthz {r.status_code}")
-    except httpx.HTTPError as e:
-        return False, f"{type(e).__name__}"
 
 
 def refresh(force: bool = False) -> None:
@@ -112,14 +96,6 @@ def _mark_down(name: str, why: str) -> None:
         if name in _nodes:
             _nodes[name]["ready"] = False
             _nodes[name]["error"] = why
-
-
-def _auth(s: dict) -> tuple[str, str] | None:
-    raw = str(s.get("api_auth") or "").strip()
-    if not raw or ":" not in raw:
-        return None
-    u, p = raw.split(":", 1)
-    return (u, p)
 
 
 def _candidate_nodes(max_in_flight: int) -> list[tuple[str, str]]:

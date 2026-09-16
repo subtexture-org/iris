@@ -80,7 +80,7 @@ sees). **BOTH** = eye stamps a value, Pool may enrich/validate.
 
 ---
 
-## The two things to settle on the ontology walk (Selkie + Rob)
+## The two things to settle on the ontology walk (Selkie + goodlux)
 
 ### 1. Model-keyed caption slug — `qwenvl8bCaption` is stale for the centralized rig
 The ontology homes `copia:qwenvl8bCaption` (Qwen3-VL-8B's keyed raw read), and Sylkie's
@@ -154,7 +154,7 @@ the **12 `scene*` keys** (all scalar, exact casing): `sceneCamera` `sceneFraming
 > `copia:hasRegion`, **NOT** `copia:depicts`. v0.16 (Day 93) removed `Sam3Region` from
 > `Depictable` and split pixel-evidence onto its own predicate; `depicts→Sam3Region` is now
 > an ontology violation (36k legacy edges in the live graph from the pre-v0.16 channel — a
-> coordinated re-walk in Rob's daemon-pause window re-stamps them onto `hasRegion`). The eye
+> coordinated re-walk in the daemon-pause window re-stamps them onto `hasRegion`). The eye
 > now writes `hasRegion`; the sub-subject region `rdf:Description` nodes are unchanged.
 > Needs an eye bounce (pid 6791 predates this fix) + the re-walk.
 
@@ -168,7 +168,7 @@ accepted-but-deprecated in `_KINDS` (no homeless window) until the coordinated d
 once the worker-deref path is proven end-to-end.
 
 ### Two items RESOLVED on the ontology walk (v0.18, 1523f68) — eye aligned ✅
-1. **`<modelslug>Caption` final string** — Rob ruled (b): homed `copia:qwen35vl9bCaption`
+1. **`<modelslug>Caption` final string** — goodlux ruled (b): homed `copia:qwen35vl9bCaption`
    (maxCard-1). Eye aligned — added an explicit `_MODEL_CAPTION_FIELD` entry mapping
    `Qwen3.5-9B-MLX-8bit` → `"qwen35vl9bCaption"` (`eye.py:331`), decoupling the slug from the
    brittle config-derived `qwen359bmlx8bit`. Verified: the eye now emits exactly

@@ -1519,7 +1519,7 @@ def _see_and_stamp(e: "Eye", png: bytes, stamp_fields: dict, provenance: dict,
         else:
             stage_status["segment"] = "skipped"
 
-        # POSE (best-effort): forge DWPose. Skeleton PNG → a sidecar; keypoints → stamp.
+        # POSE (best-effort): local RTMW. Skeleton PNG → a sidecar; keypoints → stamp.
         if do_pose:
             try:
                 pose = e.see_pose(str(ptmp))

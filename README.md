@@ -22,17 +22,23 @@ stays in the consumer; Iris answers the generic question.
 | `POST /see_pose` | image | `{skeleton_png_b64, keypoints?}` |
 | `POST /generate_text` | prompt | `{text}` |
 | `GET  /health` | — | `{ok, config_source, models}` |
+| `POST /percept/{segment,embed,pose,depth}` | as the local route | the Salad perception node's answer, unchanged |
+| `POST /percept/vlm` | an OpenAI-style chat-completions body | the backend's answer, unchanged (Salad `tag:vlm` node or Phala) |
+| `GET  /percept/health` | — | the perception node roster and queues, the vlm backends |
 
 Image routes accept EITHER a multipart `image` upload OR a server-readable
 `image_path` form field.
 
 ## Models (mlx-first, on-device)
 
-- **see / caption** — Qwen3-VL-8B-Instruct (mlx-vlm)
-- **embed** — Qwen3-VL-Embedding-2B (mlx-embeddings, 2048-d, image↔text shared space)
+- **see / caption** and **generate_text / compose** — Qwen3.5-9B-MLX-8bit on `tier: max`,
+  Qwen3.5-4B-MLX-8bit on `tier: medium` (one model for both; mlx-vlm / mlx-lm)
+- **embed** — Qwen3-VL-Embedding-2B-8bit (mlx-embeddings, 2048-d, image↔text shared space)
 - **segment** — SAM3 (mlx) — lazy; install `sam3` + `opencv-python` in the deploy env
+- **see_pose** — RTMW whole-body via rtmlib + onnxruntime, on-device, no forge
 - **move** — HY-Motion-1.0-Lite — runs in its OWN torch venv, driven by subprocess
-- **generate_text** — Qwen3-8B (mlx-lm)
+- The `/percept/*` routes run on Salad CUDA nodes instead (`deploy/salad-percept`,
+  `deploy/salad-vlm`); the local routes never use them and they never use the Mac.
 
 ## Run
 

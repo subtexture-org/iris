@@ -288,13 +288,13 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
 
 
 # ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
-# 2026-09-05: a completely separate set of endpoints for remote callers, so they
-# never interfere with Pool's workload on the local models (and plain names: pose,
-# not see_pose). So /segment, /embed and /see_pose stay exactly what they were — irisd, on the Mac — and these three go
-# to a tailnet percept node or fail: no node ready → 503 backend_down, never a
-# quiet fallback to the Mac. Same request and response shapes as the local routes,
-# so a caller (Pan, first) switches a URL prefix and nothing else. `image_path`
-# is read here on the Mac and shipped as bytes.
+# Separate endpoints for remote callers (2026-09-05) so they never compete with the
+# local models: /segment, /embed and /see_pose stay irisd on the Mac; /percept/segment,
+# /percept/embed, /percept/pose and /percept/depth go to a tailnet percept node or
+# fail (no node ready → 503 backend_down, never a quiet fallback to the Mac). Same
+# request and response shapes as the local routes, plain names (pose, not see_pose),
+# so a caller switches a URL prefix and nothing else. `image_path` is read here on
+# the Mac and shipped as bytes.
 async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str | None,
                         data: dict) -> JSONResponse:
     from . import percept
@@ -366,8 +366,7 @@ async def percept_depth(image: UploadFile | None = File(None),
     return await _percept_gaze("depth", image=image, image_path=image_path, data={})
 
 
-
-@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad nodes (segment/embed/pose) and Phala (vlm)")
+@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
     depth per model on each ready node (one 2 s probe each)."""
@@ -415,9 +414,10 @@ _VLM_EXAMPLE = {
 async def percept_vlm(request: Request):
     """POST the OpenAI-style chat-completions body the provider should receive (see the example).
     Dispatches to ready Salad RTX 5090 nodes (tag:vlm) in FP8, falling back to Phala if
-    configured. Body and status come back as they are. Provenance is returned in HTTP
-    headers: X-Iris-Backend, X-Iris-Device, X-Iris-Precision, X-Iris-Latency-Ms.
-    503 backend_down only when no backend can be reached."""
+    configured. Body and status come back as they are; the model, card and precision are
+    the backend's to report. Headers: X-Iris-Backend (which backend answered) and
+    X-Iris-Latency-Ms (what this relay measured). 503 backend_down only when no backend
+    can be reached."""
     from . import phala, vlm
     body = await request.body()
     try:
@@ -432,7 +432,6 @@ async def percept_vlm(request: Request):
     for k, v in hdrs.items():
         resp.headers[k] = v
     return resp
-
 
 
 @app.api_route("/{path:path}",

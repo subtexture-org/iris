@@ -1,12 +1,12 @@
 # Iris codewalk — 2026-06-25 (Day 88)
 
-**Walker:** lUX, via `/iris-codewalk thorough`.
+**Walker:** goodlux, via `/iris-codewalk thorough`.
 **Method:** map → **RUN IT** → read → annotate → triage, tuned to the eye's risks
 (contract drift, silent degenerate output, the hidden-dim contract, the #98 LFI).
 Every finding is a **CANDIDATE** — surfaced, not asserted; comments only, zero logic
 changed.
 
-**Rob's prior:** *"she's in pretty good shape, but doesn't hurt to check."* **Confirmed.**
+**Prior (goodlux):** the eye was expected to be in good shape, worth a check. **Confirmed.**
 This is a LIGHT walk: the eye is the clean-by-design showpiece. 2 real candidates, both
 narrow; the rest is the discipline holding.
 
@@ -42,10 +42,10 @@ caption/sceneObjects, still 200.**
   description) — a quiet quality degrade, the eye-cousin of a strangler-drop.
 - **Verified live:** `POST /see_embed image_path=~/.ssh/known_hosts` → `200 {dim, vector}`,
   no caption. A real render → full `{caption, …, vector, dim}`.
-- **Design call (Rob/W4R3Z):** should `/see_embed` (a) include `"see_ok": false` so the
+- **Design call (goodlux/W4R3Z):** should `/see_embed` (a) include `"see_ok": false` so the
   worker can choose, or (b) skip the embed when `see=={}` so the worker writes NEITHER —
   matching the route's own ATOMIC intent ("writes BOTH or NEITHER")? Option (b) is truer
-  to the docstring. → annotated `# QUESTION(lUX-walk, Day 88, candidate)` at the embed line.
+  to the docstring. → annotated `# QUESTION(codewalk, Day 88, candidate)` at the embed line (since removed).
 
 ### #98 — image_path LFI surface (now precisely characterized; NARROWER than "file read")
 `server.py` `_TempImage.__aenter__` (~L103). Accepts ANY existing local path and hands it
@@ -60,7 +60,7 @@ to the model subprocess.
   a local process can still probe.
 - **Fix (#98):** allowlist `image_path` to configured roots (pool blob tree + upload tmp);
   reject outside paths with 403. One resolver site covers all 16 routes. → annotated
-  `# NOTE(lUX-walk, Day 88, candidate #98)` at the resolver.
+  `# NOTE(codewalk, Day 88, candidate #98)` at the resolver (since folded into the resolver's own comment).
 
 ---
 
@@ -121,7 +121,7 @@ split candidate.
 
 1. **#98 allowlist** (security; one resolver site; the eye's only open door) — small, and
    it's the demo-safety item if the port is ever reachable off-host.
-2. **B3 `/see_embed` degrade** — Rob/W4R3Z design call (signal `see_ok`, or skip embed on
+2. **B3 `/see_embed` degrade** — goodlux/W4R3Z design call (signal `see_ok`, or skip embed on
    `see=={}`). Cross-repo (the worker consumes it) — coordinate with W4R3Z.
 
 ---
@@ -132,8 +132,8 @@ split candidate.
   -on-200 sentinel [by-design], B3 `/see_embed` degenerate-see degrade [real]).
 - **Code candidates:** 2 (B3 `/see_embed` unconditional embed; #98 LFI surface).
 - **In-code annotations planted:** 2 (`server.py` /see_embed line + `_TempImage` resolver)
-  — both CANDIDATE, comments only. `grep "lUX-walk, Day 88"` walks them.
+  — both CANDIDATE, comments only (the markers were later removed; #98 lives on in `_TempImage`).
 - **Showpieces named:** 5. **Cross-repo handoffs:** 1 (B3 → W4R3Z, the worker side).
-- **Net:** the eye is in genuinely good shape — Rob's prior confirmed. No rot, no drift, no
+- **Net:** the eye is in genuinely good shape — the prior confirmed. No rot, no drift, no
   demo blocker. The one design-call (B3) is the keeper, and it corrected MY error from
   yesterday: W4R3Z's `{dim,vector}` wasn't a client artifact, it was a caption-less see.

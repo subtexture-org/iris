@@ -1,7 +1,7 @@
 # percept on SaladCloud — build, deploy, verify
 
-Iris's three small gazes (segment = SAM3, pose = RTMW, embed = Qwen3-VL-Embedding-2B)
-on a 12 GB CUDA card, reached over the tailnet, in the salad-forge v2.2 node shape.
+Iris's small gazes (segment = SAM3, pose = RTMW, embed = Qwen3-VL-Embedding-2B, depth =
+Depth Anything V2 Base) on a 12 GB CUDA card, reached over the tailnet, in the salad-forge v2.2 node shape.
 The Mac keeps captions and compose. Read arke/deploy/salad/RUNBOOK.md first — every
 trap there (quota, pending groups, merge-patch env replacement, TS_DEBUG_MTU, kaniko
 rules) applies here unchanged.
@@ -13,8 +13,11 @@ rules) applies here unchanged.
 | SAM3 image model | `sam3.pt` — facebook/sam3 (gated) or a mirror with the same sha256; `fetch-models.sh` refuses any other bytes | 3.4 GB |
 | RTMW-x-l whole-body pose + YOLOX-m | rtmlib's own download, cached at build | < 1 GB |
 | Qwen3-VL-Embedding-2B (bf16) | Qwen/Qwen3-VL-Embedding-2B | 4.0 GB |
+| Depth Anything V2 Base (fp16) | depth-anything/Depth-Anything-V2-Base-hf, fetched at build | < 0.5 GB |
 
-All three hot: 9.2 GB used on the card, 16 s from process start. Image: ~17.5 GB
+The first three hot: 9.2 GB used on the card, 16 s from process start (measured before
+/depth was added in c9bec1c; no pushed image carries /depth yet — percept-v1.5, the
+live tag, predates it). Image: ~17.5 GB
 (the runpod/pytorch base is most of it).
 
 Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
@@ -85,7 +88,8 @@ env `TS_AUTHKEY` (tag:percept key, `~/.config/arke/ts-authkey-percept`),
 
 Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
 `api_auth`, `timeout_s`, `refresh_s`, `max_queue`). The nodes are reachable ONLY at
-the door's `/percept/segment`, `/percept/embed`, `/percept/pose`; `/percept/health`
+the door's `/percept/segment`, `/percept/embed`, `/percept/pose`, `/percept/depth`;
+`/percept/health`
 shows the roster and each ready node's per-model queue. The local `/segment`,
 `/embed`, `/see_pose` never use them (2026-09-05). No node ready → 503
 `backend_down`, never a fallback to the Mac. First caller: Pan.
@@ -107,10 +111,10 @@ listed. v1.4 renamed the route in app.py only and shipped a node whose /pose was
 
 ## Verify
 
-- `curl http://<node>:8000/healthz` → `{"ok":true,"ready":{"pose":true,"sam3":true,"embed":true}}`
+- `curl http://<node>:8000/healthz` → `{"ok":true,"ready":{"pose":true,"sam3":true,"embed":true,"depth":true},"queue":{…}}`
 - `curl -u iris:<secret> -F image=@x.png -F prompts=woman http://<node>:8000/segment`
 - `curl -s localhost:1215/percept/health` → the node under `ready`, with its queues
 - `curl -F image=@x.png localhost:1215/percept/pose` — answered by the node, with
   `model`, `precision`, `provider` in the body; the local `/see_pose` is untouched.
-- Only `/segment`, `/embed`, `/pose` (POST, auth) and `/healthz` (GET) exist on
-  :8000; everything else is 404.
+- Only `/segment`, `/embed`, `/pose`, `/depth` (POST, auth) and `/healthz` (GET) exist
+  on :8000; everything else is 404.

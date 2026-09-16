@@ -154,9 +154,9 @@ pose:
   device: cpu         # onnxruntime device: cpu (default) | mps | cuda. CoreML EP is in the
                       # wheel as a future optimization (measure before enabling).
 
-# ── percept: Iris's three small gazes on Salad CUDA nodes (deploy/salad-percept) ──
-# Served ONLY at /percept/segment, /percept/embed, /percept/pose (+ /percept/health)
-# on the door. The local /segment, /embed, /see_pose never use the nodes (separate
+# ── percept: Iris's small gazes on Salad CUDA nodes (deploy/salad-percept) ──
+# Served ONLY at /percept/segment, /percept/embed, /percept/pose, /percept/depth
+# (+ /percept/health) on the door. The local /segment, /embed, /see_pose never use the nodes (separate
 # endpoints, 2026-09-05). No node ready → 503 backend_down; nodes up but every queue
 # full → 503 busy; never a fallback to the Mac. The node's answer is forwarded
 # unchanged: the local bodies plus model/precision/provider stamped by the node.
@@ -168,12 +168,14 @@ percept:
   api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
+  max_queue: 2                                # per node per model: send only where the queue is under this
 # ── vlm: Qwen 3.8 27B FP8 on Salad RTX 5090 nodes (deploy/salad-vlm) ────────────
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
 # When enabled, dispatches chat-completions requests to ready 5090 nodes in native FP8.
 # If no 5090 node is ready, falls back to Phala if phala.enabled is true.
-# Provenance is stamped as response headers (X-Iris-Backend, X-Iris-Device, etc.);
-# the JSON body remains a byte-for-byte passthrough.
+# The relay adds two headers it can vouch for — X-Iris-Backend (which node answered)
+# and X-Iris-Latency-Ms; model, card and precision are the node's to report. The JSON
+# body remains a byte-for-byte passthrough.
 vlm:
   enabled: false
   tag: "tag:vlm"
