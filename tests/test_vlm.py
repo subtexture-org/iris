@@ -52,8 +52,8 @@ def test_salad_vlm_forward_sends_exact_bytes_and_stamps_headers(monkeypatch):
     assert content == fake_reply
     assert ctype == "application/json"
     assert hdrs["X-Iris-Backend"] == "salad-vlm-01"
-    assert hdrs["X-Iris-Device"] == "NVIDIA GeForce RTX 5090"
-    assert hdrs["X-Iris-Precision"] == "FP8"
+    assert "X-Iris-Device" not in hdrs
+    assert "X-Iris-Precision" not in hdrs
     assert "X-Iris-Latency-Ms" in hdrs
 
     url, kw = posted[0]
@@ -79,8 +79,7 @@ def test_salad_vlm_falls_back_to_phala_when_fleet_dark(monkeypatch):
     assert status == 200
     assert content == phala_reply
     assert hdrs["X-Iris-Backend"] == "phala"
-    assert hdrs["X-Iris-Device"] == "cloud-tee"
-    assert hdrs["X-Iris-Precision"] == "FP8"
+    assert "X-Iris-Device" not in hdrs
 
 
 def test_salad_vlm_raises_when_no_backend_and_no_fallback(monkeypatch):
@@ -103,8 +102,6 @@ def test_door_percept_vlm_returns_headers_and_status(monkeypatch):
     test_bytes = b'{"model":"qwen/qwen3.8-27b","choices":[{"message":{"content":"Hello"}}]}'
     test_hdrs = {
         "X-Iris-Backend": "salad-vlm-test",
-        "X-Iris-Device": "NVIDIA GeForce RTX 5090",
-        "X-Iris-Precision": "FP8",
         "X-Iris-Latency-Ms": "42",
     }
 
@@ -117,8 +114,6 @@ def test_door_percept_vlm_returns_headers_and_status(monkeypatch):
     assert r.status_code == 200
     assert r.content == test_bytes
     assert r.headers["X-Iris-Backend"] == "salad-vlm-test"
-    assert r.headers["X-Iris-Device"] == "NVIDIA GeForce RTX 5090"
-    assert r.headers["X-Iris-Precision"] == "FP8"
     assert r.headers["X-Iris-Latency-Ms"] == "42"
 
 

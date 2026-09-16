@@ -7,7 +7,7 @@ across ready nodes with in-flight concurrency gating.
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
 2. Provenance is stamped exclusively in HTTP response headers:
-   X-Iris-Backend, X-Iris-Device, X-Iris-Precision, X-Iris-Latency-Ms
+   X-Iris-Backend, X-Iris-Latency-Ms
 3. Fallback: if no 5090 node is ready, falls back to Phala (if enabled in config).
 """
 from __future__ import annotations
@@ -174,12 +174,9 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
                     if name in _nodes:
                         _nodes[name]["in_flight"] = max(0, _nodes[name].get("in_flight", 1) - 1)
 
-            headers = {
-                "X-Iris-Backend": name,
-                "X-Iris-Device": "NVIDIA GeForce RTX 5090",
-                "X-Iris-Precision": "FP8",
-                "X-Iris-Latency-Ms": str(latency_ms),
-            }
+            # Only what this relay measured itself: which node answered and how long it
+            # took. Model, card and precision are the node's to report, not ours to assert.
+            headers = {"X-Iris-Backend": name, "X-Iris-Latency-Ms": str(latency_ms)}
             ctype = r.headers.get("content-type", "application/json")
             return r.status_code, r.content, ctype, headers
 
@@ -195,12 +192,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
         t0 = time.time()
         status, content, ctype = phala.forward(body)
         latency_ms = int((time.time() - t0) * 1000)
-        headers = {
-            "X-Iris-Backend": "phala",
-            "X-Iris-Device": "cloud-tee",
-            "X-Iris-Precision": "FP8",
-            "X-Iris-Latency-Ms": str(latency_ms),
-        }
+        headers = {"X-Iris-Backend": "phala", "X-Iris-Latency-Ms": str(latency_ms)}
         return status, content, ctype, headers
 
     snap = snapshot()
