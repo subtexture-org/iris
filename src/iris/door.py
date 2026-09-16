@@ -138,14 +138,18 @@ def health():
     from . import percept
     if percept.spec() is not None:            # keep the roster warm; never block on it
         threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
-    down = _alarm.down_now()
+    down = list(_alarm.down_now())
+    if not mlx["up"]:
+        down.append("irisd")                      # the moment it is gone, not two ticks later
+    elif not all(ready.values()):
+        down.append("models")                     # listening but not serving is not ok
     body = {
         "ok": not down,
         "role": "door",
     }
     if down:
-        body["alarm"] = _alarm.text()
-        body["down"] = sorted(down)
+        body["alarm"] = _alarm.text() or "; ".join(sorted(set(down)))
+        body["down"] = sorted(set(down))
     return body | {
         "config_source": config.source(),
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
@@ -240,11 +244,10 @@ def _alarm_loop() -> None:
         time.sleep(_ALARM_TICK_S)
         now = time.time()
         try:
-            if _irisd_cmd() is not None:
-                port = _mlx_port()
-                kind = _alarm.observe("irisd", _mlx._listener_pid(port) is not None, now)
-                if kind:
-                    _shout(kind, "irisd", port)
+            port = _mlx_port()                    # watched whether or not this door manages it
+            kind = _alarm.observe("irisd", _mlx._listener_pid(port) is not None, now)
+            if kind:
+                _shout(kind, "irisd", port)
             managed = _mlx._managed_arke()
             if managed:
                 kind = _alarm.observe("arke", _mlx._listener_pid(managed[1]) is not None, now)

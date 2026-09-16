@@ -45,14 +45,33 @@ def test_health_reports_irisd_as_a_field_when_down(monkeypatch):
     door = _door(monkeypatch, 1)          # port 1: connect refused, instantly
     client = TestClient(door.app)
     r = client.get("/health")
-    assert r.status_code == 200
+    assert r.status_code == 200                    # the door itself answers; the BODY says red
     body = r.json()
-    assert body["ok"] is True
+    assert body["ok"] is False                     # a door with no model server is not ok
+    assert "irisd" in body["down"] and body["alarm"]
     assert body["role"] == "door"
     assert body["mlx"]["up"] is False
     assert body["mlx"]["busy"] is False
     assert set(body["ready"]) == {"sam3", "vl", "embed", "text"}
     assert not any(body["ready"].values())
+
+
+def test_health_is_red_while_a_model_is_not_ready(monkeypatch):
+    """Listening is not serving: irisd up with one model still loading → ok false."""
+    door = _door(monkeypatch, 1)
+    import httpx
+    class _R:
+        status_code = 200
+        def json(self): return {"ok": True, "ready": {"sam3": True, "vl": False, "embed": True, "text": True}}
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _R())
+    body = TestClient(door.app).get("/health").json()
+    assert body["mlx"]["up"] is True
+    assert body["ok"] is False and body["down"] == ["models"]
+    class _R2(_R):
+        def json(self): return {"ok": True, "ready": {"sam3": True, "vl": True, "embed": True, "text": True}}
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _R2())
+    body = TestClient(door.app).get("/health").json()
+    assert body["ok"] is True and "down" not in body
 
 
 def test_gaze_bounces_when_irisd_is_down(monkeypatch):
