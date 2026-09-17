@@ -269,6 +269,27 @@ def eye() -> Eye:
 
 
 @app.on_event("startup")
+def _cap_mlx_cache():
+    """Cap MLX's buffer cache, the part of the footprint that grows with the work.
+
+    Measured 2026-09-17 on the 64 GB Mac: five minutes after a fresh start on tier
+    medium the models held 15.5 GB and the cache 13.4 GB, on its way to the 30 GB
+    footprint that had pushed the box into 19 GB of swap. The cache keeps freed Metal
+    buffers for reuse; above the cap MLX releases them instead. mlx.cache_limit_gb
+    (default 2). 0 disables the cap."""
+    gb = config.get("mlx", "cache_limit_gb")
+    gb = 2.0 if gb is None else float(gb)
+    if gb <= 0:
+        return
+    try:
+        import mlx.core as mx
+        mx.set_cache_limit(int(gb * 1024 ** 3))
+        print(f"  iris.boot: MLX buffer cache capped at {gb:g} GB")
+    except Exception as e:  # non-Mac or an MLX without the call: say so, keep serving
+        print(f"  iris.boot: MLX cache cap not applied ({e})")
+
+
+@app.on_event("startup")
 def _assert_timeout_ordering():
     """Enforce the render-timeout ORDERING contract at boot — fail LOUD if violated.
 

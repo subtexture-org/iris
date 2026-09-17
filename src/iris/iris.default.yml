@@ -52,6 +52,10 @@ mlx:
   # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
   # takes it down. false = irisd is somebody else's lifecycle (door only forwards).
   managed: true
+  # cache_limit_gb: cap on MLX's buffer cache (freed Metal buffers kept for reuse).
+  # Uncapped it grew to 13 GB on top of 15.5 GB of models within minutes of a start on
+  # tier medium (2026-09-17) and pushed the 64 GB Mac into swap. 0 disables the cap.
+  cache_limit_gb: 2
   # ensure_cmd: how the door starts irisd. Empty = the `irisd` script beside the
   # door's own interpreter (same venv, nothing to hand-maintain). Set only to override.
   ensure_cmd: ""
