@@ -98,7 +98,27 @@ export VLLM_ATTENTION_BACKEND="${VLLM_ATTENTION_BACKEND:-TRITON_ATTN}"
 export VLLM_WSL2_ENABLE_PIN_MEMORY="${VLLM_WSL2_ENABLE_PIN_MEMORY:-1}"
 export VLLM_USE_V2_MODEL_RUNNER="${VLLM_USE_V2_MODEL_RUNNER:-0}"
 
-GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.93}"
+# vLLM's share of the card is a fraction of the TOTAL, and vLLM refuses to start unless
+# that much is FREE. Salad 5090s are desktops: the host held 0.3 to 1.6 GiB of the card on
+# the machines seen so far, and a fixed 0.95 came up 30 MB short on one of them. So the
+# share is measured here: everything free minus a margin. The floor is what the model
+# needs to serve one request (weights and overhead 28.81 GiB + activations 0.41 + one
+# 2048-token KV 0.38 = 29.6 GiB); a host that cannot give it is refused out loud.
+# GPU_MEMORY_UTILIZATION=auto (default) measures; a number pins it.
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-auto}"
+if [ "$GPU_MEMORY_UTILIZATION" = "auto" ]; then
+    read -r gpu_free gpu_total <<<"$(nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader,nounits | head -1 | tr -d ',')"
+    GPU_MEMORY_UTILIZATION=$("$PYTHON" -c "
+free, total = float('$gpu_free'), float('$gpu_total')
+margin, floor = float('${GPU_FREE_MARGIN_MIB:-256}'), float('${GPU_FLOOR_MIB:-30310}')
+want = free - margin
+print('REFUSE' if want < floor else f'{int(want / total * 1000) / 1000:.3f}')")
+    if [ "$GPU_MEMORY_UTILIZATION" = "REFUSE" ]; then
+        echo "FATAL: only ${gpu_free} MiB of ${gpu_total} MiB free on the card; the model needs ${GPU_FLOOR_MIB:-30310} MiB plus a ${GPU_FREE_MARGIN_MIB:-256} MiB margin. Refusing this host."
+        exit 1
+    fi
+    echo "GPU memory: ${gpu_free} MiB free of ${gpu_total} MiB; vLLM share set to ${GPU_MEMORY_UTILIZATION}"
+fi
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-4}"
 

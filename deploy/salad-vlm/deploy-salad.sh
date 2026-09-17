@@ -9,9 +9,9 @@
 #   DOCKERHUB_TOKEN    Read-only token for container registry (required)
 #   TS_AUTHKEY         Tailnet auth key with tag:vlm (required)
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
-#   GROUP_NAME         Default: vlm-e
+#   GROUP_NAME         Default: vlm-f
 #   MEMORY_MB          Default: 32768 (48 GB found no 5090 host on Salad in 3 h at medium priority)
-#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.7
+#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-v1.8
 #   REPLICAS           Default: 1
 #   PRIORITY           Default: low
 
@@ -26,8 +26,8 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${VLM_API_AUTH:?}"
 
 # Salad keeps the names of deleted groups reserved; roll to the next letter (vlm-b, ...).
-GROUP_NAME="${GROUP_NAME:-vlm-e}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.7}"
+GROUP_NAME="${GROUP_NAME:-vlm-f}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-v1.8}"
 REPLICAS="${REPLICAS:-1}"
 MEMORY_MB="${MEMORY_MB:-32768}"
 PRIORITY="${PRIORITY:-low}"
@@ -66,7 +66,7 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "VLM_API_AUTH": "${VLM_API_AUTH}",
       "TS_DEBUG_MTU": "${TS_DEBUG_MTU}",
       "MIN_VRAM_MIB": "30000",
-      "GPU_MEMORY_UTILIZATION": "0.95",
+      "GPU_MEMORY_UTILIZATION": "auto",
       "MAX_MODEL_LEN": "2048",
       "MAX_NUM_SEQS": "2",
       "LIMIT_MM_PER_PROMPT": "{\"image\": 1}",
