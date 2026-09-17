@@ -190,6 +190,16 @@ vlm:
   refresh_s: 15
   max_in_flight: 2                            # max concurrent requests per node
   fallback_to_phala: true
+  # local: the Mac's own MLX caption server (src/iris/vlm_local.py), tried FIRST when
+  # enabled. Nothing starts it: run `.venv/bin/python -m iris.vlm_local` when the Mac
+  # should caption (about 28 GB for the 8-bit 27B); while it is not running the relay
+  # finds the port silent in a millisecond and goes on to Salad, then Phala.
+  local:
+    enabled: false
+    url: "http://127.0.0.1:1219"
+    model: "mlx-community/Qwen3.8-27B-8bit"   # what vlm_local serves, under any requested name
+    max_in_flight: 1                          # MLX runs one generation at a time
+    timeout_s: 300
 
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body

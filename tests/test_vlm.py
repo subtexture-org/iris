@@ -132,3 +132,79 @@ def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
     assert snap["nodes"]["salad-vlm-1"] == {"url": "http://100.64.0.9:8000", "online": False,
                                             "ready": False, "error": None, "in_flight": 0}
     assert snap["ready"] == []
+
+
+def _local_spec(**over):
+    d = {"enabled": True, "url": "http://127.0.0.1:1219", "max_in_flight": 1, "timeout_s": 5}
+    d.update(over)
+    return d
+
+
+def test_local_mlx_is_tried_first_and_gets_the_exact_bytes(monkeypatch):
+    import httpx
+    from iris import vlm
+    sent = {}
+
+    class R:
+        status_code = 200
+        content = b'{"choices":[{"message":{"content":"a red circle"}}]}'
+        headers = {"content-type": "application/json"}
+
+    def fake_post(url, content=None, **kw):
+        sent["url"], sent["body"], sent["auth"] = url, content, kw.get("auth")
+        return R()
+
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
+    monkeypatch.setattr(vlm, "spec", lambda: (_ for _ in ()).throw(AssertionError("salad must not be consulted")))
+    monkeypatch.setattr(httpx, "post", fake_post)
+    body = b'{"model":"qwen/qwen3.8-27b","messages":[]}'
+    status, content, ctype, hdrs = vlm.forward(body)
+    assert status == 200 and content == R.content
+    assert sent["url"] == "http://127.0.0.1:1219/v1/chat/completions"
+    assert sent["body"] is body and sent["auth"] is None
+    assert hdrs["X-Iris-Backend"] == "local-mlx"
+
+
+def test_local_mlx_not_running_falls_through_to_the_next_backend(monkeypatch):
+    import httpx
+    from iris import vlm, phala
+
+    def refused(url, **kw):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
+    monkeypatch.setattr(vlm, "spec", lambda: None)
+    monkeypatch.setattr(httpx, "post", refused)
+    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
+    monkeypatch.setattr(phala, "forward", lambda body: (200, b'{"ok":1}', "application/json"))
+    status, content, _, hdrs = vlm.forward(b"{}")
+    assert status == 200 and hdrs["X-Iris-Backend"] == "phala"
+    assert vlm.snapshot()["local"]["up"] is False
+
+
+def test_local_mlx_busy_spills_without_calling_it(monkeypatch):
+    import httpx
+    from iris import vlm, phala
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
+    monkeypatch.setattr(vlm, "spec", lambda: None)
+    monkeypatch.setitem(vlm._local, "in_flight", 1)
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local is full")))
+    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
+    monkeypatch.setattr(phala, "forward", lambda body: (200, b"{}", "application/json"))
+    assert vlm.forward(b"{}")[3]["X-Iris-Backend"] == "phala"
+
+
+def test_vlm_local_pins_every_requested_name_to_the_configured_model():
+    from iris import vlm_local
+
+    class Pkg:
+        calls = []
+
+        @staticmethod
+        def get_cached_model(path, *a, **k):
+            Pkg.calls.append((path, a, k))
+            return "loaded"
+
+    vlm_local.pin_model(Pkg, "mlx-community/Qwen3.8-27B-8bit")
+    assert Pkg.get_cached_model("qwen/qwen3.8-27b", None, model_kind="auto") == "loaded"
+    assert Pkg.calls == [("mlx-community/Qwen3.8-27B-8bit", (None,), {"model_kind": "auto"})]

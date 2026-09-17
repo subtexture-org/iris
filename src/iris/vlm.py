@@ -1,14 +1,17 @@
-"""vlm — relay for Qwen 3.8 27B chat completions on Salad RTX 5090 nodes (deploy/salad-vlm).
+"""vlm — relay for Qwen 3.8 27B chat completions, served at the door's /percept/vlm.
 
-Serves the door's /percept/vlm route. Pan sends standard OpenAI chat-completions
-JSON payloads. When Salad 5090 nodes are online with `tag:vlm`, requests are dispatched
-across ready nodes with in-flight concurrency gating.
+Callers send standard OpenAI chat-completions JSON. Backends, in order (decision
+2026-09-17, goodlux):
+  1. the Mac's own MLX server (iris.vlm_local) when it is running — the primary captioner;
+  2. Salad 5090 nodes on the tailnet tagged `tag:vlm` — extra capacity, in-flight gated;
+  3. Phala — last, when neither of the others can take the request.
 
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
 2. Provenance is stamped exclusively in HTTP response headers:
    X-Iris-Backend, X-Iris-Latency-Ms
-3. Fallback: if no 5090 node is ready, falls back to Phala (if enabled in config).
+3. A backend that is not running is skipped silently; a backend that answers is final,
+   whatever its status code.
 """
 from __future__ import annotations
 
@@ -32,6 +35,9 @@ _rr = 0                               # round-robin cursor across candidates
 _MAX_STALENESS_S = 180.0
 
 
+_local = {"in_flight": 0, "up": None}   # the Mac's own MLX server; up: last known, None = never tried
+
+
 class VLMUnavailableError(RuntimeError):
     def __init__(self, message: str, reason: str = "backend_down"):
         super().__init__(message)
@@ -43,6 +49,51 @@ def spec() -> dict | None:
     if not isinstance(s, dict) or not s.get("enabled"):
         return None
     return s
+
+
+def local_spec() -> dict | None:
+    s = config.get("vlm", "local", default=None)
+    if not isinstance(s, dict) or not s.get("enabled"):
+        return None
+    return s
+
+
+def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] | None:
+    """One attempt at the Mac's own server. None = not running, full, or it failed
+    mid-call; the caller moves on to the next backend."""
+    url = str(ls.get("url") or "http://127.0.0.1:1219").rstrip("/")
+    cap = int(ls.get("max_in_flight", 1) or 1)
+    with _guard:
+        if _local["in_flight"] >= cap:
+            return None
+        _local["in_flight"] += 1
+    t0 = time.time()
+    try:
+        r = httpx.post(
+            f"{url}/v1/chat/completions", content=body,
+            headers={"Content-Type": "application/json"},
+            timeout=httpx.Timeout(connect=1.0, read=float(ls.get("timeout_s", 300) or 300),
+                                  write=60.0, pool=5.0),
+        )
+    except httpx.ConnectError:
+        _set_local_up(False, "not running")
+        return None
+    except httpx.HTTPError as e:
+        _set_local_up(False, f"forward: {type(e).__name__}")
+        return None
+    finally:
+        with _guard:
+            _local["in_flight"] = max(0, _local["in_flight"] - 1)
+    _set_local_up(True, "")
+    headers = {"X-Iris-Backend": "local-mlx", "X-Iris-Latency-Ms": str(int((time.time() - t0) * 1000))}
+    return r.status_code, r.content, r.headers.get("content-type", "application/json"), headers
+
+
+def _set_local_up(up: bool, why: str) -> None:
+    with _guard:
+        was, _local["up"] = _local["up"], up
+    if was is not up:                                          # say it once per change
+        print(f"  iris.vlm: local-mlx {'up' if up else 'down (' + why + ')'}", file=sys.stderr)
 
 
 def refresh(force: bool = False) -> None:
@@ -88,6 +139,8 @@ def snapshot() -> dict:
             "nodes": {n: {k: p.get(k) for k in ("url", "online", "ready", "error", "in_flight")}
                       for n, p in _nodes.items()},
             "age_s": round(time.time() - _nodes_at, 1) if _nodes_at else None,
+            "local": {"enabled": local_spec() is not None, "up": _local["up"],
+                      "in_flight": _local["in_flight"]},
         }
 
 
@@ -115,11 +168,16 @@ def _candidate_nodes(max_in_flight: int) -> list[tuple[str, str]]:
 
 
 def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
-    """Forward chat-completions request to Salad 5090 nodes or fallback to Phala.
+    """Forward a chat-completions request: the Mac's own server, then Salad nodes, then Phala.
 
     Returns:
         (status_code, content_bytes, content_type, response_headers)
     """
+    ls = local_spec()
+    if ls is not None:
+        answered = _try_local(ls, body)
+        if answered is not None:
+            return answered
     s = spec()
     if s is not None:
         max_in_flight = int(s.get("max_in_flight", 2) or 2)
