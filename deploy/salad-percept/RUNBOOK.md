@@ -16,9 +16,10 @@ rules) applies here unchanged.
 | Depth Anything V2 Base (fp16) | depth-anything/Depth-Anything-V2-Base-hf, fetched at build | < 0.5 GB |
 
 The first three hot: 9.2 GB used on the card, 16 s from process start (measured before
-/depth was added in c9bec1c; no pushed image carries /depth yet — percept-v1.5, the
-live tag, predates it). Image: ~17.5 GB
-(the runpod/pytorch base is most of it).
+/depth was added in c9bec1c). Image: ~17.5 GB (the runpod/pytorch base is most of it).
+`percept-v1.7` (2026-09-16) is the first image that carries /depth: the new app.py,
+nginx.conf and the Depth Anything V2 Base weights in the offline HF cache, layered on
+percept-v1.6 with crane. Group `percept-g` runs it; depth's card and boot cost are unmeasured.
 
 Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
 embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment
