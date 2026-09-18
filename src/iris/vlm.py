@@ -8,8 +8,10 @@ Callers send standard OpenAI chat-completions JSON. Backends, in order (decision
 
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
-2. Provenance is stamped exclusively in HTTP response headers:
-   X-Iris-Backend, X-Iris-Latency-Ms
+2. Nothing is added in either direction. No relay headers, no relay fields: a caller
+   cannot tell from the response that a relay was in the path, because Pan must work
+   with or without one (goodlux, 2026-09-18). Which backend answered is visible on
+   /percept/health and in this process's log, never in the answer.
 3. A backend that is not running is skipped silently; a backend that answers is final,
    whatever its status code.
 """
@@ -85,8 +87,13 @@ def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] 
         with _guard:
             _local["in_flight"] = max(0, _local["in_flight"] - 1)
     _set_local_up(True, "")
-    headers = {"X-Iris-Backend": "local-mlx", "X-Iris-Latency-Ms": str(int((time.time() - t0) * 1000))}
-    return r.status_code, r.content, r.headers.get("content-type", "application/json"), headers
+    _log_answer("local-mlx", int((time.time() - t0) * 1000))
+    return r.status_code, r.content, r.headers.get("content-type", "application/json"), {}
+
+
+def _log_answer(backend: str, latency_ms: int) -> None:
+    """Provenance lives here, not on the wire."""
+    print(f"  iris.vlm: {backend} answered in {latency_ms} ms", file=sys.stderr)
 
 
 def _set_local_up(up: bool, why: str) -> None:
@@ -208,11 +215,11 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
                     if name in _nodes:
                         _nodes[name]["in_flight"] = max(0, _nodes[name].get("in_flight", 1) - 1)
 
-            # Only what this relay measured itself: which node answered and how long it
-            # took. Model, card and precision are the node's to report, not ours to assert.
-            headers = {"X-Iris-Backend": name, "X-Iris-Latency-Ms": str(latency_ms)}
+            # Which node answered and how long it took goes to the log, never onto the
+            # answer: the response a caller sees is the backend's, byte for byte.
+            _log_answer(name, latency_ms)
             ctype = r.headers.get("content-type", "application/json")
-            return r.status_code, r.content, ctype, headers
+            return r.status_code, r.content, ctype, {}
 
         # If candidates were full but nodes exist and are ready:
         with _guard:
@@ -226,8 +233,8 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
         t0 = time.time()
         status, content, ctype = phala.forward(body)
         latency_ms = int((time.time() - t0) * 1000)
-        headers = {"X-Iris-Backend": "phala", "X-Iris-Latency-Ms": str(latency_ms)}
-        return status, content, ctype, headers
+        _log_answer("phala", latency_ms)
+        return status, content, ctype, {}
 
     snap = snapshot()
     reason = "busy" if snap.get("ready") else "backend_down"

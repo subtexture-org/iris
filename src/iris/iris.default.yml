@@ -177,9 +177,10 @@ percept:
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
 # When enabled, dispatches chat-completions requests to ready 5090 nodes in native FP8.
 # If no 5090 node is ready, falls back to Phala if phala.enabled is true.
-# The relay adds two headers it can vouch for — X-Iris-Backend (which node answered)
-# and X-Iris-Latency-Ms; model, card and precision are the node's to report. The JSON
-# body remains a byte-for-byte passthrough.
+# The relay adds NOTHING in either direction — no headers, no fields. Request and answer
+# are standard OpenAI chat-completions, byte for byte, so a caller behaves identically
+# with or without Iris in the path (goodlux, 2026-09-18). Which backend answered shows
+# on /percept/health and in the log.
 vlm:
   enabled: false
   tag: "tag:vlm"

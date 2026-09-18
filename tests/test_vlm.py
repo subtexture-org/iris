@@ -51,10 +51,7 @@ def test_salad_vlm_forward_sends_exact_bytes_and_stamps_headers(monkeypatch):
     assert status == 200
     assert content == fake_reply
     assert ctype == "application/json"
-    assert hdrs["X-Iris-Backend"] == "salad-vlm-01"
-    assert "X-Iris-Device" not in hdrs
-    assert "X-Iris-Precision" not in hdrs
-    assert "X-Iris-Latency-Ms" in hdrs
+    assert hdrs == {}                                   # nothing added to the answer
 
     url, kw = posted[0]
     assert url == "http://100.64.0.50:8000/v1/chat/completions"
@@ -78,8 +75,7 @@ def test_salad_vlm_falls_back_to_phala_when_fleet_dark(monkeypatch):
 
     assert status == 200
     assert content == phala_reply
-    assert hdrs["X-Iris-Backend"] == "phala"
-    assert "X-Iris-Device" not in hdrs
+    assert hdrs == {}
 
 
 def test_salad_vlm_raises_when_no_backend_and_no_fallback(monkeypatch):
@@ -101,8 +97,6 @@ def test_door_percept_vlm_returns_headers_and_status(monkeypatch):
 
     test_bytes = b'{"model":"qwen/qwen3.8-27b","choices":[{"message":{"content":"Hello"}}]}'
     test_hdrs = {
-        "X-Iris-Backend": "salad-vlm-test",
-        "X-Iris-Latency-Ms": "42",
     }
 
     monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
@@ -113,8 +107,7 @@ def test_door_percept_vlm_returns_headers_and_status(monkeypatch):
 
     assert r.status_code == 200
     assert r.content == test_bytes
-    assert r.headers["X-Iris-Backend"] == "salad-vlm-test"
-    assert r.headers["X-Iris-Latency-Ms"] == "42"
+    assert not any(h.lower().startswith("x-iris") for h in r.headers)
 
 
 def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
@@ -162,7 +155,7 @@ def test_local_mlx_is_tried_first_and_gets_the_exact_bytes(monkeypatch):
     assert status == 200 and content == R.content
     assert sent["url"] == "http://127.0.0.1:1219/v1/chat/completions"
     assert sent["body"] is body and sent["auth"] is None
-    assert hdrs["X-Iris-Backend"] == "local-mlx"
+    assert hdrs == {}
 
 
 def test_local_mlx_not_running_falls_through_to_the_next_backend(monkeypatch):
@@ -178,7 +171,7 @@ def test_local_mlx_not_running_falls_through_to_the_next_backend(monkeypatch):
     monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
     monkeypatch.setattr(phala, "forward", lambda body: (200, b'{"ok":1}', "application/json"))
     status, content, _, hdrs = vlm.forward(b"{}")
-    assert status == 200 and hdrs["X-Iris-Backend"] == "phala"
+    assert status == 200 and hdrs == {}
     assert vlm.snapshot()["local"]["up"] is False
 
 
@@ -191,7 +184,7 @@ def test_local_mlx_busy_spills_without_calling_it(monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local is full")))
     monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
     monkeypatch.setattr(phala, "forward", lambda body: (200, b"{}", "application/json"))
-    assert vlm.forward(b"{}")[3]["X-Iris-Backend"] == "phala"
+    assert vlm.forward(b"{}")[3] == {}
 
 
 def test_vlm_local_builds_the_same_llama_server_line_as_salad():

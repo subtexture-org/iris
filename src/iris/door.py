@@ -413,11 +413,12 @@ _VLM_EXAMPLE = {
               "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
 async def percept_vlm(request: Request):
     """POST the OpenAI-style chat-completions body the provider should receive (see the example).
-    Dispatches to ready Salad RTX 5090 nodes (tag:vlm) in FP8, falling back to Phala if
-    configured. Body and status come back as they are; the model, card and precision are
-    the backend's to report. Headers: X-Iris-Backend (which backend answered) and
-    X-Iris-Latency-Ms (what this relay measured). 503 backend_down only when no backend
-    can be reached."""
+    Tries the Mac's own server, then ready Salad nodes (tag:vlm), then Phala. Request and
+    response are standard OpenAI chat-completions, byte for byte, with NOTHING added in
+    either direction: a caller cannot tell a relay was in the path, because Pan has to work
+    the same with or without one (goodlux, 2026-09-18). Which backend answered is on
+    /percept/health, not on the answer. 503 backend_down only when no backend can be
+    reached."""
     from . import phala, vlm
     body = await request.body()
     try:
