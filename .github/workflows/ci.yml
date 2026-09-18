@@ -1,0 +1,45 @@
+# CI for iris. Same shape as the other repolex-ai Python repos (forx, git-lex): uv,
+# checkout, sync, compile, test. Added 2026-09-18 on goodlux's word.
+#
+# The suite must run against the DEFAULT config: several tests read iris.yml through
+# the same lookup the server uses, so a developer's ~/.config/iris/iris.yml silently
+# changes the result — turning off the Phala fallback locally was enough to fail a
+# test that had nothing to do with the change. IRIS_CONFIG pins an empty override so
+# CI sees src/iris/iris.default.yml and nothing else.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Byte-compile source
+        run: uv run python -m compileall src/
+
+      - name: Run tests
+        run: |
+          echo "{}" > "${RUNNER_TEMP}/iris-empty.yml"
+          IRIS_CONFIG="${RUNNER_TEMP}/iris-empty.yml" uv run --with pytest pytest -q tests
+
+      - name: Build package
+        run: uv build

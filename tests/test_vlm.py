@@ -18,6 +18,20 @@ def _vlm_spec(**over):
     return s
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_config(monkeypatch):
+    """Every test here decides its own backends.
+
+    These tests read the same iris.yml the server does, so whatever is in
+    ~/.config/iris/iris.yml leaks in: with vlm.local enabled on a developer's Mac the
+    local backend answered first and a test asserting the Salad node got the request
+    failed for no reason of its own (2026-09-18). Local is off unless a test turns it
+    on; a test that wants a Salad or Phala leg still pins that itself.
+    """
+    from iris import vlm
+    monkeypatch.setattr(vlm, "local_spec", lambda: None)
+
+
 class _MockResponse:
     def __init__(self, status_code: int, content: bytes, headers: dict | None = None):
         self.status_code = status_code

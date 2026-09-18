@@ -65,9 +65,16 @@ def test_unreachable_and_no_key_raise(monkeypatch):
 
 
 def test_percept_vlm_forwards_body_never_irisd_and_503_when_unreachable(monkeypatch):
-    from iris import door, phala
+    from iris import door, phala, vlm
     from fastapi.testclient import TestClient
     monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
+    # This test is about the Phala leg, so pin every other backend OFF and Phala ON.
+    # Without this the result depends on whatever ~/.config/iris/iris.yml happens to
+    # say: turning off the Phala fallback on this Mac failed the test from across the
+    # machine, and the default config disables Phala so CI failed too (2026-09-18).
+    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
+    monkeypatch.setattr(vlm, "local_spec", lambda: None)
+    monkeypatch.setattr(vlm, "spec", lambda: None)
     got = []
 
     def fake_forward(body):
