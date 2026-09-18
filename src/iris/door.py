@@ -287,6 +287,20 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
     )
 
 
+def _node_form(props: dict, required: list[str]) -> dict:
+    """OpenAPI for a route that relays a multipart body verbatim.
+
+    The route takes the raw request, so FastAPI can infer nothing: these schemas are
+    written by hand to match the perception node's own signature
+    (deploy/salad-percept/app.py). Defaults shown are the NODE's — this door sends
+    only what the caller sent, and a field left out is defaulted there, not here."""
+    return {"requestBody": {"required": True, "content": {"multipart/form-data": {
+        "schema": {"type": "object", "properties": props, "required": required}}}}}
+
+
+_IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image, as an upload"}
+
+
 # ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
 # Separate endpoints for remote callers (2026-09-05) so they never compete with the
 # local models: /segment, /embed and /see_pose stay irisd on the Mac; /percept/segment,
@@ -318,28 +332,43 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
     return Response(content=content, status_code=status, media_type=out_ctype)
 
 
-@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node")
+@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node",
+          openapi_extra=_node_form({
+              "prompts": {"type": "string", "description": "comma-separated nouns to ground, e.g. woman,dog"},
+              "image": _IMAGE_FIELD,
+              "confidence": {"type": "number", "description": "node default 0.4"},
+              "polygon_verts": {"type": "integer", "description": "node default 16"}},
+              ["prompts"]))
 async def percept_segment(request: Request):
     """Relayed verbatim to the perception node's own POST /segment (multipart: image,
     prompts, and whatever else that route takes). Its answer is returned unchanged."""
     return await _percept_gaze("segment", request)
 
 
-@app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node")
+@app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "text": {"type": "string", "description": "embedded jointly with the image, or alone"}},
+              []))
 async def percept_embed(request: Request):
     """Relayed verbatim to the perception node's own POST /embed. Its answer is
     returned unchanged."""
     return await _percept_gaze("embed", request)
 
 
-@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from a Salad perception node")
+@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from a Salad perception node",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "with_keypoints": {"type": "boolean", "description": "node default true"}},
+              []))
 async def percept_pose(request: Request):
     """Relayed verbatim to the perception node's own POST /pose. Its answer is
     returned unchanged."""
     return await _percept_gaze("pose", request)
 
 
-@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a Salad perception node")
+@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a Salad perception node",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, []))
 async def percept_depth(request: Request):
     """Relayed verbatim to the perception node's own POST /depth. Its answer is
     returned unchanged."""
