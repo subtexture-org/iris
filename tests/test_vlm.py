@@ -194,17 +194,18 @@ def test_local_mlx_busy_spills_without_calling_it(monkeypatch):
     assert vlm.forward(b"{}")[3]["X-Iris-Backend"] == "phala"
 
 
-def test_vlm_local_pins_every_requested_name_to_the_configured_model():
+def test_vlm_local_builds_the_same_llama_server_line_as_salad():
     from iris import vlm_local
 
-    class Pkg:
-        calls = []
-
-        @staticmethod
-        def get_cached_model(path, *a, **k):
-            Pkg.calls.append((path, a, k))
-            return "loaded"
-
-    vlm_local.pin_model(Pkg, "mlx-community/Qwen3.8-27B-8bit")
-    assert Pkg.get_cached_model("qwen/qwen3.8-27b", None, model_kind="auto") == "loaded"
-    assert Pkg.calls == [("mlx-community/Qwen3.8-27B-8bit", (None,), {"model_kind": "auto"})]
+    s = {"host": "127.0.0.1", "port": 1219, "bin": "/opt/homebrew/bin/llama-server",
+         "model": "/m/Qwen3.8-27B-UD-Q6_K.gguf", "mmproj": "/m/mmproj-F16.gguf",
+         "ctx_size": 32768, "parallel": 2, "kv_type": "q8_0", "image_max_tokens": 1024,
+         "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05}
+    a = vlm_local.argv(s)
+    assert a[0] == "/opt/homebrew/bin/llama-server"
+    assert a[a.index("--alias") + 1] == "qwen/qwen3.8-27b"          # the name every backend answers to
+    assert a[a.index("--mmproj") + 1] == "/m/mmproj-F16.gguf"
+    assert a[a.index("-c") + 1] == "32768" and a[a.index("-np") + 1] == "2"
+    assert a[a.index("-ctk") + 1] == "q8_0" and a[a.index("-ctv") + 1] == "q8_0"
+    assert a[a.index("--image-max-tokens") + 1] == "1024"
+    assert "--jinja" in a and a[a.index("--temp") + 1] == "0.6"

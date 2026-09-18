@@ -1,25 +1,20 @@
-"""vlm_local — the Mac's own caption server: mlx-vlm's OpenAI-compatible HTTP server
-with ONE fixed model, answering to whatever model name the caller sends.
+"""vlm_local — the Mac's own caption server: llama.cpp's llama-server on Metal with the
+SAME weights, window and sampling defaults as the Salad caption nodes
+(deploy/salad-vlm-llama), answering to the model name every backend of /percept/vlm
+advertises (`qwen/qwen3.8-27b`) whatever file it is served from.
 
     .venv/bin/python -m iris.vlm_local          # foreground; config: vlm.local in iris.yml
 
-Why a launcher and not `python -m mlx_vlm.server`: mlx-vlm loads the model NAMED IN
-THE REQUEST, and callers of /percept/vlm name the model the way every backend of that
-route advertises it (`qwen/qwen3.8-27b`), not the MLX repo it is served from here. The
-relay forwards bytes untouched, so the alias lives on this server's side, the same way
-vLLM does it on the Salad nodes (--served-model-name). mlx-vlm resolves its loader by
-name on the `mlx_vlm.server` package at call time; this pins that loader to the one
-configured model and changes nothing else.
+Why llama.cpp and Q6_K here (goodlux, 2026-09-18): one engine and one GGUF on the Mac
+and on Salad, so a caption is the same caption wherever it is answered. The 8-bit MLX
+copy is retired with this. llama-server takes the alias itself (--alias), honours
+`chat_template_kwargs` in the request (--jinja), splits thinking into
+reasoning_content, and its 8-bit KV cache costs ~34 KB/token on this model, so a
+32k window over a few slots is about 1 GB.
 
 Nothing starts or restarts this process: it is started by hand when the Mac should
-caption, and the relay simply finds the port silent when it is not running. It holds
-about 28 GB for Qwen3.8-27B-8bit plus vision working memory; the buffer-cache cap is
-the same mlx.cache_limit_gb the model server uses.
-
-Known gap: mlx-vlm 0.6.1 reads `enable_thinking` as a top-level request field and
-ignores `chat_template_kwargs.enable_thinking` (the vLLM/Phala spelling). Thinking is
-off unless the server is started with thinking on, so a caller's "thinking on" is not
-honoured here.
+caption, and the relay simply finds the port silent when it is not running. Q6_K holds
+about 23 GB of unified memory plus the cache.
 """
 from __future__ import annotations
 
@@ -30,39 +25,61 @@ from urllib.parse import urlparse
 from . import config
 
 DEFAULT_URL = "http://127.0.0.1:1219"
-DEFAULT_MODEL = "mlx-community/Qwen3.8-27B-8bit"
+DEFAULT_BIN = "/opt/homebrew/bin/llama-server"
+DEFAULT_MODEL_DIR = "~/models/qwen3.8-27b-gguf"
+DEFAULT_MODEL_FILE = "Qwen3.8-27B-UD-Q6_K.gguf"
+DEFAULT_MMPROJ_FILE = "mmproj-F16.gguf"
+ALIAS = "qwen/qwen3.8-27b"
 
 
-def settings() -> tuple[str, int, str]:
-    s = config.get("vlm", "local", default=None) or {}
+def settings() -> dict:
+    s = dict(config.get("vlm", "local", default=None) or {})
     u = urlparse(str(s.get("url") or DEFAULT_URL))
-    return u.hostname or "127.0.0.1", int(u.port or 1219), str(s.get("model") or DEFAULT_MODEL)
+    d = os.path.expanduser(str(s.get("model_dir") or DEFAULT_MODEL_DIR))
+    return {
+        "host": u.hostname or "127.0.0.1",
+        "port": int(u.port or 1219),
+        "bin": os.path.expanduser(str(s.get("bin") or DEFAULT_BIN)),
+        "model": os.path.join(d, str(s.get("model_file") or DEFAULT_MODEL_FILE)),
+        "mmproj": os.path.join(d, str(s.get("mmproj_file") or DEFAULT_MMPROJ_FILE)),
+        "ctx_size": int(s.get("ctx_size") or 32768),
+        "parallel": int(s.get("parallel") or 2),
+        "kv_type": str(s.get("kv_type") or "q8_0"),
+        "image_max_tokens": int(s.get("image_max_tokens") or 1024),
+        "temp": float(s.get("temp", 0.6)),
+        "min_p": float(s.get("min_p", 0.05)),
+        "repeat_penalty": float(s.get("repeat_penalty", 1.05)),
+    }
 
 
-def pin_model(server_pkg, model: str) -> None:
-    """Every model lookup on the mlx-vlm server package resolves to `model`."""
-    real = server_pkg.get_cached_model
-
-    def fixed(_requested, *args, **kwargs):
-        return real(model, *args, **kwargs)
-
-    server_pkg.get_cached_model = fixed
+def argv(s: dict) -> list[str]:
+    """The llama-server command line: identical in shape to the Salad entrypoint."""
+    return [
+        s["bin"],
+        "-m", s["model"], "--mmproj", s["mmproj"],
+        "--alias", ALIAS,
+        "--host", s["host"], "--port", str(s["port"]),
+        "-ngl", "99", "-fa", "on",
+        "-c", str(s["ctx_size"]), "-np", str(s["parallel"]),
+        "-ctk", s["kv_type"], "-ctv", s["kv_type"],
+        "--image-max-tokens", str(s["image_max_tokens"]),
+        "--jinja",
+        "--temp", f'{s["temp"]:g}', "--min-p", f'{s["min_p"]:g}', "--repeat-penalty", f'{s["repeat_penalty"]:g}',
+        "--metrics",
+    ]
 
 
 def main() -> None:
-    import uvicorn
-    import mlx.core as mx
-    import mlx_vlm.server as server_pkg
-
-    host, port, model = settings()
-    gb = config.get("mlx", "cache_limit_gb")
-    gb = 2.0 if gb is None else float(gb)
-    if gb > 0:
-        mx.set_cache_limit(int(gb * 1024 ** 3))
-    pin_model(server_pkg, model)
-    os.environ["MLX_VLM_PRELOAD_MODEL"] = model          # load at startup, not on the first caption
-    print(f"iris.vlm_local: {model} on http://{host}:{port} (MLX cache cap {gb:g} GB)", file=sys.stderr)
-    uvicorn.run(server_pkg.app, host=host, port=port)
+    s = settings()
+    for k in ("bin", "model", "mmproj"):
+        if not os.path.exists(s[k]):
+            print(f"iris.vlm_local: FATAL: {k} not found at {s[k]}", file=sys.stderr)
+            raise SystemExit(1)
+    cmd = argv(s)
+    print(f"iris.vlm_local: llama-server {os.path.basename(s['model'])} as {ALIAS} on "
+          f"http://{s['host']}:{s['port']} (ctx {s['ctx_size']} over {s['parallel']} slots, KV {s['kv_type']})",
+          file=sys.stderr)
+    os.execv(cmd[0], cmd)
 
 
 if __name__ == "__main__":
