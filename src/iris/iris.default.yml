@@ -202,14 +202,14 @@ vlm:
     model_dir: "~/models/qwen3.8-27b-gguf"    # from unsloth/Qwen3.8-27B-GGUF
     model_file: "Qwen3.8-27B-UD-Q6_K.gguf"
     mmproj_file: "mmproj-F16.gguf"
-    ctx_size: 32768                           # total, split across the slots
-    parallel: 2
+    ctx_size: 262144                          # the model's full native window, one request at a time
+    parallel: 1                               # 262144 x 1: the KV cache is ~9 GB at q8_0
     kv_type: "q8_0"
     image_max_tokens: 1024                    # about one megapixel per image
     temp: 0.6
     min_p: 0.05
     repeat_penalty: 1.05
-    max_in_flight: 2                          # relay side: match `parallel`
+    max_in_flight: 1                          # relay side: match `parallel`
     timeout_s: 300
 
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──

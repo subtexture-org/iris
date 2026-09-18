@@ -199,13 +199,13 @@ def test_vlm_local_builds_the_same_llama_server_line_as_salad():
 
     s = {"host": "127.0.0.1", "port": 1219, "bin": "/opt/homebrew/bin/llama-server",
          "model": "/m/Qwen3.8-27B-UD-Q6_K.gguf", "mmproj": "/m/mmproj-F16.gguf",
-         "ctx_size": 32768, "parallel": 2, "kv_type": "q8_0", "image_max_tokens": 1024,
+         "ctx_size": 262144, "parallel": 1, "kv_type": "q8_0", "image_max_tokens": 1024,
          "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05}
     a = vlm_local.argv(s)
     assert a[0] == "/opt/homebrew/bin/llama-server"
     assert a[a.index("--alias") + 1] == "qwen/qwen3.8-27b"          # the name every backend answers to
     assert a[a.index("--mmproj") + 1] == "/m/mmproj-F16.gguf"
-    assert a[a.index("-c") + 1] == "32768" and a[a.index("-np") + 1] == "2"
+    assert a[a.index("-c") + 1] == "262144" and a[a.index("-np") + 1] == "1"
     assert a[a.index("-ctk") + 1] == "q8_0" and a[a.index("-ctv") + 1] == "q8_0"
     assert a[a.index("--image-max-tokens") + 1] == "1024"
     assert "--jinja" in a and a[a.index("--temp") + 1] == "0.6"
