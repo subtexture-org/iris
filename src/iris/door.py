@@ -444,8 +444,6 @@ async def percept_vlm(request: Request):
     return resp
 
 
-@app.api_route("/{path:path}",
-               methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 async def _forward(path: str, request: Request):
     """Verbatim relay to irisd. Registered LAST so every explicit route above wins;
     /docs and /openapi.json are registered by FastAPI at construction and win too.
@@ -679,6 +677,16 @@ def _status() -> None:
         else "arke unmanaged"
     print(f"iris: door UP on :{port} (pid {pid}) — {tag} at {mlx.get('url')} "
           f"[{models}] — {arke}")
+
+
+# One handler, seven methods. A multi-method api_route gives every method the SAME
+# operation id, and OpenAPI wants them unique — the document failed a strict validator
+# on `_forward__path__` seven times over (found 2026-09-18). Registering per method is
+# the only way FastAPI lets each one carry its own id. Still registered LAST, so every
+# explicit route above wins.
+for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+    app.add_api_route("/{path:path}", _forward, methods=[_m],
+                      operation_id=f"forward_{_m.lower()}", include_in_schema=False)
 
 
 def main() -> None:
