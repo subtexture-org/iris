@@ -152,39 +152,48 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     # door's own 503 backend_down — proof it took the irisd path and not a node
     monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
     seen = []
-    answers = {"segment": {"regions": [{"prompt": "dog"}]}, "embed": None}
+    answers = {"segment": (200, b'{"regions": [{"prompt": "dog"}]}', "application/json"),
+               "embed": None}
 
-    def fake_call(gaze, *, image=None, filename="image.png", data=None):
-        seen.append((gaze, image, filename, dict(data or {})))
+    def fake_forward(gaze, body, content_type):
+        seen.append((gaze, body, content_type))
         return answers[gaze]
-    monkeypatch.setattr(percept, "call", fake_call)
+    monkeypatch.setattr(percept, "forward", fake_forward)
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
-    # local routes: forwarded to irisd (dead here → 503 backend_down), percept.call never consulted
+    # local routes: forwarded to irisd (dead here → 503 backend_down), percept never consulted
     for r in (c.post("/segment", data={"prompts": "dog"}, files={"image": ("a.png", b"x")}),
               c.post("/embed", data={"text": "hello"})):
         assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "irisd" in r.json()["detail"]
     assert seen == []
-    # percept route: answered by the node
+    # percept route: the caller's bytes reach the node and the node's bytes come back
     r = c.post("/percept/segment", data={"prompts": "dog", "confidence": "0.3"}, files={"image": ("a.png", b"PNG")})
     assert r.status_code == 200
     assert r.json() == {"regions": [{"prompt": "dog"}]}                      # the node's answer, unchanged
-    assert seen == [("segment", b"PNG", "a.png", {"prompts": "dog", "confidence": "0.3", "polygon_verts": "16"})]
+    gaze, body, ctype = seen[-1]
+    assert gaze == "segment" and ctype.startswith("multipart/form-data")
+    assert b"PNG" in body and b'name="prompts"' in body and b'name="confidence"' in body
+    assert b"polygon_verts" not in body                    # the door invents no defaults
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})
     assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
-    # nodes ready but every queue full (percept.call → None while snapshot lists a ready node): 503 busy
+    # nodes ready but every queue full (forward → None while snapshot lists a ready node): 503 busy
     monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": ["percept-1"], "nodes": {}, "age_s": 1.0})
     r = c.post("/percept/embed", data={"text": "hello"})
     assert r.status_code == 503 and r.json()["reason"] == "busy"
-    monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": [], "nodes": {}, "age_s": 1.0})
-    # image_path is read on the Mac and shipped as bytes
-    import tempfile, os
-    fd, path = tempfile.mkstemp(suffix=".png"); os.write(fd, b"PNGBYTES"); os.close(fd)
-    answers["embed"] = {"vector": [1.0], "dim": 1}
-    r = c.post("/percept/embed", data={"image_path": path})
-    assert r.status_code == 200 and seen[-1][1] == b"PNGBYTES" and seen[-1][2] == os.path.basename(path)
-    os.unlink(path)
+
+
+def test_percept_route_returns_the_nodes_status_and_bytes_verbatim(monkeypatch):
+    """A 4xx from the node is the node's answer, not something the door rewrites."""
+    from iris import door, percept
+    monkeypatch.setattr(percept, "spec", lambda: _spec())
+    monkeypatch.setattr(percept, "forward",
+                        lambda gaze, body, ctype: (422, b'{"detail": "prompts required"}', "application/json"))
+    from fastapi.testclient import TestClient
+    c = TestClient(door.app)
+    r = c.post("/percept/segment", files={"image": ("a.png", b"PNG")})
+    assert r.status_code == 422 and r.json() == {"detail": "prompts required"}
+    assert not any(h.lower().startswith("x-iris") for h in r.headers)
 
 
 def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
@@ -201,15 +210,14 @@ def test_percept_depth_route_forwards_to_node(monkeypatch):
     monkeypatch.setattr(percept, "spec", lambda: _spec())
     seen = []
 
-    def fake_call(gaze, *, image=None, filename="image.png", data=None):
-        seen.append((gaze, image, filename, dict(data or {})))
-        return {"depth_png_b64": "b64data", "min": 0.1, "max": 10.0, "width": 512, "height": 512}
+    def fake_forward(gaze, body, content_type):
+        seen.append((gaze, body, content_type))
+        return 200, b'{"depth_png_b64": "b64data", "min": 0.1, "max": 10.0}', "application/json"
 
-    monkeypatch.setattr(percept, "call", fake_call)
+    monkeypatch.setattr(percept, "forward", fake_forward)
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
     r = c.post("/percept/depth", files={"image": ("depth.png", b"PNG")})
     assert r.status_code == 200
     assert r.json()["depth_png_b64"] == "b64data"
-    assert seen == [("depth", b"PNG", "depth.png", {})]
-
+    assert seen[0][0] == "depth" and b"PNG" in seen[0][1]

@@ -291,29 +291,21 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
 # Separate endpoints for remote callers (2026-09-05) so they never compete with the
 # local models: /segment, /embed and /see_pose stay irisd on the Mac; /percept/segment,
 # /percept/embed, /percept/pose and /percept/depth go to a tailnet percept node or
-# fail (no node ready → 503 backend_down, never a quiet fallback to the Mac). Same
-# request and response shapes as the local routes, plain names (pose, not see_pose),
-# so a caller switches a URL prefix and nothing else. `image_path` is read here on
-# the Mac and shipped as bytes.
-async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str | None,
-                        data: dict) -> JSONResponse:
+# fail (no node ready → 503 backend_down, never a quiet fallback to the Mac).
+#
+# One route per model, and each is a pure relay of that model's own API (goodlux,
+# 2026-09-18): the caller's bytes go to the node as they arrived, the node's bytes come
+# back as they were sent, status and content-type included. This door declares no fields,
+# fills in no defaults and reads no files, so a caller can point the same request at a
+# node directly and get the same answer. The node's API is the contract; see
+# deploy/salad-percept/app.py for it.
+async def _percept_gaze(gaze: str, request: Request) -> Response:
     from . import percept
     if percept.spec() is None:
         return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
-    png: bytes | None = None
-    filename = "image.png"
-    if image is not None:
-        png = await image.read()
-        filename = image.filename or filename
-    elif image_path:
-        p = Path(image_path).expanduser()
-        if not p.is_file():
-            return JSONResponse(status_code=404, content={"detail": f"image_path not found: {p}"})
-        png, filename = p.read_bytes(), p.name
-    elif not (gaze == "embed" and data.get("text")):
-        return JSONResponse(status_code=400, content={"detail": "image (upload), image_path, or text required"})
-    data = {k: str(v) for k, v in data.items() if v is not None}
-    out = await asyncio.to_thread(percept.call, gaze, image=png, filename=filename, data=data)
+    body = await request.body()
+    ctype = request.headers.get("content-type", "application/octet-stream")
+    out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is None:
         snap = percept.snapshot()
         # 503 contract (nomia, 2026-08-29): `busy` = nodes are up but every queue for this
@@ -322,48 +314,36 @@ async def _percept_gaze(gaze: str, *, image: UploadFile | None, image_path: str 
         reason = "busy" if snap.get("ready") else "backend_down"
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})", reason=reason)
-    # The node's answer, unchanged. Provenance (model, precision, provider) is stamped
-    # by the node itself, so a caller gets the same fields with or without this door.
-    return JSONResponse(out)
+    status, content, out_ctype = out
+    return Response(content=content, status_code=status, media_type=out_ctype)
 
 
 @app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node")
-async def percept_segment(prompts: str = Form(..., description="comma-separated nouns to ground, e.g. woman,dog"),
-                          image: UploadFile | None = File(None),
-                          image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                          confidence: float = Form(0.4),
-                          polygon_verts: int = Form(16)):
-    """Same body as the local /segment: {"regions": [{prompt, score, bbox, area, polygon, verts}, …]}.
-    Runs on a Salad node, never on the Mac; 503 backend_down when no node is ready."""
-    return await _percept_gaze("segment", image=image, image_path=image_path,
-                               data={"prompts": prompts, "confidence": confidence, "polygon_verts": polygon_verts})
+async def percept_segment(request: Request):
+    """Relayed verbatim to the perception node's own POST /segment (multipart: image,
+    prompts, and whatever else that route takes). Its answer is returned unchanged."""
+    return await _percept_gaze("segment", request)
 
 
 @app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node")
-async def percept_embed(image: UploadFile | None = File(None),
-                        image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                        text: str | None = Form(None, description="text embedded JOINTLY with the image (one vector), or alone if no image")):
-    """{"vector": [2048 floats, unit-norm], "dim": 2048, "model", "precision", "provider"}.
-    image alone, text alone, or image + text as one joint vector (Qwen3-VL-Embedding-2B,
-    same vector space as the Mac). Forwarded to the Salad perception server unchanged."""
-    return await _percept_gaze("embed", image=image, image_path=image_path, data={"text": text})
+async def percept_embed(request: Request):
+    """Relayed verbatim to the perception node's own POST /embed. Its answer is
+    returned unchanged."""
+    return await _percept_gaze("embed", request)
 
 
 @app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from a Salad perception node")
-async def percept_pose(image: UploadFile | None = File(None),
-                       image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes"),
-                       with_keypoints: bool = Form(True)):
-    """Same body as the local /see_pose: {"skeleton_png_b64": …, "keypoints": [[[x,y,c]×133] per person]}."""
-    return await _percept_gaze("pose", image=image, image_path=image_path,
-                               data={"with_keypoints": "true" if with_keypoints else "false"})
+async def percept_pose(request: Request):
+    """Relayed verbatim to the perception node's own POST /pose. Its answer is
+    returned unchanged."""
+    return await _percept_gaze("pose", request)
 
 
-@app.post("/percept/depth", tags=["percept"], summary="Monocular depth estimation from a Salad perception node")
-async def percept_depth(image: UploadFile | None = File(None),
-                        image_path: str | None = Form(None, description="a path on this Mac; read here, shipped as bytes")):
-    """Monocular depth estimation via Depth Anything V2 Base.
-    Returns {"depth_png_b64": ..., "min": float, "max": float, "width": int, "height": int, "model", "precision", "provider"}."""
-    return await _percept_gaze("depth", image=image, image_path=image_path, data={})
+@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a Salad perception node")
+async def percept_depth(request: Request):
+    """Relayed verbatim to the perception node's own POST /depth. Its answer is
+    returned unchanged."""
+    return await _percept_gaze("depth", request)
 
 
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
