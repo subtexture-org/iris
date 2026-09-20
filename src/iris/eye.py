@@ -411,6 +411,44 @@ def _is_degenerate(text: str) -> bool:
     return False
 
 
+
+# ── compose on the Mac's Qwen caption server ─────────────────────────────────
+# The scene prompt decides the image, so it gets the biggest writer on the machine
+# (Qwen3.8-27B on :1219) rather than the small resident text model. Config: the same
+# `vlm.local` block the caption relay uses, so there is ONE place that says where the
+# local Qwen is. Silent when it is not running: compose falls back to the resident
+# model, which is the behaviour that existed before (goodlux, 2026-09-20).
+def _compose_via_qwen_spec():
+    from . import config
+    s = config.get("vlm", "local", default=None)
+    if not isinstance(s, dict) or not s.get("enabled"):
+        return None
+    return s
+
+
+def _compose_via_qwen(system: str, user: str, max_tokens: int) -> str:
+    """system+user → the model's text, over the OpenAI chat route. Raises on any
+    failure so compose()'s caller sees it rather than a silently worse prompt."""
+    import httpx
+    s = _compose_via_qwen_spec() or {}
+    url = str(s.get("url") or "http://127.0.0.1:1219").rstrip("/")
+    body = {
+        "model": "qwen/qwen3.8-27b",
+        "max_tokens": max_tokens,
+        # thinking OFF: compose wants the scene, not the reasoning that reached it.
+        "chat_template_kwargs": {"enable_thinking": False},
+        # the composer is a writer, not a sampler experiment: keep it close to the
+        # settings the resident path uses so swapping the model is the only change.
+        "temperature": 0.7, "top_p": 0.8,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+    }
+    r = httpx.post(f"{url}/v1/chat/completions", json=body,
+                   timeout=httpx.Timeout(connect=2.0, read=float(s.get("timeout_s", 300) or 300),
+                                         write=30.0, pool=5.0))
+    r.raise_for_status()
+    return (r.json()["choices"][0]["message"]["content"] or "").strip()
+
 def _strip_think(text: str) -> str:
     """Drop any thinking-model scaffolding from a generated prompt. Qwen3 is a
     thinking model; even with /no_think it sometimes emits a stray `<think>...`
@@ -1868,6 +1906,8 @@ class Eye:
             prompt = _lm_generate(model, tok, prompt=text,
                                   max_tokens=max_tokens, verbose=False,
                                   sampler=sampler, logits_processors=logits_processors)
+        elif _compose_via_qwen_spec() is not None:
+            prompt = _compose_via_qwen(self._COMPOSE_SYSTEM, compose_prompt, max_tokens)
         else:
             prompt = self.generate_text(compose_prompt, system=self._COMPOSE_SYSTEM,
                                         max_tokens=max_tokens)
@@ -1881,8 +1921,10 @@ class Eye:
         # unset sweep is for RENDER params; the composer's canvas stays authoritative here.)
         dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
         loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
+        model_used = compose_model or (
+            "qwen/qwen3.8-27b" if _compose_via_qwen_spec() is not None else self.text_model)
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
-                "compose_model": compose_model or self.text_model}
+                "compose_model": model_used}
 
     # ── compose2: the EXPERIMENT bench (Day 81) ───────────────────────────────
     #
