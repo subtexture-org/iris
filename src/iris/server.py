@@ -398,6 +398,16 @@ def _boot_load_models():
     boot. After this, /health `ready.*` is all-true and W4R3Z's warmup probe has
     something real to read. (The first-ever SAM3 cold-DOWNLOAD is still a one-time
     disk fetch; this only governs loading the on-disk checkpoint into MLX memory.)"""
+    # compose-only mode: serve the routes, load nothing. With the Mac's Qwen server
+    # holding ~29 GB there is no room for the MLX roster beside it, and /compose no
+    # longer needs it — it writes through Qwen. The gaze routes are then unserveable
+    # and say so on first use via the lazy guards (goodlux, 2026-09-20).
+    if config.get("models", "load_at_boot", default=True) is False:
+        print("  iris.boot: load_at_boot=false — NO models resident; /compose goes to "
+              "the local Qwen server, the gaze routes will fail until this is turned back on",
+              file=sys.stderr)
+        return
+
     e = eye()
     for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
                        ("sam3", e._load_sam3), ("text", e._load_text_llm)):

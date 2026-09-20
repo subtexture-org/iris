@@ -45,6 +45,14 @@ server:
 # made it, so every gaze runs on this process's main thread, one at a time — and now
 # blocks only other gazes, never a render. Reached ONLY via the door; nothing off-box
 # should address this port.
+# ── models: what the model server holds resident ───────────────────────────────
+# load_at_boot false = serve the routes but load NOTHING. The one case that wants it:
+# the Mac's Qwen caption server (vlm.local) is running and needs the whole machine, and
+# /compose writes through it anyway. The gaze routes (see/embed/segment/pose) cannot be
+# served in that state and will fail loudly on use. Default true.
+models:
+  load_at_boot: true
+
 mlx:
   host: "127.0.0.1"
   port: 1218
