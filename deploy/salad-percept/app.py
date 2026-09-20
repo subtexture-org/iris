@@ -62,7 +62,12 @@ _PROVENANCE = {
     "depth": {"model": DEPTH_MODEL, "precision": "fp16-cuda", "provider": PROVIDER},
 }
 EMBED_INSTRUCTION = "Represent the user's input."
-EMBED_MAX_LENGTH = 8192
+# The model's own documented limit (Qwen/Qwen3-VL-Embedding-2B: "Context Length: 32k").
+# This was 8192 from the first build on 2026-09-05 — a number nobody chose on evidence,
+# a quarter of what the model takes, and it truncated silently so a long text came back
+# as a vector for its first quarter with nothing said (goodlux caught it, 2026-09-20).
+# Anything longer than this is still cut, so the server now says so in its answer.
+EMBED_MAX_LENGTH = int(os.environ.get("EMBED_MAX_LENGTH", "32768"))
 # mlx_embeddings.models.qwen3_vl.processor: IMAGE_FACTOR = 32; these ride the image
 # content item exactly as the Mac sends them.
 IMAGE_FACTOR = 32
@@ -152,6 +157,10 @@ class _Qwen3VLForEmbedding:
             [conv], tokenize=True, return_dict=True, return_tensors="pt",
             add_generation_prompt=True, padding=True, truncation=True,
             max_length=EMBED_MAX_LENGTH)
+        # how many tokens the model actually saw, and whether anything was cut: a caller
+        # embedding a long document has no other way to find out.
+        self.last_tokens = int(batch["input_ids"].shape[1])
+        self.last_truncated = self.last_tokens >= EMBED_MAX_LENGTH
         batch = {k: (v.to("cuda") if hasattr(v, "to") else v) for k, v in batch.items()}
         with torch.inference_mode():
             hidden = self.model(**batch)                       # (1, T, D)
@@ -373,11 +382,15 @@ async def embed(image: Optional[UploadFile] = File(None),
             raise HTTPException(400, "image or text required")
         with _gaze("embed"):
             vec = model.embed({"text": text})
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
+        return ({"vector": vec.tolist(), "dim": int(vec.shape[0]),
+                 "input_tokens": model.last_tokens, "truncated": model.last_truncated}
+                | _PROVENANCE["embed"])
     async with _Upload(image) as p:
         with _gaze("embed"):
             vec = model.embed({"image": str(p), "text": text or None})
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _PROVENANCE["embed"]
+        return ({"vector": vec.tolist(), "dim": int(vec.shape[0]),
+                 "input_tokens": model.last_tokens, "truncated": model.last_truncated}
+                | _PROVENANCE["embed"])
 
 
 @app.post("/pose")
