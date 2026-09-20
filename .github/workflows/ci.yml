@@ -1,11 +1,18 @@
-# CI for iris. Same shape as the other repolex-ai Python repos (forx, git-lex): uv,
-# checkout, sync, compile, test. Added 2026-09-18 on goodlux's word.
+# CI for iris.
 #
-# The suite must run against the DEFAULT config: several tests read iris.yml through
-# the same lookup the server uses, so a developer's ~/.config/iris/iris.yml silently
-# changes the result — turning off the Phala fallback locally was enough to fail a
-# test that had nothing to do with the change. IRIS_CONFIG pins an empty override so
-# CI sees src/iris/iris.default.yml and nothing else.
+# `uv sync` cannot work here and never will: the package depends on MLX, which exists
+# only on Apple silicon, and on a SAM3 checkout that lives at an absolute path on one
+# Mac. A Linux runner resolves neither. The first run proved it, in 14 seconds.
+#
+# What CI can do is cover the part that is platform-independent and is where the bugs
+# have actually been: the HTTP front, the relays to the Salad nodes and to Phala, and
+# the config plumbing. MLX is lazy-imported inside functions, so those modules import
+# fine without it. The install list below is the service subset of pyproject's
+# dependencies — keep the two in step when either changes.
+#
+# IRIS_CONFIG points at an empty override so the suite reads src/iris/iris.default.yml
+# and nothing else. Without it the tests would read whatever iris.yml the machine
+# happens to have, which is how two of them became assertions about a developer's Mac.
 name: CI
 
 on:
@@ -17,7 +24,7 @@ on:
 
 jobs:
   check:
-    name: Build & Test
+    name: Service tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,16 +37,17 @@ jobs:
       - name: Set up Python
         run: uv python install 3.13
 
-      - name: Install dependencies
-        run: uv sync
+      - name: Install the service dependencies
+        run: |
+          uv venv
+          uv pip install "fastapi>=0.136,<0.138" "httpx>=0.28,<0.29" \
+                         pyyaml python-multipart pillow pytest
 
       - name: Byte-compile source
-        run: uv run python -m compileall src/
+        run: uv run --no-project python -m compileall -q src/
 
       - name: Run tests
         run: |
           echo "{}" > "${RUNNER_TEMP}/iris-empty.yml"
-          IRIS_CONFIG="${RUNNER_TEMP}/iris-empty.yml" uv run --with pytest pytest -q tests
-
-      - name: Build package
-        run: uv build
+          IRIS_CONFIG="${RUNNER_TEMP}/iris-empty.yml" PYTHONPATH=src \
+            uv run --no-project python -m pytest -q tests
