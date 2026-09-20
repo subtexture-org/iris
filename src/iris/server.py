@@ -62,7 +62,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Reques
 from fastapi.responses import JSONResponse, Response
 
 from . import config
-from .eye import Eye, SeePassError, RenderUnavailableError
+from .eye import Eye, ModelsOffError, SeePassError, RenderUnavailableError
 
 app = FastAPI(
     title="Iris",
@@ -505,6 +505,16 @@ def _eye_owned_tempfile(data: bytes, suffix: str = ".png"):
         p.unlink(missing_ok=True)
 
 
+# A gaze asked for while models.load_at_boot is false is not an error in the request
+# and not a crash: this server is holding nothing on purpose. 503 with the reason the
+# rest of the rig already speaks, so a caller backs off instead of retrying into a wall.
+@app.exception_handler(ModelsOffError)
+async def _models_off_handler(request: Request, exc: ModelsOffError):
+    return JSONResponse(status_code=503,
+                        content={"unavailable": "models", "reason": "backend_down",
+                                 "scope": "irisd", "detail": str(exc)})
+
+
 # ── routes ────────────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
@@ -528,6 +538,10 @@ def health():
             "embed": e._embed is not None,        # recall vectors
             "text": e._text_llm is not None,      # compose / generate_text
         },
+        # models_off says the readiness above will never become true on its own: this
+        # server is holding nothing on purpose and the gaze routes refuse. A warmup
+        # probe should stop waiting rather than read "not ready yet" forever.
+        "models_off": config.get("models", "load_at_boot", default=True) is False,
     }
 
 

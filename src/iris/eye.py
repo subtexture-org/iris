@@ -418,6 +418,28 @@ def _is_degenerate(text: str) -> bool:
 # `vlm.local` block the caption relay uses, so there is ONE place that says where the
 # local Qwen is. Silent when it is not running: compose falls back to the resident
 # model, which is the behaviour that existed before (goodlux, 2026-09-20).
+
+class ModelsOffError(RuntimeError):
+    """A gaze was asked for while models.load_at_boot is false.
+
+    The switch means the machine belongs to something else — the Mac's Qwen server
+    holding ~24 GB — so loading a 15 GB MLX roster beside it is not a fallback, it is
+    the failure. Skipping the eager load alone was not enough: the first gaze from a
+    caller pulled every model back in through the lazy guards and the Mac went to
+    29 GB of swap (goodlux, 2026-09-20). Refusing is the point."""
+
+
+def _models_off() -> bool:
+    from . import config
+    return config.get("models", "load_at_boot", default=True) is False
+
+
+def _refuse(kind: str):
+    raise ModelsOffError(
+        f"{kind} is unavailable: models.load_at_boot is false, so this server holds no "
+        f"MLX models. /compose still works (it writes through the local Qwen server). "
+        f"Set models.load_at_boot true and restart to serve gazes again.")
+
 def _compose_via_qwen_spec():
     from . import config
     s = config.get("vlm", "local", default=None)
@@ -564,6 +586,8 @@ class Eye:
 
     def _load_vl(self):
         if self._resident is None:
+            if _models_off():
+                _refuse("the resident VL (see/caption)")
             from mlx_vlm import load as _vl_load  # lazy: heavy import
             print(f"  iris: loading RESIDENT VL {self.model} ...", file=sys.stderr)
             self._resident = _vl_load(self.model)
@@ -1010,6 +1034,8 @@ class Eye:
     # ── gaze: EMBED (image|text → recall vector) ──────────────────────────────
     def _load_embed(self):
         if self._embed is None:
+            if _models_off():
+                _refuse("the embedding model")
             from mlx_embeddings.utils import load  # lazy: heavy import
             print(f"  iris: loading embed model {self.embed_model} ...",
                   file=sys.stderr)
@@ -1072,6 +1098,8 @@ class Eye:
     # ── gaze: SEGMENT (image + prompts → grounded regions) ────────────────────
     def _load_sam3(self):
         if self._sam3 is None:
+            if _models_off():
+                _refuse("SAM3 (segment)")
             from sam3.model_builder import build_sam3_image_model  # lazy: heavy
             # sam3_checkpoint is a HF REPO ID (e.g. "mlx-community/sam3-8bit"), so it
             # rides `hf_repo` — NOT `checkpoint_path`, which is a literal file PATH
@@ -1137,6 +1165,8 @@ class Eye:
             image = _Image.open(str(image_path)).convert("RGB")
             proc = Sam3Processor(model, confidence_threshold=confidence)
             state = proc.set_image(image)
+        except ModelsOffError:
+            raise                     # the server holds nothing on purpose — say so
         except RuntimeError as e:
             if "metal::malloc" in str(e) or "Resource limit" in str(e):
                 # GPU allocator exhausted inside the sam3 backbone — transient,
@@ -1311,6 +1341,8 @@ class Eye:
     # ── text LLM (MLX Qwen3.5-9B — the centralized rig) ───────────────────────
     def _load_text_llm(self):
         if self._text_llm is None:
+            if _models_off():
+                _refuse("the text LLM")
             from mlx_lm import load as _lm_load  # lazy: heavy import
             print(f"  iris: loading TEXT LLM {self.text_model} ...", file=sys.stderr)
             self._text_llm = _lm_load(self.text_model)
