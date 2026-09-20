@@ -339,18 +339,18 @@ def _fmt_snapshot(s: dict) -> str:
     lines = [
         f"Iris memory snapshot  ({s.get('iso')})",
         f"  hardware total:      {g('hw_total_gb')} GB",
-        f"  --- the eye (MLX unified mem, in-process truth) ---",
+        "  --- the eye (MLX unified mem, in-process truth) ---",
         f"  mlx active:          {g('mlx_active_gb')} GB   (the resident model footprint)",
         f"  mlx peak:            {g('mlx_peak_gb')} GB   (max since boot — catches inference spikes)",
         f"  mlx cache:           {g('mlx_cache_gb')} GB   (reclaimable pool)",
         f"  proc rss (ps):       {g('proc_rss_gb')} GB   (UNDER-reports MLX — for reference)",
-        f"  --- GPU buffer COUNT (the resource-limit meter — see module docstring) ---",
+        "  --- GPU buffer COUNT (the resource-limit meter — see module docstring) ---",
         f"  IOAccel regions:     {s.get('gpu_regions') if s.get('gpu_regions') is not None else 'n/a'}"
         f"   (proxy for live Metal buffers; watch the SLOPE, not the value)",
         f"  regions map:         {g('gpu_regions_gb')} GB",
         f"  buffer ceiling:      {s.get('gpu_buffer_cap') or 'n/a'}"
         f"   (live-buffer cap; exceeding it ABORTS the process)",
-        f"  --- the box ---",
+        "  --- the box ---",
         f"  system wired:        {g('sys_wired_gb')} GB",
         f"  system active:       {g('sys_active_gb')} GB",
         f"  system compressed:   {g('sys_compressed_gb')} GB",

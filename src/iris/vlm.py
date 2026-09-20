@@ -2,7 +2,8 @@
 
 Callers send standard OpenAI chat-completions JSON. Backends, in order (decision
 2026-09-17, goodlux):
-  1. the Mac's own MLX server (iris.vlm_local) when it is running — the primary captioner;
+  1. the Mac's own llama.cpp server (iris.vlm_local) when it is running — the primary
+     captioner;
   2. Salad 5090 nodes on the tailnet tagged `tag:vlm` — extra capacity, in-flight gated;
   3. Phala — last, when neither of the others can take the request.
 
@@ -28,7 +29,7 @@ from . import percept
 from . import phala
 # The tailnet read, the /healthz probe and the user:pass parse are the same for every
 # Salad node class; one copy lives in percept and this roster shares it.
-from .percept import _auth, _probe, _status  # noqa: F401 — looked up by name at call time
+from .percept import _auth, _probe, _status
 
 _guard = threading.Lock()
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error", "in_flight"}
@@ -37,7 +38,7 @@ _rr = 0                               # round-robin cursor across candidates
 _MAX_STALENESS_S = 180.0
 
 
-_local = {"in_flight": 0, "up": None}   # the Mac's own MLX server; up: last known, None = never tried
+_local = {"in_flight": 0, "up": None}   # the Mac's own llama.cpp server; up: last known, None = never tried
 
 
 class VLMUnavailableError(RuntimeError):
@@ -87,7 +88,7 @@ def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] 
         with _guard:
             _local["in_flight"] = max(0, _local["in_flight"] - 1)
     _set_local_up(True, "")
-    _log_answer("local-mlx", int((time.time() - t0) * 1000))
+    _log_answer("local", int((time.time() - t0) * 1000))
     return r.status_code, r.content, r.headers.get("content-type", "application/json"), {}
 
 
@@ -100,7 +101,7 @@ def _set_local_up(up: bool, why: str) -> None:
     with _guard:
         was, _local["up"] = _local["up"], up
     if was is not up:                                          # say it once per change
-        print(f"  iris.vlm: local-mlx {'up' if up else 'down (' + why + ')'}", file=sys.stderr)
+        print(f"  iris.vlm: local {'up' if up else 'down (' + why + ')'}", file=sys.stderr)
 
 
 def refresh(force: bool = False) -> None:

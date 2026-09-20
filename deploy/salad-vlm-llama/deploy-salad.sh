@@ -11,7 +11,7 @@
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
 #   GROUP_NAME         Default: vlm-h
 #   MEMORY_MB          Default: 32768 (48 GB found no 5090 host on Salad in 3 h at medium priority)
-#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-llama-v1.0
+#   IMAGE              Default: docker.io/goodlux/salad-forge:vlm-llama-v1.3
 #   REPLICAS           Default: 1
 #   PRIORITY           Default: low
 
@@ -25,9 +25,12 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 : "${TS_AUTHKEY:?}"
 : "${VLM_API_AUTH:?}"
 
-# Salad keeps the names of deleted groups reserved; roll to the next letter (vlm-b, ...).
+# Salad keeps the names of deleted groups reserved; roll to the next letter.
 GROUP_NAME="${GROUP_NAME:-vlm-h}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-llama-v1.0}"
+# v1.3 is the first tag that RUNS: v1.0 and v1.1 shipped without curl, v1.2 with a
+# curl whose libcurl had been left behind, and each restart-looped on the host
+# fetching weights. v1.3 self-checks its own tools at build (2026-09-19).
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:vlm-llama-v1.3}"
 REPLICAS="${REPLICAS:-1}"
 MEMORY_MB="${MEMORY_MB:-32768}"
 PRIORITY="${PRIORITY:-low}"

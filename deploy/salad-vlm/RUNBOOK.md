@@ -1,5 +1,12 @@
 # salad-vlm on SaladCloud — Qwen 3.8 27B FP8 on RTX 5090 (32 GB)
 
+> **RETIRED 2026-09-18 — captions run from `../salad-vlm-llama` now**, the same model
+> as Q6_K weights under llama.cpp. FP8 under vLLM takes 28.9 GiB of the card's 31.8 and
+> leaves a 2048-token window that must hold the image, the prompt AND the answer, so
+> long answers were cut off mid-JSON with no error. llama.cpp books the same 8-bit KV
+> cache at roughly a fifth the memory per token, which ends that. This directory and
+> its stopped group are kept for rollback; group and image names below are historical.
+
 Build, deploy and verify the `vlm-b` group: Qwen/Qwen3.8-27B-FP8 served by vLLM on an
 RTX 5090, reached over the tailnet (`tag:vlm`), relayed by the Iris web server's
 `/percept/vlm` (src/iris/vlm.py). Read arke/deploy/salad/RUNBOOK.md first — every trap

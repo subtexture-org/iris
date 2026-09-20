@@ -16,10 +16,13 @@ copia.config.json. The two paths it needs — the HY-Motion spike root and the f
 render url — read from there.
 
 BACKEND POLICY: mlx-FIRST, on-device, Apple-Silicon-opinionated. Qwen3.5-9B
-(mlx-vlm) drives see/watch-class captioning AND generate_text/compose (the Day-9
+(mlx-vlm) drives see/watch-class captioning AND generate_text (the Day-9
 centralized rig — one model for see + text); embed is Qwen3-VL-Embedding-2B (the
 embedding-head sibling); SAM3 (mlx) grounds segment; HY-Motion (own venv,
-subprocess) drives move.
+subprocess) drives move. ONE exception since 2026-09-18: compose writes its scene
+prompt through the Mac's local Qwen 27B server (vlm.local) when that is running —
+the prompt decides the image, so it gets the biggest writer on the box — and falls
+back to the resident text model when the port is silent.
 
 The four gazes are the *seeing*. In CoPIA there was a fifth verb (blink) that
 *recorded* — that lives in the consumer now, because recording is application-shaped.

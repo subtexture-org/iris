@@ -1140,7 +1140,6 @@ async def run(pkg: dict = Body(...)):
     # is the canonical (and only) wire field the Door sends.
     mode = pkg.get("mode")
     origin = pkg.get("origin")
-    soul_id = pkg.get("soul_id")
     # DUAL-READ (respec, 2026-07-11): render_payload (sdapi-native, opaque copia blob) WINS;
     # else the old flat render_opts. Normalized to the render_opts shape all four handlers +
     # _render() already consume — the ONE seam-delete point. See _render_opts_from_pkg.

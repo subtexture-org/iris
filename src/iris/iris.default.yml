@@ -40,19 +40,20 @@ server:
   log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
   log_keep:   2     # how many rotations to keep. Worst case on disk = max_mb*(keep+1)
 
+# --- models: what the MODEL process holds resident ---
+# load_at_boot false = serve the routes but load NOTHING. The one case that wants it:
+# the Mac's Qwen caption server (vlm.local) is running and needs the whole machine, and
+# /compose writes through it anyway. The gaze routes (see/embed/segment/pose) cannot be
+# served in that state and fail loudly on use — 503 backend_down naming this key, never
+# a quiet lazy load that puts the roster back beside the caption server. Default true.
+models:
+  load_at_boot: true
+
 # --- mlx: the MODEL process (irisd) ---
 # Owns eye.py and the ~25GB of weights. MLX binds its Metal stream to the thread that
 # made it, so every gaze runs on this process's main thread, one at a time — and now
 # blocks only other gazes, never a render. Reached ONLY via the door; nothing off-box
 # should address this port.
-# ── models: what the model server holds resident ───────────────────────────────
-# load_at_boot false = serve the routes but load NOTHING. The one case that wants it:
-# the Mac's Qwen caption server (vlm.local) is running and needs the whole machine, and
-# /compose writes through it anyway. The gaze routes (see/embed/segment/pose) cannot be
-# served in that state and will fail loudly on use. Default true.
-models:
-  load_at_boot: true
-
 mlx:
   host: "127.0.0.1"
   port: 1218
@@ -181,10 +182,12 @@ percept:
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
   max_queue: 2                                # per node per model: send only where the queue is under this
-# ── vlm: Qwen 3.8 27B FP8 on Salad RTX 5090 nodes (deploy/salad-vlm) ────────────
+# ── vlm: Qwen 3.8 27B Q6_K on llama.cpp, Salad RTX 5090 (deploy/salad-vlm-llama) ──
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
-# When enabled, dispatches chat-completions requests to ready 5090 nodes in native FP8.
+# When enabled, dispatches chat-completions requests to ready 5090 nodes.
 # If no 5090 node is ready, falls back to Phala if phala.enabled is true.
+# deploy/salad-vlm (vLLM, FP8 weights) is the retired predecessor: it left the card a
+# 2048-token window, which cut long answers off mid-JSON (goodlux, 2026-09-18).
 # The relay adds NOTHING in either direction — no headers, no fields. Request and answer
 # are standard OpenAI chat-completions, byte for byte, so a caller behaves identically
 # with or without Iris in the path (goodlux, 2026-09-18). Which backend answered shows

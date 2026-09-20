@@ -19,7 +19,11 @@ The first three hot: 9.2 GB used on the card, 16 s from process start (measured 
 /depth was added in c9bec1c). Image: ~17.5 GB (the runpod/pytorch base is most of it).
 `percept-v1.7` (2026-09-16) is the first image that carries /depth: the new app.py,
 nginx.conf and the Depth Anything V2 Base weights in the offline HF cache, layered on
-percept-v1.6 with crane. Group `percept-g` runs it; depth's card and boot cost are unmeasured.
+percept-v1.6 with crane; depth's card and boot cost are unmeasured. `percept-v1.8`
+(2026-09-20) is v1.7 + app.py only: the /embed input cap rose from 8192 tokens to the
+model's documented 32768 and every /embed answer now carries `input_tokens` and
+`truncated`, because the old cap cut anything past roughly 7,500 words and said
+nothing. `EMBED_MAX_LENGTH` overrides the cap without a rebuild.
 
 Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
 embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment
@@ -95,11 +99,13 @@ shows the roster and each ready node's per-model queue. The local `/segment`,
 `/embed`, `/see_pose` never use them (2026-09-05). No node ready → 503
 `backend_down`, never a fallback to the Mac. First caller: Pan.
 
-## Live state (2026-09-05 12:55Z)
+## Live state (2026-09-20)
 
-Group `percept-e`, image `percept-v1.5` (v1.3 + app.py + nginx allowlist: `/pose`,
-provenance stamped by the node), RTX 3060 12 GB only, US only, 24 GB RAM, 2 replicas,
-priority low. `percept-c` (v1.3) deleted 2026-09-05 after the roll. The quota is 10
+Group `percept-h`, image `percept-v1.8`, RTX 3060 12 GB only, 24 GB RAM, 1 replica,
+priority low. `percept-g` (v1.7) stopped the same day after the roll, kept for
+rollback. Measured on the 3060 after the roll: a 32,166-token text embeds whole in
+10.5 s, a longer one stops at exactly 32,768 and reports `truncated`; all four models
+plus a full-length embedding fit the 12 GB card. The quota is 10
 replicas across ALL groups (forge-3090 holds 8), so a roll goes: old group → 1 replica,
 new group at 1, verify, delete old, new group → 2. A fresh host pulls the 17.5 GB image in
 45–75 min; reallocating a "downloading" instance restarts that from zero, so leave it
@@ -114,6 +120,8 @@ listed. v1.4 renamed the route in app.py only and shipped a node whose /pose was
 
 - `curl http://<node>:8000/healthz` → `{"ok":true,"ready":{"pose":true,"sam3":true,"embed":true,"depth":true},"queue":{…}}`
 - `curl -u iris:<secret> -F image=@x.png -F prompts=woman http://<node>:8000/segment`
+- `curl -u iris:<secret> -F text=@long.txt http://<node>:8000/embed` → the vector plus
+  `input_tokens` and `truncated`; check `truncated` before trusting a long embedding
 - `curl -s localhost:1215/percept/health` → the node under `ready`, with its queues
 - `curl -F image=@x.png localhost:1215/percept/pose` — answered by the node, with
   `model`, `precision`, `provider` in the body; the local `/see_pose` is untouched.
