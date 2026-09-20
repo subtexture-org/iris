@@ -27,6 +27,25 @@ mkdir -p /var/log
 exec > >(tee -a /var/log/vlm.log) 2>&1
 echo "=== salad-vlm-llama boot $(date -u +%FT%TZ) ==="
 
+# ── 0. Every tool this script needs, named before anything else runs ─────────
+# A missing binary used to surface as one line 80 lines down — `curl: command not
+# found` — followed by a silent exit and a restart loop that looked like the host
+# dropping us. kaniko's redo snapshot mode had dropped curl out of the image
+# (2026-09-19). Check up front and say so.
+# `command -v` is not the test: a curl on PATH whose libcurl was missing passed it and
+# then died at the download. Each tool has to actually RUN.
+missing=""
+for c in nvidia-smi tailscale tailscaled nginx htpasswd curl; do
+    command -v "$c" >/dev/null 2>&1 || { missing="$missing $c(absent)"; continue; }
+done
+curl --version >/dev/null 2>&1 || missing="$missing curl(will-not-run)"
+nginx -v >/dev/null 2>&1 || missing="$missing nginx(will-not-run)"
+[ -x /app/llama/llama-server ] || missing="$missing /app/llama/llama-server"
+if [ -n "$missing" ]; then
+    echo "FATAL: the image is missing:$missing — rebuild it (see deploy/salad-vlm-llama/Dockerfile)"
+    exit 1
+fi
+
 # ── 1. VRAM & hardware verification ──────────────────────────────────────────
 nvidia-smi || { echo "FATAL: no GPU visible"; exit 1; }
 MIN_VRAM_MIB="${MIN_VRAM_MIB:-30000}"
@@ -91,7 +110,10 @@ fetch() {  # fetch <file>: resume-capable download, skipped when the size alread
     have=$(stat -c %s "${MODEL_DIR}/$f" 2>/dev/null || echo 0)
     if [ -n "$want" ] && [ "$have" = "$want" ]; then echo "weights: $f present (${have} bytes)"; return; fi
     echo "weights: fetching $f (${want:-?} bytes) $(date -u +%T)"
-    curl -fL --retry 5 --retry-delay 5 -C - -o "${MODEL_DIR}/$f" "$url"
+    if ! curl -fL --retry 5 --retry-delay 5 -C - -o "${MODEL_DIR}/$f" "$url"; then
+        echo "FATAL: could not fetch $f from $MODEL_REPO"
+        exit 1
+    fi
     echo "weights: $f done $(date -u +%T), $(stat -c %s "${MODEL_DIR}/$f") bytes"
 }
 fetch "$MMPROJ_FILE"

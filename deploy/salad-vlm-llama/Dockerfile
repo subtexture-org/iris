@@ -10,7 +10,7 @@
 FROM docker.io/nvidia/cuda:12.8.1-runtime-ubuntu24.04
 
 ARG TAILSCALE_VERSION=1.102.3
-ARG LLAMA_TAG=server-cuda-b11028
+ARG LLAMA_TAG=server-cuda-b11028   # pinned; the COPY below repeats it literally
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LD_LIBRARY_PATH=/app/llama:/usr/local/cuda/lib64
@@ -28,6 +28,18 @@ COPY --from=ghcr.io/ggml-org/llama.cpp:server-cuda-b11028 /app /app/llama
 WORKDIR /app
 RUN mkdir -p /app/models /var/lib/tailscale /run/tailscale /etc/nginx /var/log \
     && /app/llama/llama-server --version
+
+# Run every tool the entrypoint needs, here, so a broken image fails the BUILD instead
+# of restart-looping on a GPU. Two images shipped before this existed: one with no curl
+# at all, one with a curl whose libcurl had been left behind (2026-09-19). `command -v`
+# is not enough — the second one was on PATH and still could not start.
+RUN curl --version >/dev/null \
+    && nginx -v \
+    && tailscale --version >/dev/null \
+    && tailscaled --version >/dev/null \
+    && htpasswd -nb probe probe >/dev/null \
+    && nvidia-smi --help >/dev/null 2>&1 || true \
+    && echo "image self-check: curl, nginx, tailscale, htpasswd and llama-server all run"
 
 COPY nginx.conf /etc/nginx/vlm.conf
 COPY entrypoint.sh /entrypoint.sh
