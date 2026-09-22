@@ -12,7 +12,7 @@
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
 #   GROUP_NAME         Default: bonsai-a
 #   MEMORY_MB          Default: 16384
-#   IMAGE              Default: docker.io/goodlux/salad-forge:bonsai-v1.0
+#   IMAGE              Default: docker.io/goodlux/salad-forge:bonsai-v1.1
 #   REPLICAS           Default: 1
 #   PRIORITY           Default: low   ($0.053/h on the 3060 12 GB class, 2026-09-22)
 
@@ -28,7 +28,9 @@ DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 
 # Salad keeps the names of deleted groups reserved; roll to the next letter.
 GROUP_NAME="${GROUP_NAME:-bonsai-a}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:bonsai-v1.0}"
+# v1.0 shipped without libgssapi_krb5 (curl could not run); v1.1 is the first tag whose
+# tools were run INSIDE the pushed image before it left the build pod (2026-09-22).
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:bonsai-v1.1}"
 REPLICAS="${REPLICAS:-1}"
 MEMORY_MB="${MEMORY_MB:-16384}"
 PRIORITY="${PRIORITY:-low}"

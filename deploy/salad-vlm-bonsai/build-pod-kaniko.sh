@@ -5,7 +5,7 @@
 # Usage (the pod's docker-args does the first line BEFORE installing anything):
 #   dpkg-query -W -f='${binary:Package}\n' | sort > /workspace/base-pkgs.txt
 #   apt-get install curl ca-certificates; unpack the context to /workspace/ctx
-#   DOCKERHUB_USER=<u> DOCKERHUB_TOKEN=<t> IMAGE_TAG=goodlux/salad-forge:bonsai-v1.0 \
+#   DOCKERHUB_USER=<u> DOCKERHUB_TOKEN=<t> IMAGE_TAG=goodlux/salad-forge:bonsai-v1.1 \
 #     ./build-pod-kaniko.sh
 set -euo pipefail
 : "${DOCKERHUB_USER:?}"; : "${DOCKERHUB_TOKEN:?}"; : "${IMAGE_TAG:?}"
