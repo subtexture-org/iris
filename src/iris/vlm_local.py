@@ -12,9 +12,10 @@ copy is retired with this. llama-server takes the alias itself (--alias), honour
 reasoning_content, and its 8-bit KV cache costs ~34 KB/token on this model, so a
 32k window over a few slots is about 1 GB.
 
-Nothing starts or restarts this process: it is started by hand when the Mac should
-caption, and the relay simply finds the port silent when it is not running. Q6_K holds
-about 23 GB of unified memory plus the cache.
+`iris start` raises this process when vlm.local.enabled is true and `iris stop` takes
+it down (since 2026-09-22; before that it was hand-started and survived every stop,
+holding ~34 GB while the rest of the rig was gone). Nothing restarts it on a crash:
+the relay finds the port silent and moves on to the next backend.
 """
 from __future__ import annotations
 

@@ -506,6 +506,40 @@ def _ensure_irisd() -> None:
           f"(log: {_mlx._log_path()})", file=sys.stderr)
 
 
+def _vlm_local_port() -> int | None:
+    """The port of the Mac's own caption server, or None when vlm.local is disabled."""
+    from . import vlm, vlm_local
+    if vlm.local_spec() is None:
+        return None
+    return vlm_local.settings()["port"]
+
+
+def _ensure_vlm_local() -> None:
+    """Spawn the local llama-server (iris.vlm_local) detached if vlm.local is enabled
+    and nothing listens on its port. Since 2026-09-22 it is part of the rig: `iris
+    start` raises it and `iris stop` takes it down, so a restart does not leave
+    captions dead. Its output is appended to ~/.iris/vlm_local.log."""
+    import os
+    import subprocess
+    port = _vlm_local_port()
+    if port is None:
+        print("  iris.boot: vlm.local disabled — no llama-server to raise", file=sys.stderr)
+        return
+    pid = _mlx._listener_pid(port)
+    if pid is not None:
+        print(f"  iris.boot: llama-server already listening on :{port} (pid {pid})",
+              file=sys.stderr)
+        return
+    log = os.path.expanduser("~/.iris/vlm_local.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = [sys.executable, "-m", "iris.vlm_local"]
+    with open(log, "ab") as lf:
+        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    print(f"  iris.boot: llama-server not listening on :{port} — spawned "
+          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
+
+
 @app.on_event("startup")
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
@@ -522,6 +556,11 @@ def _boot():
         _ensure_irisd()
     except Exception as ex:
         print(f"  iris.boot: irisd ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_vlm_local()
+    except Exception as ex:
+        print(f"  iris.boot: llama-server ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -604,8 +643,17 @@ def _stop(*, door_only: bool = False) -> bool:
     # the one request that died.
     ok = _stop_port(_door_port(), "iris", 5)
     if door_only:
-        print("iris: --door-only — irisd and arke left running")
+        print("iris: --door-only — llama-server, irisd and arke left running")
         return ok
+    # The Mac's own caption server (llama-server on vlm.local.url, port 1219). It
+    # holds the Q6_K weights — about 34 GB — and until 2026-09-22 nothing stopped it:
+    # `iris stop` took the door, irisd and Arke down and left it resident. A caption
+    # in flight takes 10–15 s; 30 s to drain, then SIGKILL.
+    lp = _vlm_local_port()
+    if lp is not None:
+        ok = _stop_port(lp, "llama-server (vlm.local)", 30) and ok
+    else:
+        print("iris: vlm.local disabled — no llama-server to stop")
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
