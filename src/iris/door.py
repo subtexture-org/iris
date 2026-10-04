@@ -444,6 +444,29 @@ async def percept_vlm(request: Request):
     return resp
 
 
+@app.post("/percept/bonsai", tags=["percept"],
+          summary="Forward a chat-completions request to a Salad Bonsai 2 27B node unchanged",
+          openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+              "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
+async def percept_bonsai(request: Request):
+    """The same contract as /percept/vlm, answered only by Bonsai 2 27B (the ternary
+    Qwen3.8-27B on Salad RTX 3060 nodes, deploy/salad-vlm-bonsai): no local Qwen, no Q6_K
+    node, no Phala, so its captions can be set beside the Q6_K's (goodlux, 2026-10-04).
+    503 backend_down when no Bonsai node is ready."""
+    from . import vlm
+    body = await request.body()
+    try:
+        status, content, ctype, hdrs = await asyncio.to_thread(vlm.forward_bonsai, body)
+    except vlm.VLMUnavailableError as e:
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                            content={"unavailable": "bonsai", "reason": e.reason, "scope": "fleet",
+                                     "detail": str(e)[:300]})
+    resp = Response(content=content, status_code=status, media_type=ctype)
+    for k, v in hdrs.items():
+        resp.headers[k] = v
+    return resp
+
+
 async def _forward(path: str, request: Request):
     """Verbatim relay to irisd. Registered LAST so every explicit route above wins;
     /docs and /openapi.json are registered by FastAPI at construction and win too.
