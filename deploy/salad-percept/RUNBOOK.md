@@ -24,6 +24,10 @@ percept-v1.6 with crane; depth's card and boot cost are unmeasured. `percept-v1.
 model's documented 32768 and every /embed answer now carries `input_tokens` and
 `truncated`, because the old cap cut anything past roughly 7,500 words and said
 nothing. `EMBED_MAX_LENGTH` overrides the cap without a rebuild.
+`percept-v1.9` (2026-10-08) is v1.8 + app.py only, to meet Pan's perception contract
+(pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md): a model failure answers 500 and an
+undecodable image 422 on all four routes, where they used to answer 200 with an empty
+body that read as "found nothing"; /pose always sends `keypoints` (`[]` = nobody).
 
 Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
 embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment

@@ -245,9 +245,10 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
     The caller's whole request body (multipart, JSON, whatever the node's API takes) is
     relayed with its own content-type; the node's status, body and content-type come
     back untouched. Node selection is the same as `call`: round-robin start, least
-    loaded, a node that cannot be reached or 5xxs is marked down and the next is tried.
-    A 4xx is the request's fault, not the node's, so it is returned as-is rather than
-    replayed against the rest of the pool. None means no node could take it."""
+    loaded; a node that cannot be reached, drops out mid-call, or answers 502/503/504 is
+    marked down and the next is tried. A 4xx or a 500 is the node's answer about this
+    image, returned as-is rather than replayed against the rest of the pool. None means
+    no node could take it."""
     global _rr
     s = spec()
     if s is None:
@@ -273,10 +274,13 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
             _mark_down(url, f"{gaze}: {type(e).__name__}")
             print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next", file=sys.stderr)
             continue
-        if r.status_code >= 500:
+        if r.status_code in (502, 503, 504):
+            # the node's proxy is up but its app is not (or still loading): try the next
             _mark_down(url, f"{gaze}: HTTP {r.status_code}")
             print(f"  iris.percept: {url} {gaze} → HTTP {r.status_code}; trying next", file=sys.stderr)
             continue
+        # Everything else is the node's answer about THIS image, returned as it came: 200,
+        # 422 (cannot be decoded: stop asking), 500 (the model failed on it: ask later).
         return r.status_code, r.content, r.headers.get("content-type", "application/json")
     return None
 

@@ -236,3 +236,24 @@ def test_least_loaded_keeps_busy_nodes_and_sorts_them_last(monkeypatch):
             return {} if d is None else {"queue": {"sam3": d}}
     monkeypatch.setattr(httpx, "get", lambda url, timeout: R(url.removesuffix("/healthz")))
     assert percept._least_loaded(list(depth), "segment") == ["http://b:8000", "http://a:8000", "http://c:8000"]
+
+
+def test_forward_returns_a_nodes_500_and_422_but_moves_on_from_502(monkeypatch):
+    """500 = the model failed on this image (caller asks later), 422 = undecodable (caller
+    stops): both are the node's answer. 502/503/504 = the node itself is not serving."""
+    from iris import percept
+    import httpx
+    monkeypatch.setattr(percept, "spec", lambda: _spec())
+    monkeypatch.setattr(percept, "ready_urls", lambda: ["http://a:8000", "http://b:8000"])
+    monkeypatch.setattr(percept, "_least_loaded", lambda urls, gaze: urls)
+    monkeypatch.setattr(percept, "_url_alive", lambda url: True)
+    monkeypatch.setattr(percept, "_mark_down", lambda url, why: None)
+
+    class R:
+        def __init__(self, code): self.status_code, self.content, self.headers = code, b"{}", {}
+    for first, expect in ((500, ("a", 500)), (422, ("a", 422)), (502, ("b", 200))):
+        seen = []
+        monkeypatch.setattr(percept, "_rr", 0)                 # round-robin would start at b on later calls
+        monkeypatch.setattr(httpx, "post", lambda url, **kw: seen.append(url) or R(first if "a:" in url else 200))
+        status = percept.forward("pose", b"x", "multipart/form-data")[0]
+        assert (seen[-1].split("//")[1][0], status) == expect

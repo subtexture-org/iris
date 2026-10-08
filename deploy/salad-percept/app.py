@@ -6,6 +6,11 @@
     POST /depth     image=<file>                                            → {"depth_png_b64","min","max","width","height"}
     GET  /healthz                                                           → 200 once all four are hot, 503 before
 
+Errors (Pan's perception contract, pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md, since
+2026-10-08): 422 when the image cannot be decoded (the caller stops asking), 500 when a
+model fails on a readable image (ask again later), 503 while the models load. A 200 is
+always a real answer: never an empty body standing in for a failure.
+
 Bodies are what iris/server.py returns for the same gazes, plus three provenance
 fields on every answer — `model`, `precision`, `provider` — so a caller reading the
 answer knows which network, at what precision, on whose hardware produced it, whether
@@ -260,6 +265,20 @@ class _gaze:
             _queue[self.name] -= 1
 
 
+def _unreadable(gaze: str, e: Exception):
+    """The image itself cannot be decoded: 422, and the caller stops asking (Pan's
+    perception contract, pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md)."""
+    _log(f"{gaze}: image unreadable ({type(e).__name__}: {str(e)[:160]})")
+    return HTTPException(422, f"{gaze}: image could not be decoded ({type(e).__name__})")
+
+
+def _failed(gaze: str, e: Exception):
+    """The model failed on a readable image: 500, and the caller asks again later. Never
+    a 200 that looks like 'found nothing' (it used to be, until 2026-10-08)."""
+    _log(f"{gaze}: failed ({type(e).__name__}: {str(e)[:160]})")
+    return HTTPException(500, f"{gaze}: model failed ({type(e).__name__})")
+
+
 def _require(name: str):
     if not _ready[name]:
         detail = _boot_error or f"{name} still loading"
@@ -336,12 +355,14 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
     autocast = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     try:
         image = Image.open(str(path)).convert("RGB")
+    except Exception as e:                                     # noqa: BLE001
+        raise _unreadable("segment", e)
+    try:
         proc = Sam3Processor(model, confidence_threshold=confidence)
         with torch.inference_mode(), autocast:
             state = proc.set_image(image)
     except Exception as e:                                     # noqa: BLE001
-        _log(f"segment: setup failed ({type(e).__name__}: {str(e)[:160]})")
-        return []
+        raise _failed("segment", e)
     for prompt in prompts:
         try:
             with torch.inference_mode(), autocast:
@@ -351,8 +372,8 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
                 boxes = _np(state["boxes"])
                 scores = _np(state["scores"])
         except Exception as e:                                 # noqa: BLE001
-            _log(f"segment: prompt {prompt!r} failed ({type(e).__name__}: {str(e)[:120]})")
-            continue
+            # one noun failing must not pass for "that noun found nothing"
+            raise _failed(f"segment {prompt!r}", e)
         for i in range(len(masks)):
             m = masks[i]
             if m.ndim == 3:
@@ -386,8 +407,17 @@ async def embed(image: Optional[UploadFile] = File(None),
                  "input_tokens": model.last_tokens, "truncated": model.last_truncated}
                 | _PROVENANCE["embed"])
     async with _Upload(image) as p:
+        try:
+            from PIL import Image
+            with Image.open(str(p)) as im:
+                im.verify()
+        except Exception as e:                                 # noqa: BLE001
+            raise _unreadable("embed", e)
         with _gaze("embed"):
-            vec = model.embed({"image": str(p), "text": text or None})
+            try:
+                vec = model.embed({"image": str(p), "text": text or None})
+            except Exception as e:                             # noqa: BLE001
+                raise _failed("embed", e)
         return ({"vector": vec.tolist(), "dim": int(vec.shape[0]),
                  "input_tokens": model.last_tokens, "truncated": model.last_truncated}
                 | _PROVENANCE["embed"])
@@ -403,19 +433,18 @@ async def pose(image: Optional[UploadFile] = File(None),
 
 
 def _pose(model, path: Path, with_keypoints: bool) -> dict:
-    """Verbatim contract of iris.eye.Eye._see_pose_rtmw: skeleton PNG on black +
-    one [[x,y,c],…] list per person (133 COCO-WholeBody joints). {} on failure."""
+    """Skeleton PNG on black + one [[x,y,c],…] list per person (133 COCO-WholeBody
+    joints); `keypoints` is [] when nobody is in the image. 422 when the image cannot
+    be decoded, 500 when the model fails."""
     import cv2
     from rtmlib import draw_skeleton
+    img = cv2.imread(str(path))
+    if img is None:
+        raise _unreadable("pose", ValueError("cv2.imread returned nothing"))
     try:
-        img = cv2.imread(str(path))
-        if img is None:
-            _log(f"pose: cv2 could not read {path}")
-            return {}
         keypoints, scores = model(img)
     except Exception as e:                                     # noqa: BLE001
-        _log(f"pose: rtmw failed ({type(e).__name__}: {str(e)[:160]})")
-        return {}
+        raise _failed("pose", e)
     result: dict = {}
     try:
         canvas = np.zeros_like(img)
@@ -430,8 +459,7 @@ def _pose(model, path: Path, with_keypoints: bool) -> dict:
         for person_kpts, person_scores in zip(keypoints, scores):
             poses.append([[float(x), float(y), float(c)]
                           for (x, y), c in zip(person_kpts, person_scores)])
-        if poses:
-            result["keypoints"] = poses
+        result["keypoints"] = poses                            # [] = nobody, per the contract
     return result
 
 
@@ -452,6 +480,9 @@ def _depth(model_tuple, path: Path) -> dict:
     processor, model = model_tuple
     try:
         raw_image = Image.open(str(path)).convert("RGB")
+    except Exception as e:                                     # noqa: BLE001
+        raise _unreadable("depth", e)
+    try:
         inputs = processor(images=raw_image, return_tensors="pt")
         inputs = {k: v.to(model.device) for k, v in inputs.items()}
         if model.dtype == torch.float16:
@@ -468,7 +499,9 @@ def _depth(model_tuple, path: Path) -> dict:
         norm = (depth_np - d_min) / (d_max - d_min + 1e-8)
         depth_u8 = (norm * 255.0).astype(np.uint8)
         ok, buf = cv2.imencode(".png", depth_u8)
-        depth_b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok else ""
+        if not ok:
+            raise RuntimeError("cv2.imencode could not write the depth PNG")
+        depth_b64 = base64.b64encode(buf.tobytes()).decode("ascii")
         return {
             "depth_png_b64": depth_b64,
             "min": round(d_min, 4),
@@ -477,6 +510,5 @@ def _depth(model_tuple, path: Path) -> dict:
             "height": raw_image.height,
         }
     except Exception as e:                                     # noqa: BLE001
-        _log(f"depth: estimation failed ({type(e).__name__}: {str(e)[:160]})")
-        return {}
+        raise _failed("depth", e)
 
