@@ -177,10 +177,10 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     # percept route with no node: 503 backend_down, NOT a fallback to irisd
     r = c.post("/percept/embed", data={"text": "hello"})
     assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
-    # nodes ready but every queue full (forward → None while snapshot lists a ready node): 503 busy
+    # never `busy`: a busy node queues; forward → None only when every ready node failed
     monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": ["percept-1"], "nodes": {}, "age_s": 1.0})
     r = c.post("/percept/embed", data={"text": "hello"})
-    assert r.status_code == 503 and r.json()["reason"] == "busy"
+    assert r.status_code == 503 and r.json()["reason"] == "backend_down"
 
 
 def test_percept_route_returns_the_nodes_status_and_bytes_verbatim(monkeypatch):
@@ -221,3 +221,18 @@ def test_percept_depth_route_forwards_to_node(monkeypatch):
     assert r.status_code == 200
     assert r.json()["depth_png_b64"] == "b64data"
     assert seen[0][0] == "depth" and b"PNG" in seen[0][1]
+
+
+def test_least_loaded_keeps_busy_nodes_and_sorts_them_last(monkeypatch):
+    """A busy node is still a candidate (it queues the gaze); shortest queue goes first."""
+    from iris import percept
+    import httpx
+    depth = {"http://a:8000": 5, "http://b:8000": 0, "http://c:8000": None}
+
+    class R:
+        def __init__(self, url): self.url = url; self.status_code = 200
+        def json(self):
+            d = depth[self.url]
+            return {} if d is None else {"queue": {"sam3": d}}
+    monkeypatch.setattr(httpx, "get", lambda url, timeout: R(url.removesuffix("/healthz")))
+    assert percept._least_loaded(list(depth), "segment") == ["http://b:8000", "http://a:8000", "http://c:8000"]

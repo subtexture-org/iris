@@ -3,10 +3,15 @@
 Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the one caption model across the stack
 since 2026-10-08 (goodlux: as good as or better than the Q6_K it replaces, and much
 faster on the Mac). Callers send standard OpenAI chat-completions JSON. Backends, in order:
-  1. the Mac's own llama.cpp server (iris.vlm_local) while it has a free slot;
-  2. Salad RTX 3060 nodes on the tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai,
-     group bonsai-a) — the overflow, in-flight gated;
-  3. Phala — only when fallback_to_phala is true (it serves a different model).
+  the Mac's own llama.cpp server (iris.vlm_local) and the Salad RTX 3060 nodes on the
+  tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai, group bonsai-a), each request to
+  whichever is least busy for its size (in flight ÷ slots; the Mac wins a tie);
+  Phala only when neither is running and fallback_to_phala is true (another model).
+
+Nothing is refused for being busy (goodlux, 2026-10-08: Pan calls Iris like any model
+API server, and does not size itself to the fleet). Every request is forwarded; a
+server with all slots taken queues it in its own memory and runs it when a slot frees.
+Iris keeps no line of its own and writes nothing. 503 means no caption server is running.
 
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
@@ -64,13 +69,10 @@ def local_spec() -> dict | None:
 
 
 def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] | None:
-    """One attempt at the Mac's own server. None = not running, full, or it failed
-    mid-call; the caller moves on to the next backend."""
+    """One attempt at the Mac's own server. None = not running, or it failed mid-call;
+    the caller moves on to the next backend."""
     url = str(ls.get("url") or "http://127.0.0.1:1219").rstrip("/")
-    cap = int(ls.get("max_in_flight", 1) or 1)
     with _guard:
-        if _local["in_flight"] >= cap:
-            return None
         _local["in_flight"] += 1
     t0 = time.time()
     try:
@@ -161,62 +163,54 @@ def _mark_down(name: str, why: str) -> None:
             _nodes[name]["error"] = why
 
 
-def _candidate_nodes(max_in_flight: int) -> list[tuple[str, str]]:
-    """Returns [(name, url), ...] ordered by least in-flight under max_in_flight."""
+def _candidate_nodes() -> list[tuple[int, str, str]]:
+    """The ready Salad nodes as [(in_flight, name, url), ...], least busy first; ties
+    keep a round-robin order so two callers do not pile onto the same card."""
     global _rr
     refresh()
     with _guard:
-        ready = [(name, p["url"], p.get("in_flight", 0)) for name, p in _nodes.items() if p["ready"]]
+        ready = [(p.get("in_flight", 0), name, p["url"]) for name, p in _nodes.items() if p["ready"]]
         if not ready:
             return []
         start = _rr % len(ready)
         _rr += 1
         ordered = ready[start:] + ready[:start]
-        under_cap = [(inflight, name, url) for name, url, inflight in ordered if inflight < max_in_flight]
-        under_cap.sort(key=lambda x: x[0])
-        return [(name, url) for _, name, url in under_cap]
+    return sorted(ordered, key=lambda x: x[0])
 
 
 def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
-    """Forward a chat-completions request: the Mac's own server, then Salad nodes, then Phala.
+    """Forward a chat-completions request to the least busy caption server, Mac or Salad;
+    Phala only when neither is running.
 
     Returns:
         (status_code, content_bytes, content_type, response_headers)
     """
-    ls = local_spec()
-    if ls is not None:
-        answered = _try_local(ls, body)
-        if answered is not None:
-            return answered
-    s = spec()
+    ls, s = local_spec(), spec()
+    # Every backend, ordered by how full it is for its size (in flight ÷ slots); the Mac wins a tie.
+    order: list[tuple[float, int, str, str | None]] = []
+    if ls is not None:                     # tried even when last seen down: a refused localhost connect costs nothing
+        order.append((_local["in_flight"] / max(1, int(ls.get("max_in_flight", 4) or 4)), 0, "local", None))
     if s is not None:
-        max_in_flight = int(s.get("max_in_flight", 2) or 2)
-        candidates = _candidate_nodes(max_in_flight)
-        auth = _auth(s)
-        timeout = float(s.get("timeout_s", 180) or 180)
+        slots = max(1, int(s.get("max_in_flight", 2) or 2))
+        order += [(inflight / slots, 1, name, url) for inflight, name, url in _candidate_nodes()]
+    order.sort(key=lambda x: (x[0], x[1]))
 
-        answered = _try_nodes(candidates, body, auth, timeout)
+    for _, _, name, url in order:
+        if url is None:
+            answered = _try_local(ls, body)
+        else:
+            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
         if answered is not None:
             return answered
 
-        # If candidates were full but nodes exist and are ready:
-        with _guard:
-            ready_count = sum(1 for p in _nodes.values() if p["ready"])
-        if ready_count > 0 and not candidates and not s.get("fallback_to_phala", True):
-            raise VLMUnavailableError(f"all {ready_count} vlm node(s) at max capacity", reason="busy")
-
-    # Fallback to Phala if enabled
-    fallback_allowed = (s is None) or bool(s.get("fallback_to_phala", True))
-    if fallback_allowed and phala.spec() is not None:
+    if (s is None or bool(s.get("fallback_to_phala", True))) and phala.spec() is not None:
         t0 = time.time()
         status, content, ctype = phala.forward(body)
-        latency_ms = int((time.time() - t0) * 1000)
-        _log_answer("phala", latency_ms)
+        _log_answer("phala", int((time.time() - t0) * 1000))
         return status, content, ctype, {}
 
-    snap = snapshot()
-    reason = "busy" if snap.get("ready") else "backend_down"
-    raise VLMUnavailableError("no vlm node ready and phala fallback unavailable", reason=reason)
+    raise VLMUnavailableError("no caption server is running (the Mac's llama-server and every "
+                              "Salad tag:vlm node are down) and the Phala fallback is off")
 
 
 def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: float

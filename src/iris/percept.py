@@ -11,9 +11,10 @@ Nothing is parsed, defaulted or renamed in either direction, so a caller talks t
 node's own API whether or not this door is in the path (goodlux, 2026-09-18).
 
 `call` builds a multipart body from parts and returns parsed JSON; it is for callers
-INSIDE this process, never for a route. The node's answer comes back unchanged. None means no node could take the gaze — none
-ready, every candidate's queue full, or every ready node failed — and the door answers
-503 (reason busy when nodes are up but full, backend_down when none is up). There is
+INSIDE this process, never for a route. The node's answer comes back unchanged. Nothing
+is refused for being busy: a gaze goes to the node with the shortest queue for its model
+and waits there. None means no node could take it — none ready, or every ready node
+failed — and the door answers 503 backend_down. There is
 no fallback to the Mac: the local routes never use these nodes, and these routes never
 use irisd.
 
@@ -31,7 +32,6 @@ Config (iris.yml):
       api_auth: "user:pass"          # == PERCEPT_API_AUTH on the Salad group
       timeout_s: 120                 # one gaze, one node
       refresh_s: 20                  # how stale the node list may be
-      max_queue: 2                   # per node per model: send only where the queue is under this
 """
 from __future__ import annotations
 
@@ -165,11 +165,12 @@ def _mark_down(url: str, why: str) -> None:
 _MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose", "depth": "depth"}
 
 
-def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:
-    """The candidates whose queue for this gaze's model is under max_queue, least
-    loaded first (ties keep round-robin order). A node whose /healthz does not answer
-    in 2 s is not a candidate this time; one that reports no queue at all is treated
-    as full."""
+def _least_loaded(urls: list[str], gaze: str) -> list[str]:
+    """Every answering candidate, shortest queue for this gaze's model first (ties keep
+    round-robin order). Nothing is left out for being busy (goodlux, 2026-10-08): the
+    node queues the gaze on its own model lock and runs it when the model frees, so the
+    caller only ever waits. A node whose /healthz does not answer in 2 s is not a
+    candidate this time; one that reports no queue sorts last."""
     model = _MODEL_FOR.get(gaze, gaze)
     scored: list[tuple[int, int, str]] = []
     for i, url in enumerate(urls):
@@ -181,11 +182,10 @@ def _least_loaded(urls: list[str], gaze: str, max_queue: int) -> list[str]:
         except (httpx.HTTPError, ValueError):
             continue                                   # not answering: not a candidate now
         if "queue" not in body:
-            depth = max_queue                          # a v1.1 node reports no queue: assume full
+            depth = 1 << 30                            # a v1.1 node reports no queue: try it last
         else:
             depth = int((body.get("queue") or {}).get(model, 0))
-        if depth < max_queue:
-            scored.append((depth, i, url))
+        scored.append((depth, i, url))
     scored.sort()
     return [u for _, _, u in scored]
 
@@ -218,7 +218,7 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
         start = _rr % len(urls)
         _rr += 1
     order = urls[start:] + urls[:start]
-    order = _least_loaded(order, gaze, int(s.get("max_queue", 2) or 2))
+    order = _least_loaded(order, gaze)
     if not order:
         return None
     timeout = float(s.get("timeout_s", 120) or 120)
@@ -259,10 +259,8 @@ def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
         _rr += 1
     order = urls[start:] + urls[:start]
     # Ask each candidate how deep its queue is for THIS model (one 2 s GET) and send
-    # only where it is under `max_queue`; a saturated card must not silently double
-    # every caller's latency. Every node busier than that → None → the door's 503 busy.
-    max_queue = int(s.get("max_queue", 2) or 2)
-    order = _least_loaded(order, gaze, max_queue)
+    # to the shortest; a busy node queues the gaze rather than refusing it.
+    order = _least_loaded(order, gaze)
     if not order:
         return None
     timeout = float(s.get("timeout_s", 120) or 120)

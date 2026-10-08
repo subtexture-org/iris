@@ -47,7 +47,7 @@ def test_salad_vlm_forward_sends_exact_bytes_and_stamps_headers(monkeypatch):
     monkeypatch.setattr(
         vlm,
         "_candidate_nodes",
-        lambda max_in_flight: [("salad-vlm-01", "http://100.64.0.50:8000")],
+        lambda: [(0, "salad-vlm-01", "http://100.64.0.50:8000")],
     )
 
     posted = []
@@ -78,7 +78,7 @@ def test_salad_vlm_falls_back_to_phala_when_fleet_dark(monkeypatch):
     from iris import vlm, phala
 
     monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(fallback_to_phala=True))
-    monkeypatch.setattr(vlm, "_candidate_nodes", lambda max_in_flight: [])
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda: [])
     monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
 
     phala_reply = b'{"choices":[{"message":{"content":"Phala answer"}}]}'
@@ -96,7 +96,7 @@ def test_salad_vlm_raises_when_no_backend_and_no_fallback(monkeypatch):
     from iris import vlm, phala
 
     monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(fallback_to_phala=False))
-    monkeypatch.setattr(vlm, "_candidate_nodes", lambda max_in_flight: [])
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda: [])
     monkeypatch.setattr(vlm, "snapshot", lambda: {"ready": []})
     monkeypatch.setattr(phala, "spec", lambda: None)
 
@@ -162,8 +162,9 @@ def test_local_mlx_is_tried_first_and_gets_the_exact_bytes(monkeypatch):
         return R()
 
     monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
-    monkeypatch.setattr(vlm, "spec", lambda: (_ for _ in ()).throw(AssertionError("salad must not be consulted")))
-    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec())
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda: [(0, "salad-vlm-01", "http://100.64.0.50:8000")])
+    monkeypatch.setattr(httpx, "post", fake_post)          # both idle: the Mac wins the tie
     body = b'{"model":"qwen/qwen3.8-27b","messages":[]}'
     status, content, ctype, hdrs = vlm.forward(body)
     assert status == 200 and content == R.content
@@ -189,17 +190,33 @@ def test_local_mlx_not_running_falls_through_to_the_next_backend(monkeypatch):
     assert vlm.snapshot()["local"]["up"] is False
 
 
-def test_local_mlx_busy_spills_without_calling_it(monkeypatch):
+def test_busy_mac_sends_the_next_caption_to_the_least_busy_salad_node(monkeypatch):
+    import httpx
+    from iris import vlm
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec(max_in_flight=4))
+    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(max_in_flight=2))
+    monkeypatch.setitem(vlm._local, "in_flight", 4)                          # Mac 4/4
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda: [(1, "salad-vlm-01", "http://s1:8000")])   # Salad 1/2
+    posted = []
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append(url) or _MockResponse(200, b"{}"))
+    vlm.forward(b"{}")
+    assert posted == ["http://s1:8000/v1/chat/completions"]
+
+
+def test_everything_busy_still_forwards_never_503(monkeypatch):
+    """Pan calls Iris like any model API: a full fleet queues the request on the least
+    busy server instead of refusing it."""
     import httpx
     from iris import vlm, phala
-    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
-    monkeypatch.setattr(vlm, "spec", lambda: None)
-    monkeypatch.setitem(vlm._local, "in_flight", 1)
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local is full")))
-    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
-    monkeypatch.setattr(phala, "forward", lambda body: (200, b"{}", "application/json"))
-    assert vlm.forward(b"{}")[3] == {}
-
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec(max_in_flight=4))
+    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(max_in_flight=2, fallback_to_phala=False))
+    monkeypatch.setitem(vlm._local, "in_flight", 9)                          # Mac 9/4
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda: [(3, "salad-vlm-01", "http://s1:8000")])   # Salad 3/2
+    monkeypatch.setattr(phala, "spec", lambda: None)
+    posted = []
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append(url) or _MockResponse(200, b"{}"))
+    assert vlm.forward(b"{}")[0] == 200
+    assert posted == ["http://s1:8000/v1/chat/completions"]                  # 1.5 < 2.25: Salad is less busy
 
 def test_vlm_local_builds_the_same_llama_server_line_as_salad():
     from iris import vlm_local

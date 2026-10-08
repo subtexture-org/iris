@@ -181,7 +181,6 @@ percept:
   api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
-  max_queue: 2                                # per node per model: send only where the queue is under this
 # ── vlm: Qwen 3.8 27B Q6_K on llama.cpp, Salad RTX 5090 (deploy/salad-vlm-llama) ──
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
 # When enabled, dispatches chat-completions requests to ready 5090 nodes.
@@ -198,30 +197,31 @@ vlm:
   port: 8000
   bin: "/opt/homebrew/bin/tailscale"
   api_auth: ""                                # user:pass == VLM_API_AUTH on the Salad group
-  timeout_s: 180
+  timeout_s: 300                              # the node's own nginx gives up at 300 s too
   refresh_s: 15
-  max_in_flight: 2                            # max concurrent requests per node
+  max_in_flight: 2                            # slots per node (its -np): a weight for picking the least busy, never a refusal
   fallback_to_phala: true
-  # local: the Mac's own caption server (src/iris/vlm_local.py = llama-server on Metal
-  # with the SAME GGUF, window and sampling defaults as deploy/salad-vlm-llama), tried
-  # FIRST when enabled. Nothing starts it: run `.venv/bin/python -m iris.vlm_local` when
-  # the Mac should caption (about 23 GB for Q6_K); while it is not running the relay
-  # finds the port silent in a millisecond and goes on to Salad, then Phala.
+  # local: the Mac's own caption server (src/iris/vlm_local.py = PrismML's llama-server on
+  # Metal serving Bonsai 2 27B, the same model as deploy/salad-vlm-bonsai). `iris start`
+  # raises it and `iris stop` takes it down when enabled; while it is not running the
+  # relay finds the port silent in a millisecond and uses Salad alone.
   local:
     enabled: false
     url: "http://127.0.0.1:1219"
-    bin: "/opt/homebrew/bin/llama-server"     # brew install llama.cpp
-    model_dir: "~/models/qwen3.8-27b-gguf"    # from unsloth/Qwen3.8-27B-GGUF
-    model_file: "Qwen3.8-27B-UD-Q6_K.gguf"
-    mmproj_file: "mmproj-F16.gguf"
-    ctx_size: 262144                          # the model's full native window, one request at a time
-    parallel: 1                               # 262144 x 1: the KV cache is ~9 GB at q8_0
+    bin: "~/opt/llama-prism/llama-prism-b10754-2459f68/llama-server"   # PrismML-Eng/llama.cpp release, macOS arm64
+    model_dir: "~/models/ternary-bonsai-2-27b-gguf"   # from prism-ml/Ternary-Bonsai-2-27B-gguf
+    model_file: "Ternary-Bonsai-2-27B-PQ2_0.gguf"
+    mmproj_file: "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
+    alias: "prism-ml/ternary-bonsai-2-27b"
+    reasoning_effort: "medium"                # the template's default (xhigh) thinks through a whole answer
+    ctx_size: 40960
+    parallel: 4                               # 4 slots x 10240 tokens
     kv_type: "q8_0"
     image_max_tokens: 1024                    # about one megapixel per image
     temp: 0.6
     min_p: 0.05
     repeat_penalty: 1.05
-    max_in_flight: 1                          # relay side: match `parallel`
+    max_in_flight: 4                          # relay side: match `parallel` (a weight, never a refusal)
     timeout_s: 300
 
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──

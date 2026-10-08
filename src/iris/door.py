@@ -322,12 +322,10 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
     out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is None:
         snap = percept.snapshot()
-        # 503 contract (nomia, 2026-08-29): `busy` = nodes are up but every queue for this
-        # model is at percept.max_queue — retry in seconds; `backend_down` = no node is
-        # ready at all. Pan holds an image 10 min on backend_down, so the two must differ.
-        reason = "busy" if snap.get("ready") else "backend_down"
+        # Never `busy` since 2026-10-08 (goodlux): a busy node queues the gaze, so the
+        # only 503 here is no node ready, or every ready node failing the call.
         return _unavailable(503, f"no percept node could take {gaze} "
-                                 f"(ready: {snap.get('ready') or []})", reason=reason)
+                                 f"(ready: {snap.get('ready') or []})", reason="backend_down")
     status, content, out_ctype = out
     return Response(content=content, status_code=status, media_type=out_ctype)
 
