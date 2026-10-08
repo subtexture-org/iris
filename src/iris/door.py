@@ -538,6 +538,17 @@ def _ensure_vlm_local() -> None:
           f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
+def _warm_rosters() -> None:
+    from . import percept, vlm
+    for name, mod in (("vlm", vlm), ("percept", percept)):
+        try:
+            if mod.spec() is not None:
+                mod.refresh(force=True)
+        except Exception as ex:                       # noqa: BLE001
+            print(f"  iris.boot: {name} roster warm skipped ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
 @app.on_event("startup")
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
@@ -545,6 +556,9 @@ def _boot():
     Every step best-effort — the door serves the moment it binds. Then the alarm
     thread watches both siblings for the life of the door — and only shouts."""
     threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
+    # Learn the Salad rosters now, not on the first request: a burst arriving right after
+    # a restart otherwise finds them empty and all of it lands on the Mac (seen 2026-10-08).
+    threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
     try:
         _mlx._ensure_arke()
     except Exception as ex:
