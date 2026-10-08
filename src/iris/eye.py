@@ -458,7 +458,7 @@ def _compose_via_qwen(system: str, user: str, max_tokens: int) -> str:
     s = _compose_via_qwen_spec() or {}
     url = str(s.get("url") or "http://127.0.0.1:1219").rstrip("/")
     body = {
-        "model": "qwen/qwen3.8-27b",
+        "model": "prism-ml/ternary-bonsai-2-27b",
         "max_tokens": max_tokens,
         # thinking OFF: compose wants the scene, not the reasoning that reached it.
         "chat_template_kwargs": {"enable_thinking": False},

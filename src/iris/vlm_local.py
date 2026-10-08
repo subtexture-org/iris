@@ -1,7 +1,7 @@
-"""vlm_local — the Mac's own caption server: llama.cpp's llama-server on Metal with the
-SAME weights, window and sampling defaults as the Salad caption nodes
-(deploy/salad-vlm-llama), answering to the model name every backend of /percept/vlm
-advertises (`qwen/qwen3.8-27b`) whatever file it is served from.
+"""vlm_local — the Mac's own caption server: PrismML's llama-server on Metal serving
+Bonsai 2 27B, the same model, window and sampling defaults as the Salad caption nodes
+(deploy/salad-vlm-bonsai), answering to the same model name
+(`prism-ml/ternary-bonsai-2-27b`).
 
     .venv/bin/python -m iris.vlm_local          # foreground; config: vlm.local in iris.yml
 
@@ -16,6 +16,12 @@ reasoning_content, and its 8-bit KV cache costs ~34 KB/token on this model, so a
 it down (since 2026-09-22; before that it was hand-started and survived every stop,
 holding ~34 GB while the rest of the rig was gone). Nothing restarts it on a crash:
 the relay finds the port silent and moves on to the next backend.
+
+Bonsai 2 27B replaces the Q6_K here (goodlux, 2026-10-08: as good or better captions,
+much faster on the Mac). It needs PrismML's llama.cpp fork (stock llama.cpp cannot read
+its ternary packing), so `bin`, the model files, `alias` and `reasoning_effort` all come
+from vlm.local in iris.yml. `reasoning_effort: medium` matters: the Bonsai template
+defaults to xhigh and spends a whole answer thinking.
 """
 from __future__ import annotations
 
@@ -26,11 +32,11 @@ from urllib.parse import urlparse
 from . import config
 
 DEFAULT_URL = "http://127.0.0.1:1219"
-DEFAULT_BIN = "/opt/homebrew/bin/llama-server"
-DEFAULT_MODEL_DIR = "~/models/qwen3.8-27b-gguf"
-DEFAULT_MODEL_FILE = "Qwen3.8-27B-UD-Q6_K.gguf"
-DEFAULT_MMPROJ_FILE = "mmproj-F16.gguf"
-ALIAS = "qwen/qwen3.8-27b"
+DEFAULT_BIN = "~/opt/llama-prism/llama-prism-b10754-2459f68/llama-server"   # PrismML fork, macOS arm64 release
+DEFAULT_MODEL_DIR = "~/models/ternary-bonsai-2-27b-gguf"
+DEFAULT_MODEL_FILE = "Ternary-Bonsai-2-27B-PQ2_0.gguf"      # PrismML's packing for Apple Silicon
+DEFAULT_MMPROJ_FILE = "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
+ALIAS = "prism-ml/ternary-bonsai-2-27b"
 
 
 def settings() -> dict:
@@ -50,6 +56,8 @@ def settings() -> dict:
         "temp": float(s.get("temp", 0.6)),
         "min_p": float(s.get("min_p", 0.05)),
         "repeat_penalty": float(s.get("repeat_penalty", 1.05)),
+        "alias": str(s.get("alias") or ALIAS),
+        "reasoning_effort": str(s.get("reasoning_effort") or "medium"),
     }
 
 
@@ -58,7 +66,7 @@ def argv(s: dict) -> list[str]:
     return [
         s["bin"],
         "-m", s["model"], "--mmproj", s["mmproj"],
-        "--alias", ALIAS,
+        "--alias", s.get("alias") or ALIAS,
         "--host", s["host"], "--port", str(s["port"]),
         "-ngl", "99", "-fa", "on",
         "-c", str(s["ctx_size"]), "-np", str(s["parallel"]),
@@ -67,7 +75,7 @@ def argv(s: dict) -> list[str]:
         "--jinja",
         "--temp", f'{s["temp"]:g}', "--min-p", f'{s["min_p"]:g}', "--repeat-penalty", f'{s["repeat_penalty"]:g}',
         "--metrics",
-    ]
+    ] + (["--reasoning-effort", s["reasoning_effort"]] if s.get("reasoning_effort") else [])
 
 
 def main() -> None:
@@ -77,7 +85,7 @@ def main() -> None:
             print(f"iris.vlm_local: FATAL: {k} not found at {s[k]}", file=sys.stderr)
             raise SystemExit(1)
     cmd = argv(s)
-    print(f"iris.vlm_local: llama-server {os.path.basename(s['model'])} as {ALIAS} on "
+    print(f"iris.vlm_local: llama-server {os.path.basename(s['model'])} as {s['alias']} on "
           f"http://{s['host']}:{s['port']} (ctx {s['ctx_size']} over {s['parallel']} slots, KV {s['kv_type']})",
           file=sys.stderr)
     os.execv(cmd[0], cmd)

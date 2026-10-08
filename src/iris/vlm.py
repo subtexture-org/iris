@@ -1,11 +1,12 @@
-"""vlm — relay for Qwen 3.8 27B chat completions, served at the door's /percept/vlm.
+"""vlm — relay for Bonsai 2 27B chat completions, served at /percept/vlm on port 1215.
 
-Callers send standard OpenAI chat-completions JSON. Backends, in order (decision
-2026-09-17, goodlux):
-  1. the Mac's own llama.cpp server (iris.vlm_local) when it is running — the primary
-     captioner;
-  2. Salad 5090 nodes on the tailnet tagged `tag:vlm` — extra capacity, in-flight gated;
-  3. Phala — last, when neither of the others can take the request.
+Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the one caption model across the stack
+since 2026-10-08 (goodlux: as good as or better than the Q6_K it replaces, and much
+faster on the Mac). Callers send standard OpenAI chat-completions JSON. Backends, in order:
+  1. the Mac's own llama.cpp server (iris.vlm_local) while it has a free slot;
+  2. Salad RTX 3060 nodes on the tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai,
+     group bonsai-a) — the overflow, in-flight gated;
+  3. Phala — only when fallback_to_phala is true (it serves a different model).
 
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
@@ -16,11 +17,6 @@ The wire contract:
 3. A backend that is not running is skipped silently; a backend that answers is final,
    whatever its status code.
 
-Bonsai 2 27B (the ternary Qwen3.8-27B, deploy/salad-vlm-bonsai) has its own route,
-/percept/bonsai, so its captions can be compared with the Q6_K's (goodlux, 2026-10-04).
-Its nodes share tag:vlm and are told apart by the machine name the image gives itself,
-`salad-bonsai-<machine id>`: /percept/vlm never sends to them, /percept/bonsai sends only
-to them, with no local or Phala leg.
 """
 from __future__ import annotations
 
@@ -42,7 +38,6 @@ _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "err
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across candidates
 _MAX_STALENESS_S = 180.0
-BONSAI_PREFIX = "salad-bonsai-"       # the hostname deploy/salad-vlm-bonsai/entrypoint.sh gives its nodes
 
 
 _local = {"in_flight": 0, "up": None}   # the Mac's own llama.cpp server; up: last known, None = never tried
@@ -150,8 +145,7 @@ def snapshot() -> dict:
     with _guard:
         return {
             "enabled": spec() is not None,
-            "ready": sorted(n for n, p in _nodes.items() if p["ready"] and not _is_bonsai(n)),
-            "bonsai": sorted(n for n, p in _nodes.items() if p["ready"] and _is_bonsai(n)),
+            "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
             "nodes": {n: {k: p.get(k) for k in ("url", "online", "ready", "error", "in_flight")}
                       for n, p in _nodes.items()},
             "age_s": round(time.time() - _nodes_at, 1) if _nodes_at else None,
@@ -167,26 +161,12 @@ def _mark_down(name: str, why: str) -> None:
             _nodes[name]["error"] = why
 
 
-def _is_bonsai(name: str) -> bool:
-    return name.startswith(BONSAI_PREFIX)
-
-
 def _candidate_nodes(max_in_flight: int) -> list[tuple[str, str]]:
-    """The Q6_K caption nodes for /percept/vlm: [(name, url), ...], least in-flight first."""
-    return _ready_under_cap(max_in_flight, bonsai=False)
-
-
-def _bonsai_nodes(max_in_flight: int) -> list[tuple[str, str]]:
-    """The Bonsai nodes for /percept/bonsai, same ordering."""
-    return _ready_under_cap(max_in_flight, bonsai=True)
-
-
-def _ready_under_cap(max_in_flight: int, *, bonsai: bool) -> list[tuple[str, str]]:
+    """Returns [(name, url), ...] ordered by least in-flight under max_in_flight."""
     global _rr
     refresh()
     with _guard:
-        ready = [(name, p["url"], p.get("in_flight", 0)) for name, p in _nodes.items()
-                 if p["ready"] and _is_bonsai(name) == bonsai]
+        ready = [(name, p["url"], p.get("in_flight", 0)) for name, p in _nodes.items() if p["ready"]]
         if not ready:
             return []
         start = _rr % len(ready)
@@ -221,7 +201,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
 
         # If candidates were full but nodes exist and are ready:
         with _guard:
-            ready_count = sum(1 for n, p in _nodes.items() if p["ready"] and not _is_bonsai(n))
+            ready_count = sum(1 for p in _nodes.values() if p["ready"])
         if ready_count > 0 and not candidates and not s.get("fallback_to_phala", True):
             raise VLMUnavailableError(f"all {ready_count} vlm node(s) at max capacity", reason="busy")
 
@@ -237,20 +217,6 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
     snap = snapshot()
     reason = "busy" if snap.get("ready") else "backend_down"
     raise VLMUnavailableError("no vlm node ready and phala fallback unavailable", reason=reason)
-
-
-def forward_bonsai(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
-    """Forward a chat-completions request to a Bonsai node, and only to one: no local,
-    no Q6_K node, no Phala, so every answer on /percept/bonsai is Bonsai's."""
-    s = spec()
-    if s is None:
-        raise VLMUnavailableError("vlm discovery is disabled in iris.yml")
-    candidates = _bonsai_nodes(int(s.get("max_in_flight", 2) or 2))
-    answered = _try_nodes(candidates, body, _auth(s), float(s.get("timeout_s", 180) or 180))
-    if answered is not None:
-        return answered
-    reason = "busy" if snapshot().get("bonsai") else "backend_down"
-    raise VLMUnavailableError("no bonsai node ready", reason=reason)
 
 
 def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: float

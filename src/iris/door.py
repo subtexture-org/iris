@@ -401,12 +401,12 @@ def percept_health():
     return snap | {"queues": queues, "vlm": vlm_info}
 
 
-# ── /percept/vlm: chat completions for Qwen 3.8 27B (Salad 5090 pool or Phala) ──
-# The caller writes the exact request the model sees; the door dispatches to a ready
-# Salad 5090 node (tag:vlm) or falls back to Phala. The caller's body and the response
-# body remain byte-for-byte passthroughs. Provenance is stamped in HTTP headers.
+# ── /percept/vlm: chat completions for Bonsai 2 27B (the Mac's own server, then Salad) ──
+# The caller writes the exact request the model sees; Iris sends it to the Mac's own
+# llama-server while it has a free slot, else to a ready Salad node (tag:vlm). The
+# caller's body and the response body are byte-for-byte passthroughs; nothing is added.
 _VLM_EXAMPLE = {
-    "model": "qwen/qwen3.8-27b",
+    "model": "prism-ml/ternary-bonsai-2-27b",
     "messages": [{"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,<base64 of the image bytes>"}},
         {"type": "text", "text": "Describe this image in two sentences."}]}],
@@ -417,12 +417,12 @@ _VLM_EXAMPLE = {
 
 
 @app.post("/percept/vlm", tags=["percept"],
-          summary="Forward a chat-completions request to Salad 5090 pool or Phala unchanged",
+          summary="Forward a chat-completions request to Bonsai 2 27B (Mac first, then Salad) unchanged",
           openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
               "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
 async def percept_vlm(request: Request):
     """POST the OpenAI-style chat-completions body the provider should receive (see the example).
-    Tries the Mac's own server, then ready Salad nodes (tag:vlm), then Phala. Request and
+    Tries the Mac's own Bonsai server, then ready Salad Bonsai nodes (tag:vlm). Request and
     response are standard OpenAI chat-completions, byte for byte, with NOTHING added in
     either direction: a caller cannot tell a relay was in the path, because Pan has to work
     the same with or without one (goodlux, 2026-09-18). Which backend answered is on
@@ -437,29 +437,6 @@ async def percept_vlm(request: Request):
         reason = getattr(e, "reason", "backend_down")
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
                             content={"unavailable": unavail, "reason": reason, "scope": "fleet",
-                                     "detail": str(e)[:300]})
-    resp = Response(content=content, status_code=status, media_type=ctype)
-    for k, v in hdrs.items():
-        resp.headers[k] = v
-    return resp
-
-
-@app.post("/percept/bonsai", tags=["percept"],
-          summary="Forward a chat-completions request to a Salad Bonsai 2 27B node unchanged",
-          openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
-              "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
-async def percept_bonsai(request: Request):
-    """The same contract as /percept/vlm, answered only by Bonsai 2 27B (the ternary
-    Qwen3.8-27B on Salad RTX 3060 nodes, deploy/salad-vlm-bonsai): no local Qwen, no Q6_K
-    node, no Phala, so its captions can be set beside the Q6_K's (goodlux, 2026-10-04).
-    503 backend_down when no Bonsai node is ready."""
-    from . import vlm
-    body = await request.body()
-    try:
-        status, content, ctype, hdrs = await asyncio.to_thread(vlm.forward_bonsai, body)
-    except vlm.VLMUnavailableError as e:
-        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
-                            content={"unavailable": "bonsai", "reason": e.reason, "scope": "fleet",
                                      "detail": str(e)[:300]})
     resp = Response(content=content, status_code=status, media_type=ctype)
     for k, v in hdrs.items():

@@ -23,8 +23,7 @@ stays in the consumer; Iris answers the generic question.
 | `POST /generate_text` | prompt | `{text}` |
 | `GET  /health` | — | `{ok, config_source, models}` |
 | `POST /percept/{segment,embed,pose,depth}` | as the local route | the Salad perception node's answer, unchanged |
-| `POST /percept/vlm` | an OpenAI-style chat-completions body | the backend's answer, unchanged (Salad `tag:vlm` node or Phala) |
-| `POST /percept/bonsai` | an OpenAI-style chat-completions body | a Bonsai 2 27B node's answer, unchanged (Salad `salad-bonsai-*` nodes only) |
+| `POST /percept/vlm` | an OpenAI-style chat-completions body | Bonsai 2 27B's answer, unchanged (the Mac's own llama-server, overflow to Salad `tag:vlm` nodes) |
 | `GET  /percept/health` | — | the perception node roster and queues, the vlm backends |
 
 Image routes accept EITHER a multipart `image` upload OR a server-readable

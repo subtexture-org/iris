@@ -210,7 +210,7 @@ def test_vlm_local_builds_the_same_llama_server_line_as_salad():
          "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05}
     a = vlm_local.argv(s)
     assert a[0] == "/opt/homebrew/bin/llama-server"
-    assert a[a.index("--alias") + 1] == "qwen/qwen3.8-27b"          # the name every backend answers to
+    assert a[a.index("--alias") + 1] == "prism-ml/ternary-bonsai-2-27b"   # default: the name every backend answers to
     assert a[a.index("--mmproj") + 1] == "/m/mmproj-F16.gguf"
     assert a[a.index("-c") + 1] == "262144" and a[a.index("-np") + 1] == "1"
     assert a[a.index("-ctk") + 1] == "q8_0" and a[a.index("-ctv") + 1] == "q8_0"
@@ -218,48 +218,14 @@ def test_vlm_local_builds_the_same_llama_server_line_as_salad():
     assert "--jinja" in a and a[a.index("--temp") + 1] == "0.6"
 
 
-def _roster(monkeypatch, names):
-    from iris import vlm
-    monkeypatch.setattr(vlm, "refresh", lambda force=False: None)
-    monkeypatch.setattr(vlm, "_nodes", {n: {"url": f"http://{n}:8000", "online": True, "ready": True,
-                                            "error": None, "in_flight": 0} for n in names})
-
-
-def test_bonsai_nodes_are_kept_apart_from_vlm(monkeypatch):
-    """/percept/vlm never sends to a Bonsai node; /percept/bonsai sends only to one."""
-    from iris import vlm
-    _roster(monkeypatch, ["salad-vlm-1", "salad-bonsai-abc"])
-    assert vlm._candidate_nodes(2) == [("salad-vlm-1", "http://salad-vlm-1:8000")]
-    assert vlm._bonsai_nodes(2) == [("salad-bonsai-abc", "http://salad-bonsai-abc:8000")]
-    snap = vlm.snapshot()
-    assert snap["ready"] == ["salad-vlm-1"] and snap["bonsai"] == ["salad-bonsai-abc"]
-
-
-def test_bonsai_forward_sends_exact_bytes_and_never_falls_back(monkeypatch):
-    from iris import vlm, phala
-    import httpx
-    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(fallback_to_phala=True))
-    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
-    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
-    _roster(monkeypatch, ["salad-vlm-1", "salad-bonsai-abc"])
-    posted = []
-    monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append((url, kw)) or _MockResponse(200, b'{"ok":1}'))
-
-    body = b'{"model":"prism-ml/ternary-bonsai-2-27b","messages":[]}'
-    assert vlm.forward_bonsai(body) == (200, b'{"ok":1}', "application/json", {})
-    assert [u for u, _ in posted] == ["http://salad-bonsai-abc:8000/v1/chat/completions"]
-    assert posted[0][1]["content"] == body
-
-    _roster(monkeypatch, ["salad-vlm-1"])                  # no Bonsai node: 503, not Phala or local
-    with pytest.raises(vlm.VLMUnavailableError) as exc_info:
-        vlm.forward_bonsai(body)
-    assert exc_info.value.reason == "backend_down"
-
-
-def test_door_percept_bonsai_is_a_passthrough(monkeypatch):
-    from iris import door, vlm
-    from fastapi.testclient import TestClient
-    monkeypatch.setattr(door, "_mlx_base", lambda: "http://127.0.0.1:9")
-    monkeypatch.setattr(vlm, "forward_bonsai", lambda body: (200, body[::-1], "application/json", {}))
-    r = TestClient(door.app).post("/percept/bonsai", content=b'{"a":1}', headers={"content-type": "application/json"})
-    assert r.status_code == 200 and r.content == b'}1:"a"{'
+def test_vlm_local_takes_bonsai_alias_and_reasoning_effort():
+    from iris import vlm_local
+    s = {"host": "127.0.0.1", "port": 1219, "bin": "/x/llama-prism/llama-server",
+         "model": "/m/Ternary-Bonsai-2-27B-PQ2_0.gguf", "mmproj": "/m/mmproj.gguf",
+         "ctx_size": 40960, "parallel": 4, "kv_type": "q8_0", "image_max_tokens": 1024,
+         "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05,
+         "alias": "prism-ml/ternary-bonsai-2-27b", "reasoning_effort": "medium"}
+    a = vlm_local.argv(s)
+    assert a[a.index("--alias") + 1] == "prism-ml/ternary-bonsai-2-27b"
+    assert a[a.index("--reasoning-effort") + 1] == "medium"
+    assert "--reasoning-effort" not in vlm_local.argv(s | {"reasoning_effort": ""})   # only when settings() gives one
