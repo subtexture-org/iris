@@ -8,10 +8,17 @@ faster on the Mac). Callers send standard OpenAI chat-completions JSON. Backends
   whichever is least busy for its size (in flight ÷ slots; the Mac wins a tie);
   Phala only when neither is running and fallback_to_phala is true (another model).
 
-Nothing is refused for being busy (goodlux, 2026-10-08: Pan calls Iris like any model
-API server, and does not size itself to the fleet). Every request is forwarded; a
-server with all slots taken queues it in its own memory and runs it when a slot frees.
-Iris keeps no line of its own and writes nothing. 503 means no caption server is running.
+Iris works like any model API server to its caller (goodlux, 2026-10-08): nothing is
+refused for being busy, the caller needs no timeout or concurrency tuned to Iris, and
+Iris keeps no line of its own and writes nothing.
+  - A Salad node gets at most its slots (max_in_flight, its -np) at a time, so nothing
+    ever waits in a queue on a machine Salad can take away. Beyond that, requests go to
+    the Mac's server, which queues them in its own memory; it lives beside Iris, and a
+    crash there resets the connection at once, so Iris waits on it without a timeout.
+  - Iris owns the timer: a Salad call is abandoned the moment its node drops out of the
+    roster (watched_post), and a node's 502/503/504 is retried on the next server, so a
+    lost box costs one roster refresh and a re-run, never a hang.
+  - 503 only when no caption server can answer at all.
 
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
@@ -36,7 +43,7 @@ from . import percept
 from . import phala
 # The tailnet read, the /healthz probe and the user:pass parse are the same for every
 # Salad node class; one copy lives in percept and this roster shares it.
-from .percept import _auth, _probe, _status
+from .percept import _auth, _probe, _status, watched_post
 
 _guard = threading.Lock()
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error", "in_flight"}
@@ -79,8 +86,9 @@ def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] 
         r = httpx.post(
             f"{url}/v1/chat/completions", content=body,
             headers={"Content-Type": "application/json"},
-            timeout=httpx.Timeout(connect=1.0, read=float(ls.get("timeout_s", 300) or 300),
-                                  write=60.0, pool=5.0),
+            # No read timeout: the Mac's server queues past its slots, and it cannot vanish
+            # silently — a crash resets the connection at once.
+            timeout=httpx.Timeout(connect=1.0, read=None, write=60.0, pool=5.0),
         )
     except httpx.ConnectError:
         _set_local_up(False, "not running")
@@ -156,6 +164,12 @@ def snapshot() -> dict:
         }
 
 
+def _node_alive(name: str) -> bool:
+    refresh()
+    with _guard:
+        return bool(_nodes.get(name, {}).get("ready"))
+
+
 def _mark_down(name: str, why: str) -> None:
     with _guard:
         if name in _nodes:
@@ -163,13 +177,15 @@ def _mark_down(name: str, why: str) -> None:
             _nodes[name]["error"] = why
 
 
-def _candidate_nodes() -> list[tuple[int, str, str]]:
-    """The ready Salad nodes as [(in_flight, name, url), ...], least busy first; ties
-    keep a round-robin order so two callers do not pile onto the same card."""
+def _candidate_nodes(slots: int | None) -> list[tuple[int, str, str]]:
+    """The ready Salad nodes with a free slot (every ready node when slots is None), as
+    [(in_flight, name, url), ...], least busy first; ties keep a round-robin order so
+    two callers do not pile onto one card."""
     global _rr
     refresh()
     with _guard:
-        ready = [(p.get("in_flight", 0), name, p["url"]) for name, p in _nodes.items() if p["ready"]]
+        ready = [(p.get("in_flight", 0), name, p["url"]) for name, p in _nodes.items()
+                 if p["ready"] and (slots is None or p.get("in_flight", 0) < slots)]
         if not ready:
             return []
         start = _rr % len(ready)
@@ -192,7 +208,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
         order.append((_local["in_flight"] / max(1, int(ls.get("max_in_flight", 4) or 4)), 0, "local", None))
     if s is not None:
         slots = max(1, int(s.get("max_in_flight", 2) or 2))
-        order += [(inflight / slots, 1, name, url) for inflight, name, url in _candidate_nodes()]
+        order += [(inflight / slots, 1, name, url) for inflight, name, url in _candidate_nodes(slots)]
     order.sort(key=lambda x: (x[0], x[1]))
 
     for _, _, name, url in order:
@@ -202,6 +218,14 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
             answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
         if answered is not None:
             return answered
+
+    # The Mac's server is not running and every Salad slot is taken: queue on the least
+    # busy Salad node rather than refuse. Only reached when the Mac is down.
+    if s is not None:
+        for _, name, url in _candidate_nodes(None):
+            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
+            if answered is not None:
+                return answered
 
     if (s is None or bool(s.get("fallback_to_phala", True))) and phala.spec() is not None:
         t0 = time.time()
@@ -222,8 +246,8 @@ def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: fl
                 _nodes[name]["in_flight"] = _nodes[name].get("in_flight", 0) + 1
         t0 = time.time()
         try:
-            r = httpx.post(
-                f"{url}/v1/chat/completions",
+            r = watched_post(
+                f"{url}/v1/chat/completions", lambda: _node_alive(name),
                 content=body,
                 headers={"Content-Type": "application/json"},
                 auth=auth,
@@ -238,6 +262,11 @@ def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: fl
             with _guard:
                 if name in _nodes:
                     _nodes[name]["in_flight"] = max(0, _nodes[name].get("in_flight", 1) - 1)
+        if r.status_code in (502, 503, 504):
+            # the node's proxy is up but its llama-server is not: the request's fault it is not
+            _mark_down(name, f"forward: HTTP {r.status_code}")
+            print(f"  iris.vlm: {name} ({url}) HTTP {r.status_code}; trying next", file=sys.stderr)
+            continue
 
         # Which node answered and how long it took goes to the log, never onto the
         # answer: the response a caller sees is the backend's, byte for byte.

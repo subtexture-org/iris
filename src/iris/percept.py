@@ -30,7 +30,7 @@ Config (iris.yml):
       port: 8000
       bin: "/opt/homebrew/bin/tailscale"
       api_auth: "user:pass"          # == PERCEPT_API_AUTH on the Salad group
-      timeout_s: 120                 # one gaze, one node
+      timeout_s: 300                 # backstop only; a lost node is caught by its health check
       refresh_s: 20                  # how stale the node list may be
 """
 from __future__ import annotations
@@ -139,6 +139,47 @@ def refresh(force: bool = False) -> None:
         print(f"  iris.percept: -{n} ({found.get(n, {}).get('error') or 'gone'})", file=sys.stderr)
 
 
+class NodeLost(httpx.TransportError):
+    """The node a call was waiting on dropped out of the roster (offline on the tailnet,
+    or its health check stopped answering) before it answered."""
+
+
+def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
+    """httpx.post, abandoned the moment `alive()` turns False.
+
+    Iris owns the timer, not the caller (goodlux, 2026-10-08): a Salad host can vanish
+    without a TCP reset, and a plain post would then sit until its read timeout. The
+    post runs on a worker thread; this thread polls `alive()` (the roster, refreshed on
+    its own cadence) every poll_s and raises NodeLost when the node is gone, so the
+    caller can send the request elsewhere at once. An abandoned post finishes or times
+    out on its own thread and its answer is dropped."""
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["r"] = httpx.post(url, **kw)
+        except Exception as e:                                 # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=run, name="iris-post", daemon=True)
+    t.start()
+    while True:
+        t.join(poll_s)
+        if not t.is_alive():
+            break
+        if not alive():
+            raise NodeLost(f"{url}: node left the roster mid-call")
+    if "e" in box:
+        raise box["e"]
+    return box["r"]
+
+
+def _url_alive(url: str) -> bool:
+    refresh()
+    with _guard:
+        return any(p["url"] == url and p["ready"] for p in _nodes.values())
+
+
 def ready_urls() -> list[str]:
     refresh()
     with _guard:
@@ -221,13 +262,13 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
     order = _least_loaded(order, gaze)
     if not order:
         return None
-    timeout = float(s.get("timeout_s", 120) or 120)
+    timeout = float(s.get("timeout_s", 300) or 300)
     auth = _auth(s)
     for url in order:
         try:
-            r = httpx.post(f"{url}/{gaze}", content=body,
-                           headers={"content-type": content_type}, auth=auth,
-                           timeout=httpx.Timeout(connect=3.0, read=timeout, write=30.0, pool=5.0))
+            r = watched_post(f"{url}/{gaze}", lambda: _url_alive(url), content=body,
+                             headers={"content-type": content_type}, auth=auth,
+                             timeout=httpx.Timeout(connect=3.0, read=timeout, write=30.0, pool=5.0))
         except httpx.HTTPError as e:
             _mark_down(url, f"{gaze}: {type(e).__name__}")
             print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next", file=sys.stderr)
@@ -263,7 +304,7 @@ def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
     order = _least_loaded(order, gaze)
     if not order:
         return None
-    timeout = float(s.get("timeout_s", 120) or 120)
+    timeout = float(s.get("timeout_s", 300) or 300)
     auth = _auth(s)
     files = {"image": (filename, image, "application/octet-stream")} if image is not None else None
     for url in order:
