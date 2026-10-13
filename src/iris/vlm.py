@@ -46,7 +46,12 @@ from . import phala
 from .percept import _auth, _probe, _status, watched_post
 
 _guard = threading.Lock()
-_nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error", "in_flight"}
+_nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
+# Calls running on each Salad node. Kept OUT of _nodes on purpose: refresh() rebuilds
+# _nodes over several seconds of probing and swaps it in whole, so a count stored there
+# lost every decrement made during the probe. Two such losses pinned bonsai at 2/2 for
+# 7 hours and sent every caption to the Mac (found by w4r3z, 2026-10-13).
+_inflight: dict[str, int] = {}
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across candidates
 _MAX_STALENESS_S = 180.0
@@ -137,8 +142,6 @@ def refresh(force: bool = False) -> None:
                 _nodes = {}
         return
     for name, node in found.items():
-        with _guard:
-            node["in_flight"] = _nodes.get(name, {}).get("in_flight", 0)   # every node, online or not
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
     with _guard:
@@ -156,7 +159,8 @@ def snapshot() -> dict:
         return {
             "enabled": spec() is not None,
             "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
-            "nodes": {n: {k: p.get(k) for k in ("url", "online", "ready", "error", "in_flight")}
+            "nodes": {n: {k: p.get(k) for k in ("url", "online", "ready", "error")}
+                         | {"in_flight": _inflight.get(n, 0)}
                       for n, p in _nodes.items()},
             "age_s": round(time.time() - _nodes_at, 1) if _nodes_at else None,
             "local": {"enabled": local_spec() is not None, "up": _local["up"],
@@ -184,8 +188,8 @@ def _candidate_nodes(slots: int | None) -> list[tuple[int, str, str]]:
     global _rr
     refresh()
     with _guard:
-        ready = [(p.get("in_flight", 0), name, p["url"]) for name, p in _nodes.items()
-                 if p["ready"] and (slots is None or p.get("in_flight", 0) < slots)]
+        ready = [(_inflight.get(name, 0), name, p["url"]) for name, p in _nodes.items()
+                 if p["ready"] and (slots is None or _inflight.get(name, 0) < slots)]
         if not ready:
             return []
         start = _rr % len(ready)
@@ -242,8 +246,7 @@ def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: fl
     """Each candidate in turn until one answers; None when none did."""
     for name, url in candidates:
         with _guard:
-            if name in _nodes:
-                _nodes[name]["in_flight"] = _nodes[name].get("in_flight", 0) + 1
+            _inflight[name] = _inflight.get(name, 0) + 1
         t0 = time.time()
         try:
             r = watched_post(
@@ -260,8 +263,7 @@ def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: fl
             continue
         finally:
             with _guard:
-                if name in _nodes:
-                    _nodes[name]["in_flight"] = max(0, _nodes[name].get("in_flight", 1) - 1)
+                _inflight[name] = max(0, _inflight.get(name, 1) - 1)
         if r.status_code in (502, 503, 504):
             # the node's proxy is up but its llama-server is not: the request's fault it is not
             _mark_down(name, f"forward: HTTP {r.status_code}")

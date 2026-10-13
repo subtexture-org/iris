@@ -207,7 +207,8 @@ def _nodes_at(monkeypatch, **in_flight):
     from iris import vlm
     monkeypatch.setattr(vlm, "refresh", lambda force=False: None)
     monkeypatch.setattr(vlm, "_nodes", {n: {"url": f"http://{n}:8000", "online": True, "ready": True,
-                                            "error": None, "in_flight": k} for n, k in in_flight.items()})
+                                            "error": None} for n in in_flight})
+    monkeypatch.setattr(vlm, "_inflight", dict(in_flight))
 
 
 def test_everything_busy_queues_on_the_mac_never_503(monkeypatch):
@@ -308,3 +309,46 @@ def test_vlm_local_takes_bonsai_alias_and_reasoning_effort():
     assert a[a.index("--alias") + 1] == "prism-ml/ternary-bonsai-2-27b"
     assert a[a.index("--reasoning-effort") + 1] == "medium"
     assert "--reasoning-effort" not in vlm_local.argv(s | {"reasoning_effort": ""})   # only when settings() gives one
+
+
+
+def test_a_refresh_during_a_call_does_not_lose_its_decrement(monkeypatch):
+    """refresh() probes for seconds, then swaps in a new roster. A call that ends inside
+    that window must still count as ended, or the node sticks at full and never gets work
+    again (bonsai, 7 hours, 2026-10-13)."""
+    import threading, httpx
+    from iris import vlm
+    monkeypatch.setattr(vlm, "local_spec", lambda: None)
+    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(max_in_flight=2, fallback_to_phala=False))
+    monkeypatch.setattr(vlm, "_nodes", {})
+    monkeypatch.setattr(vlm, "_inflight", {}, raising=False)
+    monkeypatch.setattr(vlm, "_nodes_at", 0.0)
+    status = {"Peer": {"a": {"HostName": "salad-bonsai-1", "TailscaleIPs": ["100.64.0.9"], "Online": True,
+                             "Tags": ["tag:vlm"], "LastHandshake": "2026-10-13T00:00:00Z"}}}
+    monkeypatch.setattr(vlm, "_status", lambda s: status)
+    monkeypatch.setattr(vlm, "_probe", lambda url: (True, None))
+    real_refresh = vlm.refresh
+    real_refresh(force=True)                                # node known and ready
+
+    in_call, probing, call_ended = threading.Event(), threading.Event(), threading.Event()
+
+    def post(url, **kw):
+        in_call.set()
+        probing.wait(5)                                     # end the call while a refresh probes
+        return _MockResponse(200, b"{}")
+
+    def slow_probe(url):
+        probing.set()
+        call_ended.wait(5)
+        return True, None
+
+    monkeypatch.setattr(vlm, "refresh", lambda force=False: None)   # the call's own refreshes: none
+    monkeypatch.setattr(vlm, "watched_post", lambda url, alive, **kw: httpx.post(url, **kw))
+    monkeypatch.setattr(httpx, "post", post)
+    t = threading.Thread(target=lambda: (vlm.forward(b"{}"), call_ended.set()))
+    t.start()
+    in_call.wait(5)                                         # count is now 1
+    monkeypatch.setattr(vlm, "_probe", slow_probe)
+    real_refresh(force=True)                                # copies, probes (call ends), swaps
+    t.join(5)
+    assert vlm.snapshot()["nodes"]["salad-bonsai-1"]["in_flight"] == 0
