@@ -269,7 +269,7 @@ def test_a_node_that_leaves_the_roster_mid_call_is_abandoned_at_once(monkeypatch
 
     def post(url, **kw):
         if "s1" in url:
-            threading.Timer(0.2, lambda: vlm._nodes["s1"].update(ready=False)).start()
+            threading.Timer(0.2, lambda: vlm._nodes["s1"].update(online=False, ready=False)).start()
             never.wait(30)                                     # the vanished host: no answer, no reset
         return _MockResponse(200, b"ok")
     monkeypatch.setattr(httpx, "post", post)

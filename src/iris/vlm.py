@@ -15,8 +15,8 @@ Iris keeps no line of its own and writes nothing.
     ever waits in a queue on a machine Salad can take away. Beyond that, requests go to
     the Mac's server, which queues them in its own memory; it lives beside Iris, and a
     crash there resets the connection at once, so Iris waits on it without a timeout.
-  - Iris owns the timer: a Salad call is abandoned the moment its node drops out of the
-    roster (watched_post), and a node's 502/503/504 is retried on the next server, so a
+  - Iris owns the timer: a Salad call is abandoned the moment its node drops off the
+    tailnet (watched_post), and a node's 502/503/504 is retried on the next server, so a
     lost box costs one roster refresh and a re-run, never a hang.
   - 503 only when no caption server can answer at all.
 
@@ -169,9 +169,11 @@ def snapshot() -> dict:
 
 
 def _node_alive(name: str) -> bool:
+    """Still online on the tailnet; a missed health check does not abandon a call in
+    flight (same rule as percept._url_alive, goodlux, 2026-10-14)."""
     refresh()
     with _guard:
-        return bool(_nodes.get(name, {}).get("ready"))
+        return bool(_nodes.get(name, {}).get("online"))
 
 
 def _mark_down(name: str, why: str) -> None:

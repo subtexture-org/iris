@@ -140,8 +140,7 @@ def refresh(force: bool = False) -> None:
 
 
 class NodeLost(httpx.TransportError):
-    """The node a call was waiting on dropped out of the roster (offline on the tailnet,
-    or its health check stopped answering) before it answered."""
+    """The node a call was waiting on went offline on the tailnet before it answered."""
 
 
 def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
@@ -175,9 +174,13 @@ def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
 
 
 def _url_alive(url: str) -> bool:
+    """Is the node a call is waiting on still there? Online on the tailnet is the test,
+    not a passing /healthz (goodlux, 2026-10-14): a busy node can miss its health check
+    while it works on this very call, and abandoning the call then threw the work away
+    and sent Pan a 503. A failed health check only keeps new calls off the node."""
     refresh()
     with _guard:
-        return any(p["url"] == url and p["ready"] for p in _nodes.values())
+        return any(p["url"] == url and p["online"] for p in _nodes.values())
 
 
 def ready_urls() -> list[str]:

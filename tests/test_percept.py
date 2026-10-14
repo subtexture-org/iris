@@ -257,3 +257,15 @@ def test_forward_returns_a_nodes_500_and_422_but_moves_on_from_502(monkeypatch):
         monkeypatch.setattr(httpx, "post", lambda url, **kw: seen.append(url) or R(first if "a:" in url else 200))
         status = percept.forward("pose", b"x", "multipart/form-data")[0]
         assert (seen[-1].split("//")[1][0], status) == expect
+
+
+def test_a_missed_health_check_does_not_abandon_a_call_in_flight(monkeypatch):
+    """A busy node that fails /healthz is still doing the call; only going offline on
+    the tailnet abandons it (2026-10-14: missed checks under load threw work away)."""
+    from iris import percept
+    monkeypatch.setattr(percept, "refresh", lambda force=False: None)
+    url = "http://10.0.0.1:8000"
+    percept._nodes = {"n": {"url": url, "online": True, "ready": False, "error": "ReadTimeout"}}
+    assert percept._url_alive(url)
+    percept._nodes["n"]["online"] = False
+    assert not percept._url_alive(url)
