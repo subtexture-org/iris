@@ -28,6 +28,11 @@ nothing. `EMBED_MAX_LENGTH` overrides the cap without a rebuild.
 (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md): a model failure answers 500 and an
 undecodable image 422 on all four routes, where they used to answer 200 with an empty
 body that read as "found nothing"; /pose always sends `keypoints` (`[]` = nobody).
+`percept-v1.10` (2026-10-14) is v1.9 + app.py + nginx.conf: model work runs on a worker
+thread instead of the web loop, and /healthz runs on the loop, so a busy node still
+answers its health check (on v1.9 one gaze froze the whole server and Iris read busy
+as dead); nginx worker_connections 64 → 512, which ran out under Pan's load. Group
+`percept-j`.
 
 Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
 embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment

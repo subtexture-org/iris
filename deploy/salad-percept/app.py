@@ -42,6 +42,7 @@ from typing import Optional
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 app = FastAPI(title="percept", description="segment / embed / pose on CUDA")
@@ -265,6 +266,19 @@ class _gaze:
             _queue[self.name] -= 1
 
 
+def _locked(name: str, fn, *a):
+    with _gaze(name):
+        return fn(*a)
+
+
+async def _work(name: str, fn, *a):
+    """Wait for the model and run it on a worker thread, never on the web loop. On the
+    loop (v1.9 and before) one gaze froze the whole server for its full run, so
+    /healthz went unanswered under load and Iris saw a busy node as a dead one
+    (2026-10-14)."""
+    return await run_in_threadpool(_locked, name, fn, *a)
+
+
 def _unreadable(gaze: str, e: Exception):
     """The image itself cannot be decoded: 422, and the caller stops asking (Pan's
     perception contract, pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md)."""
@@ -321,7 +335,9 @@ def _np(t) -> np.ndarray:
 
 # ── routes ───────────────────────────────────────────────────────────────────
 @app.get("/healthz")
-def healthz():
+async def healthz():
+    # on the loop, not the threadpool: gazes waiting on a model lock hold pool threads,
+    # and the health check must never queue behind them
     ok = all(_ready.values())
     with _queue_lock:
         q = dict(_queue)
@@ -340,8 +356,8 @@ async def segment(prompts: str = Form(...),
     model = _require("sam3")
     prompt_list = [s.strip() for s in prompts.split(",") if s.strip()]
     async with _Upload(image) as p:
-        with _gaze("sam3"):
-            return {"regions": _segment(model, p, prompt_list, confidence, polygon_verts)} | _PROVENANCE["sam3"]
+        regions = await _work("sam3", _segment, model, p, prompt_list, confidence, polygon_verts)
+        return {"regions": regions} | _PROVENANCE["sam3"]
 
 
 def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts: int) -> list:
@@ -401,8 +417,7 @@ async def embed(image: Optional[UploadFile] = File(None),
     if image is None:
         if not text:
             raise HTTPException(400, "image or text required")
-        with _gaze("embed"):
-            vec = model.embed({"text": text})
+        vec = await _work("embed", model.embed, {"text": text})
         return ({"vector": vec.tolist(), "dim": int(vec.shape[0]),
                  "input_tokens": model.last_tokens, "truncated": model.last_truncated}
                 | _PROVENANCE["embed"])
@@ -413,11 +428,10 @@ async def embed(image: Optional[UploadFile] = File(None),
                 im.verify()
         except Exception as e:                                 # noqa: BLE001
             raise _unreadable("embed", e)
-        with _gaze("embed"):
-            try:
-                vec = model.embed({"image": str(p), "text": text or None})
-            except Exception as e:                             # noqa: BLE001
-                raise _failed("embed", e)
+        try:
+            vec = await _work("embed", model.embed, {"image": str(p), "text": text or None})
+        except Exception as e:                                 # noqa: BLE001
+            raise _failed("embed", e)
         return ({"vector": vec.tolist(), "dim": int(vec.shape[0]),
                  "input_tokens": model.last_tokens, "truncated": model.last_truncated}
                 | _PROVENANCE["embed"])
@@ -428,8 +442,7 @@ async def pose(image: Optional[UploadFile] = File(None),
                with_keypoints: bool = Form(True)):
     model = _require("pose")
     async with _Upload(image) as p:
-        with _gaze("pose"):
-            return _pose(model, p, with_keypoints) | _PROVENANCE["pose"]
+        return await _work("pose", _pose, model, p, with_keypoints) | _PROVENANCE["pose"]
 
 
 def _pose(model, path: Path, with_keypoints: bool) -> dict:
@@ -467,8 +480,7 @@ def _pose(model, path: Path, with_keypoints: bool) -> dict:
 async def depth(image: Optional[UploadFile] = File(None)):
     model = _require("depth")
     async with _Upload(image) as p:
-        with _gaze("depth"):
-            return _depth(model, p) | _PROVENANCE["depth"]
+        return await _work("depth", _depth, model, p) | _PROVENANCE["depth"]
 
 
 def _depth(model_tuple, path: Path) -> dict:
