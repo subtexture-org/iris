@@ -269,3 +269,38 @@ def test_a_missed_health_check_does_not_abandon_a_call_in_flight(monkeypatch):
     assert percept._url_alive(url)
     percept._nodes["n"]["online"] = False
     assert not percept._url_alive(url)
+
+
+def test_a_node_online_but_failing_its_health_check_still_gets_the_call(monkeypatch):
+    """2026-10-18: health checks time out in waves on a full upload link while the node
+    is fine. No ready node but one online on the tailnet: try it, never a 503 unasked."""
+    from iris import percept
+    import httpx
+    monkeypatch.setattr(percept, "spec", lambda: _spec())
+    monkeypatch.setattr(percept, "ready_urls", lambda: [])
+    monkeypatch.setattr(percept, "online_urls", lambda: ["http://a:8000"])
+    monkeypatch.setattr(percept, "_url_alive", lambda url: True)
+
+    class R:
+        status_code, content, headers = 200, b"{}", {}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: R())
+    assert percept.forward("pose", b"x", "multipart/form-data")[0] == 200
+    monkeypatch.setattr(percept, "online_urls", lambda: [])
+    assert percept.forward("pose", b"x", "multipart/form-data") is None
+
+
+def test_least_loaded_keeps_a_node_whose_health_check_timed_out_last(monkeypatch):
+    from iris import percept
+    import httpx
+
+    class R:
+        status_code = 200
+        def json(self): return {"queue": {"pose": 3}}
+
+    def get(url, **kw):
+        if "slow" in url:
+            raise httpx.ReadTimeout("t")
+        return R()
+    monkeypatch.setattr(httpx, "get", get)
+    assert percept._least_loaded(["http://slow:8000", "http://ok:8000"], "pose") == \
+        ["http://ok:8000", "http://slow:8000"]

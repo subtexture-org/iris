@@ -189,6 +189,16 @@ def ready_urls() -> list[str]:
         return [p["url"] for p in _nodes.values() if p["ready"]]
 
 
+def online_urls() -> list[str]:
+    """Nodes online on the tailnet whose last health check failed. Tried after the ready
+    ones, never refused outright (goodlux, 2026-10-18): the Mac's upload link is full
+    with Pan's images, so a 2-3 s health check to a working node times out in waves,
+    and refusing then sent Pan 503s for nodes that were up. The call itself finds out."""
+    refresh()
+    with _guard:
+        return [p["url"] for p in _nodes.values() if p["online"] and not p["ready"]]
+
+
 def snapshot() -> dict:
     """For /health: what percept believes right now, without a refresh."""
     with _guard:
@@ -213,18 +223,21 @@ def _least_loaded(urls: list[str], gaze: str) -> list[str]:
     """Every answering candidate, shortest queue for this gaze's model first (ties keep
     round-robin order). Nothing is left out for being busy (goodlux, 2026-10-08): the
     node queues the gaze on its own model lock and runs it when the model frees, so the
-    caller only ever waits. A node whose /healthz does not answer in 2 s is not a
-    candidate this time; one that reports no queue sorts last."""
+    caller only ever waits. A node whose /healthz does not answer in 2 s, or reports no
+    queue, sorts last; it is still tried (2026-10-18: the check times out on a full
+    upload link while the node is fine)."""
     model = _MODEL_FOR.get(gaze, gaze)
     scored: list[tuple[int, int, str]] = []
     for i, url in enumerate(urls):
         try:
             r = httpx.get(url + "/healthz", timeout=2.0)
             if r.status_code != 200:
+                scored.append((1 << 31, i, url))
                 continue
             body = r.json()
         except (httpx.HTTPError, ValueError):
-            continue                                   # not answering: not a candidate now
+            scored.append((1 << 31, i, url))           # did not answer in time: try it last
+            continue
         if "queue" not in body:
             depth = 1 << 30                            # a v1.1 node reports no queue: try it last
         else:
@@ -243,7 +256,8 @@ def _auth(s: dict) -> tuple[str, str] | None:
 
 
 def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str] | None:
-    """One gaze, byte for byte, on the first ready node that answers.
+    """One gaze, byte for byte, on the first node that answers: ready nodes first, then
+    nodes online on the tailnet whose health check last failed.
 
     The caller's whole request body (multipart, JSON, whatever the node's API takes) is
     relayed with its own content-type; the node's status, body and content-type come
@@ -257,13 +271,11 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
     if s is None:
         return None
     urls = ready_urls()
-    if not urls:
-        return None
     with _guard:
-        start = _rr % len(urls)
+        start = _rr % len(urls) if urls else 0
         _rr += 1
-    order = urls[start:] + urls[:start]
-    order = _least_loaded(order, gaze)
+    order = _least_loaded(urls[start:] + urls[:start], gaze) if urls else []
+    order += [u for u in online_urls() if u not in order]
     if not order:
         return None
     timeout = float(s.get("timeout_s", 300) or 300)
@@ -272,7 +284,7 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
         try:
             r = watched_post(f"{url}/{gaze}", lambda: _url_alive(url), content=body,
                              headers={"content-type": content_type}, auth=auth,
-                             timeout=httpx.Timeout(connect=3.0, read=timeout, write=30.0, pool=5.0))
+                             timeout=httpx.Timeout(connect=10.0, read=timeout, write=120.0, pool=5.0))
         except httpx.HTTPError as e:
             _mark_down(url, f"{gaze}: {type(e).__name__}")
             print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next", file=sys.stderr)
@@ -317,7 +329,7 @@ def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
     for url in order:
         try:
             r = httpx.post(f"{url}/{gaze}", data=data or {}, files=files, auth=auth,
-                           timeout=httpx.Timeout(connect=3.0, read=timeout, write=30.0, pool=5.0))
+                           timeout=httpx.Timeout(connect=10.0, read=timeout, write=120.0, pool=5.0))
         except httpx.HTTPError as e:
             _mark_down(url, f"{gaze}: {type(e).__name__}")
             print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next",
