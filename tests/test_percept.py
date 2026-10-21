@@ -304,3 +304,30 @@ def test_least_loaded_keeps_a_node_whose_health_check_timed_out_last(monkeypatch
     monkeypatch.setattr(httpx, "get", get)
     assert percept._least_loaded(["http://slow:8000", "http://ok:8000"], "pose") == \
         ["http://ok:8000", "http://slow:8000"]
+
+
+def test_healer_reallocates_a_relayed_or_failing_node_but_not_when_all_look_bad(monkeypatch):
+    """2026-10-20: Iris asks Salad for a different machine when one stays bad; never
+    when every node looks bad at once (that is the Mac's link)."""
+    from iris import salad_heal
+    monkeypatch.setattr(salad_heal.Healer, "_reallocate", lambda self, *a: None)
+    monkeypatch.setattr(salad_heal.threading, "Thread",
+                        lambda target, args, **kw: type("T", (), {"start": lambda s: target(*args)})())
+    salad = {"group": "percept-j"}
+    a, b = "percept-11111111-1111-1111-1111-111111111111", "percept-22222222-2222-2222-2222-222222222222"
+
+    def run(nodes_at):
+        h, hit = salad_heal.Healer("t"), None
+        for i in range(200):                                     # 200 × 5 s = 16.7 min
+            hit = h.observe(salad, nodes_at(i), now=1000.0 + 5 * i) or hit
+        return hit
+
+    ok = {"online": True, "ready": True, "relayed": False}
+    sick = {"online": True, "ready": False, "relayed": False}
+    relayed = {"online": True, "ready": True, "relayed": True}
+    assert run(lambda i: {a: ok, b: ok}) is None
+    assert run(lambda i: {a: ok, b: sick}) == b
+    assert run(lambda i: {a: ok, b: relayed}) == b
+    assert run(lambda i: {a: sick, b: sick}) is None             # every node at once
+    assert run(lambda i: {a: ok, b: sick if i % 2 else ok}) is None   # 50% is the link, not the node
+    assert salad_heal.Healer("t").observe(None, {b: sick}) is None    # no salad block: off

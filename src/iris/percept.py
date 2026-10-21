@@ -44,8 +44,10 @@ import time
 import httpx
 
 from . import config
+from .salad_heal import Healer
 
 _guard = threading.Lock()
+_healer = Healer("percept")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across ready nodes
@@ -82,6 +84,8 @@ def parse_peers(status: dict, *, tag: str, port: int) -> dict[str, dict]:
                 continue
         found[name] = {"url": f"http://{ips[0]}:{port}", "online": bool(peer.get("Online")),
                        "ready": False, "error": None,
+                       # no direct address = traffic goes through a Tailscale relay
+                       "relayed": bool(peer.get("Online")) and not peer.get("CurAddr"),
                        "_hs": str(peer.get("LastHandshake") or "")}
     for p in found.values():
         p.pop("_hs", None)
@@ -129,6 +133,7 @@ def refresh(force: bool = False) -> None:
     for name, node in found.items():
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
+    _healer.observe(s.get("salad"), found)
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}

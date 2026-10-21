@@ -1676,6 +1676,7 @@ class _LogFile:
         self.path, self.max_bytes, self.keep = path, max_bytes, keep
         self._fh = None
         self._size = 0
+        self._bol = True          # at the start of a line: the next text gets a timestamp
         self._open()
 
     def _open(self):
@@ -1709,8 +1710,23 @@ class _LogFile:
             pass          # couldn't rotate → just keep appending, never lose the log
         self._open()
 
+    def _stamped(self, data: str) -> str:
+        """Every line in the file starts with local wall-clock time (2026-10-20: without
+        it a Salad outage could not be lined up against anything). The console copy is
+        left as it was. print() hands over text and newline in separate writes, so the
+        stamp goes on the first text after a newline, not on each write."""
+        import time
+        out = []
+        for piece in data.splitlines(keepends=True):
+            if self._bol:
+                out.append(time.strftime("%Y-%m-%d %H:%M:%S "))
+            out.append(piece)
+            self._bol = piece.endswith("\n")
+        return "".join(out)
+
     def write(self, data):
         try:
+            data = self._stamped(data)
             self._fh.write(data)
             self._fh.flush()
             # Approximate: len() counts characters, the cap counts bytes. Logs are

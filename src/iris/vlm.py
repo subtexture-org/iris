@@ -39,6 +39,7 @@ import time
 import httpx
 
 from . import config
+from .salad_heal import Healer
 from . import percept
 from . import phala
 # The tailnet read, the /healthz probe and the user:pass parse are the same for every
@@ -46,6 +47,7 @@ from . import phala
 from .percept import _auth, _probe, _status, watched_post
 
 _guard = threading.Lock()
+_healer = Healer("vlm")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 # Calls running on each Salad node. Kept OUT of _nodes on purpose: refresh() rebuilds
 # _nodes over several seconds of probing and swaps it in whole, so a count stored there
@@ -144,6 +146,7 @@ def refresh(force: bool = False) -> None:
     for name, node in found.items():
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
+    _healer.observe(s.get("salad"), found)
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}

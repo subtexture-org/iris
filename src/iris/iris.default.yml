@@ -181,6 +181,9 @@ percept:
   api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the Salad group
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
+  # salad: {org: repolex-ai, project: m3rc-magic, group: percept-j, api_key_file: "~/.config/arke/salad-api-key"}
+  #   set = Iris asks Salad for another machine when a node stays relayed or fails
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never
 # ── vlm: Qwen 3.8 27B Q6_K on llama.cpp, Salad RTX 5090 (deploy/salad-vlm-llama) ──
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
 # When enabled, dispatches chat-completions requests to ready 5090 nodes.
@@ -199,6 +202,9 @@ vlm:
   api_auth: ""                                # user:pass == VLM_API_AUTH on the Salad group
   timeout_s: 300                              # the node's own nginx gives up at 300 s too
   refresh_s: 15
+  # salad: {org: repolex-ai, project: m3rc-magic, group: bonsai-a, api_key_file: "~/.config/arke/salad-api-key"}
+  #   set = Iris asks Salad for another machine when a node stays relayed or fails
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never
   max_in_flight: 2                            # slots per node (its -np): a weight for picking the least busy, never a refusal
   fallback_to_phala: true
   # local: the Mac's own caption server (src/iris/vlm_local.py = PrismML's llama-server on
