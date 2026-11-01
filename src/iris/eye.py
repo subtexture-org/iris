@@ -451,9 +451,12 @@ def _compose_via_qwen_spec():
     return s
 
 
-def _compose_via_qwen(system: str, user: str, max_tokens: int) -> str:
+def _compose_via_qwen(system: str | None, user: str, max_tokens: int,
+                      thinking: bool = False) -> str:
     """system+user → the model's text, over the OpenAI chat route. Raises on any
-    failure so compose()'s caller sees it rather than a silently worse prompt."""
+    failure so compose()'s caller sees it rather than a silently worse prompt.
+    Also serves /generate_text (Horae's conversational renders), which may send no
+    system part."""
     import httpx
     s = _compose_via_qwen_spec() or {}
     url = str(s.get("url") or "http://127.0.0.1:1219").rstrip("/")
@@ -461,12 +464,12 @@ def _compose_via_qwen(system: str, user: str, max_tokens: int) -> str:
         "model": "prism-ml/ternary-bonsai-2-27b",
         "max_tokens": max_tokens,
         # thinking OFF: compose wants the scene, not the reasoning that reached it.
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": {"enable_thinking": thinking},
         # the composer is a writer, not a sampler experiment: keep it close to the
         # settings the resident path uses so swapping the model is the only change.
         "temperature": 0.7, "top_p": 0.8,
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
+        "messages": ([{"role": "system", "content": system}] if system else [])
+                    + [{"role": "user", "content": user}],
     }
     r = httpx.post(f"{url}/v1/chat/completions", json=body,
                    timeout=httpx.Timeout(connect=2.0, read=float(s.get("timeout_s", 300) or 300),
@@ -1366,7 +1369,15 @@ class Eye:
         an instruction-heavy prompt (the composer) is understood as a role, not
         continued as text. Without this the model echoes 'output only the prompt,
         no lists…' back instead of writing the scene (the Day-82 compose regression).
-        Falls back to the raw-string path if the tokenizer has no chat template."""
+        Falls back to the raw-string path if the tokenizer has no chat template.
+
+        With vlm.local enabled this goes to the Mac's local model server (:1219)
+        instead, the same writer /compose uses: with models.load_at_boot false there
+        is no resident text model, and Horae's conversational renders were refused
+        with a 503 (goodlux, 2026-11-01)."""
+        if _compose_via_qwen_spec() is not None:
+            return _strip_think(_compose_via_qwen(system, prompt, max_tokens,
+                                                  thinking=not no_think))
         from mlx_lm import generate as _lm_generate
         from mlx_lm.sample_utils import make_sampler, make_logits_processors
         model, tok = self._load_text_llm()

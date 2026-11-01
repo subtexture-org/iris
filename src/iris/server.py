@@ -786,7 +786,8 @@ async def see_pose(image: Optional[UploadFile] = File(None),
 async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
                         no_think: bool = Form(True),
                         system: Optional[str] = Form(None)):
-    """plain text generation via the resident text LLM.
+    """plain text generation: the Mac's local model server (:1219) when vlm.local
+    is enabled, else the resident text LLM. Horae's conversational renders use it.
 
     `system` is a ONE-OFF for the iprompt tool test (2026-08-20): it rides
     the chat template as a TRUE system role, which an external composer needs —
