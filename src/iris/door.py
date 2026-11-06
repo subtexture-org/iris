@@ -373,6 +373,27 @@ async def percept_depth(request: Request):
     return await _percept_gaze("depth", request)
 
 
+@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+async def percept_face(request: Request):
+    """Relayed verbatim to the face server's own POST /face (deploy/face/app.py), at the
+    one address in iris.yml `face.url` — no tailnet discovery, a single fixed machine.
+    Its answer is forwarded unchanged; unreachable → 503 backend_down."""
+    s = config.get("face", default=None)
+    if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
+        return _unavailable(503, "face is disabled in iris.yml (face.enabled, face.url)")
+    url = str(s["url"]).rstrip("/") + "/face"
+    try:
+        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
+            r = await c.post(url, content=await request.body(),
+                             headers={"content-type": request.headers.get("content-type",
+                                                                          "application/octet-stream")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"face server {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue

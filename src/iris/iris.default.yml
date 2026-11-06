@@ -184,6 +184,13 @@ percept:
   # salad: {org: repolex-ai, project: m3rc-magic, group: percept-j, api_key_file: "~/.config/arke/salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
   #   80% of its health checks for 15 min (salad_heal.py); unset = never
+# ── face: InsightFace on katoptron's CPU (deploy/face) ──
+# Served ONLY at /percept/face on the door, a pure relay to `url` + /face. One fixed
+# machine, no discovery; unreachable → 503 backend_down.
+face:
+  enabled: false
+  url: "http://katoptron.local:1220"
+  timeout_s: 60
 # ── vlm: Qwen 3.8 27B Q6_K on llama.cpp, Salad RTX 5090 (deploy/salad-vlm-llama) ──
 # Forwarded from /percept/vlm on the door. Tailscale-discovered nodes tagged tag:vlm.
 # When enabled, dispatches chat-completions requests to ready 5090 nodes.
