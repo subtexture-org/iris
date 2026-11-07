@@ -236,6 +236,16 @@ vlm:
     repeat_penalty: 1.05
     max_in_flight: 4                          # relay side: match `parallel` (a weight, never a refusal)
     timeout_s: 300
+  # Bonsai-JEV (iris/vlm_jev.py): calibrated yes/no, 0-5 and choice decisions, relayed at
+  # /percept/vlm-jev. A second llama-server on vlm.local's model and mmproj files (macOS
+  # keeps one copy of the weights) plus the adapter from dakebakery/Bonsai-JEV in `dir`.
+  jev:
+    enabled: false
+    url: "http://127.0.0.1:1222"              # the /v1/decide wrapper
+    llama_port: 1221                          # its llama-server, localhost only
+    dir: "~/models/bonsai-jev"                # adapter/adapter.gguf + decision.json
+    ctx_size: 4096
+    parallel: 1
 
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body

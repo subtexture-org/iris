@@ -373,6 +373,27 @@ async def percept_depth(request: Request):
     return await _percept_gaze("depth", request)
 
 
+@app.post("/percept/vlm-jev", tags=["percept"], summary="Calibrated yes/no, 0-5 or choice answers about images (Bonsai-JEV on the Mac)")
+async def percept_vlm_jev(request: Request):
+    """Relayed verbatim to Bonsai-JEV's POST /v1/decide (iris/vlm_jev.py) at vlm.jev.url.
+    JSON body {kind, state, question, options?}; images only as data: URLs. Its answer
+    is forwarded unchanged; disabled or unreachable → 503 backend_down."""
+    from . import vlm_jev
+    s = vlm_jev.settings()
+    if not s["enabled"]:
+        return _unavailable(503, "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
+    url = f"http://{s['host']}:{s['port']}/v1/decide"
+    try:
+        async with httpx.AsyncClient(timeout=600) as c:
+            r = await c.post(url, content=await request.body(),
+                             headers={"content-type": request.headers.get("content-type",
+                                                                          "application/json")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"vlm-jev {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
           openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
 async def percept_face(request: Request):
@@ -559,6 +580,40 @@ def _ensure_vlm_local() -> None:
           f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
+def _vlm_jev_ports() -> tuple[int, int] | None:
+    """(wrapper port, llama-server port) of Bonsai-JEV (iris.vlm_jev), or None when
+    vlm.jev is disabled."""
+    from . import vlm_jev
+    s = vlm_jev.settings()
+    return (s["port"], s["llama_port"]) if s["enabled"] else None
+
+
+def _ensure_vlm_jev() -> None:
+    """Spawn Bonsai-JEV's llama-server and its /v1/decide wrapper detached if vlm.jev is
+    enabled and nothing listens on their ports (since 2026-11-07). Both append to
+    ~/.iris/vlm_jev.log."""
+    import os
+    import subprocess
+    ports = _vlm_jev_ports()
+    if ports is None:
+        print("  iris.boot: vlm.jev disabled — no Bonsai-JEV to raise", file=sys.stderr)
+        return
+    log = os.path.expanduser("~/.iris/vlm_jev.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    for port, args, label in ((ports[1], ["llama"], "Bonsai-JEV llama-server"),
+                              (ports[0], [], "Bonsai-JEV wrapper")):
+        pid = _mlx._listener_pid(port)
+        if pid is not None:
+            print(f"  iris.boot: {label} already listening on :{port} (pid {pid})", file=sys.stderr)
+            continue
+        cmd = [sys.executable, "-m", "iris.vlm_jev"] + args
+        with open(log, "ab") as lf:
+            subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+        print(f"  iris.boot: {label} not listening on :{port} — spawned "
+              f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
+
+
 def _warm_rosters() -> None:
     from . import percept, vlm
     for name, mod in (("vlm", vlm), ("percept", percept)):
@@ -594,6 +649,11 @@ def _boot():
         _ensure_vlm_local()
     except Exception as ex:
         print(f"  iris.boot: llama-server ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_vlm_jev()
+    except Exception as ex:
+        print(f"  iris.boot: Bonsai-JEV ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -687,6 +747,10 @@ def _stop(*, door_only: bool = False) -> bool:
         ok = _stop_port(lp, "llama-server (vlm.local)", 30) and ok
     else:
         print("iris: vlm.local disabled — no llama-server to stop")
+    jp = _vlm_jev_ports()
+    if jp is not None:
+        ok = _stop_port(jp[0], "Bonsai-JEV wrapper (vlm.jev)", 15) and ok
+        ok = _stop_port(jp[1], "Bonsai-JEV llama-server (vlm.jev)", 30) and ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
