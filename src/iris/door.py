@@ -373,7 +373,46 @@ async def percept_depth(request: Request):
     return await _percept_gaze("depth", request)
 
 
-@app.post("/percept/vlm-jev", tags=["percept"], summary="Calibrated yes/no, 0-5 or choice answers about images (Bonsai-JEV on the Mac)")
+_JEV_IMG = {"image": "data:image/png;base64,iVBORw0KGgo..."}
+_VLM_JEV_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {
+        "schema": {"type": "object", "required": ["kind", "state", "question"], "properties": {
+            "kind": {"type": "string", "enum": ["noul", "score", "choice"],
+                     "description": "noul = yes/no (options false, true); score = 0-5; "
+                                    "choice = one of the 2-16 `options` you pass"},
+            "state": {"description": "What the question is about: a string, or a list of strings "
+                                     "and {\"image\": \"data:image/...;base64,...\"} objects. Images "
+                                     "only as data: URLs; file paths and web addresses get a 400.",
+                      "oneOf": [{"type": "string"}, {"type": "array", "items": {"oneOf": [
+                          {"type": "string"},
+                          {"type": "object", "required": ["image"],
+                           "properties": {"image": {"type": "string"}}}]}}]},
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 16,
+                        "description": "choice only"},
+            "debug": {"type": "boolean", "default": False,
+                      "description": "adds raw logprobs, bias, temperature and timings"}}},
+        "examples": {
+            "yes/no": {"value": {"kind": "noul", "state": [_JEV_IMG],
+                                 "question": "Is there a person in this image?"}},
+            "score 0-5": {"value": {"kind": "score", "state": [_JEV_IMG],
+                                    "question": "How well lit is this scene?"}},
+            "choice": {"value": {"kind": "choice", "state": [_JEV_IMG],
+                                 "question": "What is the main colour of the walls?",
+                                 "options": ["white", "green", "blue", "red"]}}}}}},
+    "responses": {"200": {"description": "Probabilities over the options, from one forward pass",
+                          "content": {"application/json": {"example": {
+                              "kind": "noul", "options": ["false", "true"],
+                              "probabilities": [0.037, 0.963], "choice_index": 1, "choice": "true",
+                              "elapsed_seconds": 11.2, "n_prompt_tokens": 1068, "n_cached": 0,
+                              "model": "dakebakery/Bonsai-JEV", "protocol": "jev27-bare-v1"}}}},
+                  "400": {"description": "bad kind, wrong number of options, or an image that is not a data: URL"},
+                  "500": {"description": "llama-server failed on a valid request"},
+                  "503": {"description": "vlm-jev disabled in iris.yml or its servers unreachable"}}}
+
+
+@app.post("/percept/vlm-jev", tags=["percept"], summary="Calibrated yes/no, 0-5 or choice answers about images (Bonsai-JEV on the Mac)",
+          openapi_extra=_VLM_JEV_DOC)
 async def percept_vlm_jev(request: Request):
     """Relayed verbatim to Bonsai-JEV's POST /v1/decide (iris/vlm_jev.py) at vlm.jev.url.
     JSON body {kind, state, question, options?}; images only as data: URLs. Its answer
