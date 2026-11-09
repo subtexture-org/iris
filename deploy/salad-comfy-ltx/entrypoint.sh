@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# salad-comfy-ltx entrypoint — hardware guard, optional tailnet join, nginx, models, ComfyUI.
+# salad-comfy-ltx entrypoint — hardware guard, tailnet join, nginx, models, ComfyUI.
+#
+# Reached over the tailnet only (tag:ltx), like the forge, percept and vlm nodes: no
+# public gateway and no password (goodlux, 2026-11-09). COMFY_API_AUTH puts Basic auth
+# back in front for a group that does have a public gateway; without it, a tailnet key
+# is required so the interface is never open to the internet.
 #
 # Environment variables:
-#   COMFY_API_AUTH    user:pass for Basic auth on the whole interface (required)
+#   TS_AUTHKEY        tailnet key tagged tag:ltx (required unless COMFY_API_AUTH is set)
+#   COMFY_API_AUTH    optional user:pass for Basic auth on the whole interface
 #   HF_TOKEN          Hugging Face token of an account that accepted the LTX-2.5 licence (required)
 #   MIN_VRAM_MIB      default 30000 (RTX 5090 32 GB guard)
 #   MIN_DRIVER        default 580 (torch cu130's floor)
 #   TRANSFORMER       int8 (default, the file clxbox runs) or nvfp4 (Blackwell-only 4-bit file)
 #   PROMPT_ENHANCER   1 (default) fetches Gemma 4 E2B for the template's prompt_enhance switch
-#   TS_AUTHKEY        optional tailnet key; joins with TS_TAG (default tag:video)
+#   TS_TAG            default tag:ltx
 #   TS_DEBUG_MTU      1150 on Salad (prevents WireGuard packet drop)
 #   COMFY_EXTRA_ARGS  anything else for main.py, eval'd into the arg list
 #
@@ -54,29 +60,38 @@ echo "disk: $(df -h /app | tail -1)"
     sleep 60
   done ) &
 
-: "${COMFY_API_AUTH:?FATAL: COMFY_API_AUTH (user:pass) is required}"
+if [ -z "${COMFY_API_AUTH:-}" ] && [ -z "${TS_AUTHKEY:-}" ]; then
+    echo "FATAL: neither TS_AUTHKEY nor COMFY_API_AUTH is set — refusing to serve ComfyUI unprotected"
+    exit 1
+fi
 : "${HF_TOKEN:?FATAL: HF_TOKEN is required (LTX-2.5 is a gated repo)}"
 
-# ── 2. Optional tailnet join ─────────────────────────────────────────────────
+# ── 2. Tailnet join ─────────────────────────────────────────────────
 if [ -n "${TS_AUTHKEY:-}" ]; then
     TS_SOCK=/run/tailscale/tailscaled.sock
     tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state \
                --socket="$TS_SOCK" >/tmp/tailscaled.log 2>&1 &
     for i in $(seq 1 30); do tailscale --socket="$TS_SOCK" status >/dev/null 2>&1 && break; sleep 1; done
-    TS_HOST="comfy-${SALAD_MACHINE_ID:-$(hostname)}"
+    TS_HOST="ltx-${SALAD_MACHINE_ID:-$(hostname)}"
     if ! tailscale --socket="$TS_SOCK" up --authkey="$TS_AUTHKEY" --hostname="${TS_HOST:0:63}" \
-            --advertise-tags="${TS_TAG:-tag:video}" --accept-dns=false --accept-routes=false; then
+            --advertise-tags="${TS_TAG:-tag:ltx}" --accept-dns=false --accept-routes=false; then
         echo "FATAL: tailscale up failed"; tail -20 /tmp/tailscaled.log; exit 1
     fi
     echo "tailnet connected: $(tailscale --socket="$TS_SOCK" ip -4) as ${TS_HOST:0:63}"
 else
-    echo "no TS_AUTHKEY — reachable through the Salad Container Gateway only"
+    echo "no TS_AUTHKEY — reachable through the Salad Container Gateway only, behind Basic auth"
 fi
 
-# ── 3. nginx: /healthz open, everything else behind the password ─────────────
-htpasswd -bc /etc/nginx/.htpasswd "${COMFY_API_AUTH%%:*}" "${COMFY_API_AUTH#*:}" >/dev/null 2>&1 \
-    || { echo "FATAL: could not write htpasswd"; exit 1; }
-chmod 644 /etc/nginx/.htpasswd
+# ── 3. nginx: the password only when COMFY_API_AUTH is set ───────────────────
+if [ -n "${COMFY_API_AUTH:-}" ]; then
+    htpasswd -bc /etc/nginx/.htpasswd "${COMFY_API_AUTH%%:*}" "${COMFY_API_AUTH#*:}" >/dev/null 2>&1 \
+        || { echo "FATAL: could not write htpasswd"; exit 1; }
+    chmod 644 /etc/nginx/.htpasswd
+    echo "nginx: Basic auth on"
+else
+    sed -i '/auth_basic/d' /etc/nginx/comfy.conf
+    echo "nginx: no password (tailnet only)"
+fi
 nginx -t -c /etc/nginx/comfy.conf || { echo "FATAL: nginx config test failed"; exit 1; }
 nginx -c /etc/nginx/comfy.conf -g 'daemon off;' &
 echo "nginx on port 8000"
