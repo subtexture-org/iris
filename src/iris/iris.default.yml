@@ -247,6 +247,21 @@ vlm:
     ctx_size: 4096
     parallel: 1
 
+# ── video_embed: one recall vector per video, on the Mac (iris/video_embed.py) ──────
+# Relayed at POST /percept/video-embed. Qwen3-VL-Embedding-2B 8-bit (the model /embed
+# uses), so video vectors share the image/text index. A process of its own, raised by
+# `iris start` and stopped by `iris stop`; log ~/.iris/video_embed.log. Footprint
+# 5.6 GB after a few clips (2.5 GB weights, the rest working memory and the 2 GB MLX
+# cache); 4-11 s per clip. Frame defaults are Qwen's own.
+video_embed:
+  enabled: false
+  url: "http://127.0.0.1:1223"
+  model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
+  fps: 1                                      # frames per second of video
+  max_frames: 64                              # spread evenly over longer clips
+  total_pixels: 7864320                       # across all frames (10 x 768 x 32 x 32)
+  cache_limit_gb: 2
+
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body
 # Phala should see (model, messages with the image as a data: URL, provider.aci_verified,

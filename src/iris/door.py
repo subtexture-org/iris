@@ -433,6 +433,51 @@ async def percept_vlm_jev(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
+_VIDEO_EMBED_DOC = {
+    "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["video"], "properties": {
+            "video": {"type": "string", "format": "binary",
+                      "description": "the video, as an upload (anything ffmpeg reads: mp4, mov, webm ...)"},
+            "text": {"type": "string", "description": "optional text embedded jointly with the video"},
+            "fps": {"type": "number", "description": "frames per second of video to look at; server default 1"},
+            "max_frames": {"type": "integer",
+                           "description": "most frames, spread evenly over the clip; server default 64"}}}}}},
+    "responses": {"200": {"description": "One vector for the whole video, in the same space as /percept/embed",
+                          "content": {"application/json": {"example": {
+                              "vector": [0.0123, -0.0456, "... 2048 numbers"], "dim": 2048, "frames": 12,
+                              "frame_times": [0.0, 1.0, 2.0, "..."], "duration_seconds": 12.042,
+                              "input_tokens": 3725, "truncated": False, "elapsed_seconds": 6.1,
+                              "model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
+                              "precision": "8bit-mlx", "provider": "mac"}}}},
+                  "422": {"description": "the upload is not a video ffmpeg can decode; do not retry"},
+                  "500": {"description": "the model failed on a readable video; retry later"},
+                  "503": {"description": "video-embed disabled in iris.yml, still loading, or unreachable"}}}
+
+
+@app.post("/percept/video-embed", tags=["percept"],
+          summary="Recall vector for a whole video (Qwen3-VL-Embedding-2B on the Mac) — video only",
+          openapi_extra=_VIDEO_EMBED_DOC)
+async def percept_video_embed(request: Request):
+    """Relayed verbatim to iris/video_embed.py's POST /embed at video_embed.url: multipart
+    `video` (+ optional `text`, `fps`, `max_frames`). For VIDEOS only; images and text go
+    to /percept/embed. The vector shares /percept/embed's index (same model, cosine
+    0.999 to the bf16 model). Its answer is forwarded unchanged; disabled or unreachable
+    → 503 backend_down."""
+    from . import video_embed
+    s = video_embed.settings()
+    if not s["enabled"]:
+        return _unavailable(503, "video-embed is disabled in iris.yml (video_embed.enabled)")
+    url = f"http://{s['host']}:{s['port']}/embed"
+    try:
+        async with httpx.AsyncClient(timeout=600) as c:
+            r = await c.post(url, content=request.stream(),
+                             headers={"content-type": request.headers.get("content-type", "")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"video-embed {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
           openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
 async def percept_face(request: Request):
@@ -653,6 +698,37 @@ def _ensure_vlm_jev() -> None:
               f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
+def _video_embed_port() -> int | None:
+    """Port of the video embed server (iris.video_embed), or None when disabled."""
+    from . import video_embed
+    s = video_embed.settings()
+    return s["port"] if s["enabled"] else None
+
+
+def _ensure_video_embed() -> None:
+    """Spawn the video embed server detached if video_embed is enabled and nothing
+    listens on its port (since 2026-11-13). Appends to ~/.iris/video_embed.log."""
+    import os
+    import subprocess
+    port = _video_embed_port()
+    if port is None:
+        print("  iris.boot: video_embed disabled — no video embed server to raise", file=sys.stderr)
+        return
+    pid = _mlx._listener_pid(port)
+    if pid is not None:
+        print(f"  iris.boot: video embed server already listening on :{port} (pid {pid})",
+              file=sys.stderr)
+        return
+    log = os.path.expanduser("~/.iris/video_embed.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = [sys.executable, "-m", "iris.video_embed"]
+    with open(log, "ab") as lf:
+        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    print(f"  iris.boot: video embed server not listening on :{port} — spawned "
+          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
+
+
 def _warm_rosters() -> None:
     from . import percept, vlm
     for name, mod in (("vlm", vlm), ("percept", percept)):
@@ -693,6 +769,11 @@ def _boot():
         _ensure_vlm_jev()
     except Exception as ex:
         print(f"  iris.boot: Bonsai-JEV ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_video_embed()
+    except Exception as ex:
+        print(f"  iris.boot: video embed ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -790,6 +871,10 @@ def _stop(*, door_only: bool = False) -> bool:
     if jp is not None:
         ok = _stop_port(jp[0], "Bonsai-JEV wrapper (vlm.jev)", 15) and ok
         ok = _stop_port(jp[1], "Bonsai-JEV llama-server (vlm.jev)", 30) and ok
+    vp = _video_embed_port()
+    if vp is not None:
+        # one embed is ~6 s; a long clip's decode adds a few more
+        ok = _stop_port(vp, "video embed server (video_embed)", 30) and ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
