@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the salad-comfy-ltx container group on SaladCloud — ComfyUI + LTX-2.5 on one
-# RTX 5090, for video sessions started when they are wanted and stopped after.
+# RTX 5090 or RTX 4090 (GPU=4090, goodlux 2026-11-15: the 5090 rendered a clip only
+# ~15% faster, costs ~37% more, and the 4090 matches clxbox).
 #
 # Reached over the tailnet only, as ltx-<machine id> tagged tag:ltx, like the forge,
 # percept and vlm groups: no Salad gateway, so no public address and no password
@@ -22,6 +23,8 @@
 #   MEMORY_MB          default 61440 — Salad's ceiling is 60 GB; clxbox has 62 GB and
 #                      that is what capped clip length there (2026-11-08)
 #   PRIORITY           default low
+#   GPU                5090 (default) or 4090 — picks the Salad class and the VRAM guard
+#   COMFY_EXTRA_ARGS   default "--reserve-vram 2 --cache-ram 20" (what comfy-ltx-b runs)
 
 set -euo pipefail
 : "${SALAD_API_KEY:?}"; : "${DOCKERHUB_TOKEN:?}"; : "${HF_TOKEN:?}"; : "${TS_AUTHKEY:?}"
@@ -33,10 +36,16 @@ IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:comfy-ltx-v1.2}"
 TRANSFORMER="${TRANSFORMER:-int8}"
 MEMORY_MB="${MEMORY_MB:-61440}"
 PRIORITY="${PRIORITY:-low}"
-GPU_CLASSES='["851399fb-7329-4195-a042-d6514b28cf33"]'   # RTX 5090 32 GB
+GPU="${GPU:-5090}"
+COMFY_EXTRA_ARGS="${COMFY_EXTRA_ARGS:---reserve-vram 2 --cache-ram 20}"
+case "$GPU" in
+  5090) GPU_CLASSES='["851399fb-7329-4195-a042-d6514b28cf33"]'; MIN_VRAM_MIB=30000 ;;  # RTX 5090 32 GB
+  4090) GPU_CLASSES='["ed563892-aacd-40f5-80b7-90c9be6c759b"]'; MIN_VRAM_MIB=23000 ;;  # RTX 4090 24 GB
+  *) echo "GPU must be 5090 or 4090, not ${GPU}" >&2; exit 1 ;;
+esac
 API="https://api.salad.com/api/public/organizations/${SALAD_ORG}/projects/${SALAD_PROJECT}/containers"
 
-echo "Deploying ${GROUP_NAME} (1x RTX 5090, ${MEMORY_MB} MB RAM, priority=${PRIORITY}, transformer ${TRANSFORMER})..."
+echo "Deploying ${GROUP_NAME} (1x RTX ${GPU}, ${MEMORY_MB} MB RAM, priority=${PRIORITY}, transformer ${TRANSFORMER})..."
 OUT=$(mktemp)
 CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
   -H "Salad-Api-Key: ${SALAD_API_KEY}" -H "Content-Type: application/json" -d @- <<JSON
@@ -59,7 +68,9 @@ CODE=$(curl -sS -o "$OUT" -w "%{http_code}" -X POST "$API" \
       "TS_TAG": "tag:ltx",
       "TS_DEBUG_MTU": "1150",
       "HF_TOKEN": "${HF_TOKEN}",
-      "TRANSFORMER": "${TRANSFORMER}"
+      "TRANSFORMER": "${TRANSFORMER}",
+      "MIN_VRAM_MIB": "${MIN_VRAM_MIB}",
+      "COMFY_EXTRA_ARGS": "${COMFY_EXTRA_ARGS}"
     },
     "registry_authentication": {
       "basic": { "username": "${DOCKERHUB_USER}", "password": "${DOCKERHUB_TOKEN}" }
