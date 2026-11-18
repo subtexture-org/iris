@@ -183,3 +183,64 @@ def test_alarm_shouts_on_two_misses_repeats_every_minute_and_says_back():
     # two siblings are tracked apart
     assert a.observe("arke", False, 121) is None and a.observe("arke", False, 136) == "down"
     assert a.down_now() == ["arke"]
+
+
+def test_apple_vision_routes_bounce_when_disabled(monkeypatch):
+    """apple_vision.enabled is false in the shipped defaults: each of the four routes
+    answers the 503 contract instead of reaching for a server that is not there."""
+    door = _door(monkeypatch, 1)
+    client = TestClient(door.app)
+    for route in ("aesthetics", "ocr", "labels", "featureprint"):
+        r = client.post(f"/percept/{route}", files={"image": ("x.png", b"\x89PNG", "image/png")})
+        assert r.status_code == 503, route
+        assert r.json()["reason"] == "backend_down"
+        assert "apple_vision.enabled" in r.json()["detail"]
+
+
+def test_apple_vision_routes_relay_verbatim(monkeypatch):
+    """A fake Apple Vision server: the door hands over the multipart body untouched, on
+    the matching path, and returns the status and body it got."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("content-length") or 0)
+            body = self.rfile.read(n) if n else self.rfile.read1(65536)
+            seen.append((self.path, self.headers.get("content-type"), body))
+            status = 422 if self.path == "/ocr" else 200
+            payload = json.dumps({"detail": "apple-vision: not an image"} if status == 422
+                                 else {"model": "apple-vision-labels", "confidence": 0.5}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):  # quiet
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        door = _door(monkeypatch, 1)
+        from iris import apple_vision
+        monkeypatch.setattr(apple_vision, "settings", lambda: {
+            "enabled": True, "host": "127.0.0.1", "port": srv.server_address[1]})
+        client = TestClient(door.app)
+        r = client.post("/percept/labels", files={"image": ("x.png", b"PNGBYTES", "image/png")},
+                        data={"confidence": "0.5"})
+        assert r.status_code == 200
+        assert r.json() == {"model": "apple-vision-labels", "confidence": 0.5}
+        path, ctype, body = seen[-1]
+        assert path == "/labels"
+        assert ctype.startswith("multipart/form-data")
+        assert b"PNGBYTES" in body and b'name="confidence"' in body
+        r = client.post("/percept/ocr", files={"image": ("x.txt", b"hello", "text/plain")})
+        assert r.status_code == 422                    # the server's own verdict, passed through
+        assert seen[-1][0] == "/ocr"
+    finally:
+        srv.shutdown()

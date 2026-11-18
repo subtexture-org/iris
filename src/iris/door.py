@@ -478,6 +478,79 @@ async def percept_video_embed(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
+async def _apple_vision(route: str, request: Request):
+    """Relay a multipart body verbatim to iris/apple_vision.py at apple_vision.url and
+    return its answer unchanged; disabled or unreachable → 503 backend_down. Every
+    answer carries `model`, `revision` (Apple's request revision), `os_version`,
+    `provider`, `image_width`, `image_height` and `elapsed_seconds`."""
+    from . import apple_vision
+    s = apple_vision.settings()
+    if not s["enabled"]:
+        return _unavailable(503, "apple-vision is disabled in iris.yml (apple_vision.enabled)")
+    url = f"http://{s['host']}:{s['port']}/{route}"
+    try:
+        async with httpx.AsyncClient(timeout=120) as c:
+            r = await c.post(url, content=request.stream(),
+                             headers={"content-type": request.headers.get("content-type", "")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"apple-vision {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
+@app.post("/percept/aesthetics", tags=["percept"],
+          summary="Aesthetics score and utility flag (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+async def percept_aesthetics(request: Request):
+    """Apple's CalculateImageAestheticsScoresRequest. `overall_score` runs from -1 to 1.
+    `is_utility` is true for screenshots, documents, receipts and diagrams; on many of
+    those the score is exactly 0, so read the flag, not the score. Relayed verbatim to
+    iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("aesthetics", request)
+
+
+@app.post("/percept/ocr", tags=["percept"],
+          summary="Text in the image, line by line with confidence (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "languages": {"type": "string", "description": "comma-separated, e.g. en-US,zh-Hans; absent = Apple's default"},
+              "detect_language": {"type": "boolean", "description": "absent = Apple's default"},
+              "language_correction": {"type": "boolean", "description": "absent = Apple's default"},
+              "level": {"type": "string", "description": "accurate or fast; server default accurate"}},
+              ["image"]))
+async def percept_ocr(request: Request):
+    """Apple's RecognizeTextRequest. `lines` holds one entry per line found: `text`,
+    `confidence` (0 to 1) and `box` (x, y, width, height as fractions of the image,
+    measured from the top-left corner). Keep the confidence: text that a render only
+    imitates comes back as nonsense lines, and confidence is the only filter. Relayed
+    verbatim to iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("ocr", request)
+
+
+@app.post("/percept/labels", tags=["percept"],
+          summary="Labels from Apple's fixed list of 1,303 (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "confidence": {"type": "number", "description": "lowest confidence returned; server default 0.3"}},
+              ["image"]))
+async def percept_labels(request: Request):
+    """Apple's ClassifyImageRequest. `labels` holds every label at or above `confidence`,
+    highest first, each with its own confidence; the answer echoes the threshold used.
+    Relayed verbatim to iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("labels", request)
+
+
+@app.post("/percept/featureprint", tags=["percept"],
+          summary="Image similarity vector, 768 numbers (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+async def percept_featureprint(request: Request):
+    """Apple's GenerateImageFeaturePrintRequest. `vector` is 768 floats exactly as Apple
+    returns them, with `dim`. It compares images with images only, and it is NOT in
+    /percept/embed's space: keep it in an index of its own, keyed on `model`, `revision`
+    and `os_version`. Relayed verbatim to iris/apple_vision.py; 422 = not an image."""
+    return await _apple_vision("featureprint", request)
+
+
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
           openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
 async def percept_face(request: Request):
@@ -729,6 +802,37 @@ def _ensure_video_embed() -> None:
           f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
+def _apple_vision_port() -> int | None:
+    """Port of the Apple Vision server (iris.apple_vision), or None when disabled."""
+    from . import apple_vision
+    s = apple_vision.settings()
+    return s["port"] if s["enabled"] else None
+
+
+def _ensure_apple_vision() -> None:
+    """Spawn the Apple Vision server detached if apple_vision is enabled and nothing
+    listens on its port (since 2026-11-17). Appends to ~/.iris/apple_vision.log."""
+    import os
+    import subprocess
+    port = _apple_vision_port()
+    if port is None:
+        print("  iris.boot: apple_vision disabled — no Apple Vision server to raise", file=sys.stderr)
+        return
+    pid = _mlx._listener_pid(port)
+    if pid is not None:
+        print(f"  iris.boot: Apple Vision server already listening on :{port} (pid {pid})",
+              file=sys.stderr)
+        return
+    log = os.path.expanduser("~/.iris/apple_vision.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = [sys.executable, "-m", "iris.apple_vision"]
+    with open(log, "ab") as lf:
+        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    print(f"  iris.boot: Apple Vision server not listening on :{port} — spawned "
+          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
+
+
 def _warm_rosters() -> None:
     from . import percept, vlm
     for name, mod in (("vlm", vlm), ("percept", percept)):
@@ -774,6 +878,11 @@ def _boot():
         _ensure_video_embed()
     except Exception as ex:
         print(f"  iris.boot: video embed ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_apple_vision()
+    except Exception as ex:
+        print(f"  iris.boot: Apple Vision ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -875,6 +984,9 @@ def _stop(*, door_only: bool = False) -> bool:
     if vp is not None:
         # one embed is ~6 s; a long clip's decode adds a few more
         ok = _stop_port(vp, "video embed server (video_embed)", 30) and ok
+    ap = _apple_vision_port()
+    if ap is not None:
+        ok = _stop_port(ap, "Apple Vision server (apple_vision)", 15) and ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:

@@ -262,6 +262,16 @@ video_embed:
   total_pixels: 7864320                       # across all frames (10 x 768 x 32 x 32)
   cache_limit_gb: 2
 
+# ── apple_vision: Apple's on-device Vision requests (iris/apple_vision.py) ─────────
+# Relayed at POST /percept/aesthetics, /percept/ocr, /percept/labels and
+# /percept/featureprint. A process of its own that keeps one small Swift program
+# running (compiled from iris/apple_vision.swift on first start; needs swiftc and
+# macOS 15+). Raised by `iris start`, stopped by `iris stop`; log
+# ~/.iris/apple_vision.log. No model files: the models ship with macOS.
+apple_vision:
+  enabled: false
+  url: "http://127.0.0.1:1224"
+
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body
 # Phala should see (model, messages with the image as a data: URL, provider.aci_verified,
