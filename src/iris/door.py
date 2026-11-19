@@ -715,7 +715,7 @@ def _ensure_vlm_local() -> None:
     """Spawn the local llama-server (iris.vlm_local) detached if vlm.local is enabled
     and nothing listens on its port. Since 2026-09-22 it is part of the rig: `iris
     start` raises it and `iris stop` takes it down, so a restart does not leave
-    captions dead. Its output is appended to ~/.iris/vlm_local.log."""
+    captions dead. Its output is appended to ~/.local/state/iris/vlm_local.log."""
     import os
     import subprocess
     port = _vlm_local_port()
@@ -727,7 +727,7 @@ def _ensure_vlm_local() -> None:
         print(f"  iris.boot: llama-server already listening on :{port} (pid {pid})",
               file=sys.stderr)
         return
-    log = os.path.expanduser("~/.iris/vlm_local.log")
+    log = os.path.expanduser("~/.local/state/iris/vlm_local.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = [sys.executable, "-m", "iris.vlm_local"]
     with open(log, "ab") as lf:
@@ -748,14 +748,14 @@ def _vlm_jev_ports() -> tuple[int, int] | None:
 def _ensure_vlm_jev() -> None:
     """Spawn Bonsai-JEV's llama-server and its /v1/decide wrapper detached if vlm.jev is
     enabled and nothing listens on their ports (since 2026-11-07). Both append to
-    ~/.iris/vlm_jev.log."""
+    ~/.local/state/iris/vlm_jev.log."""
     import os
     import subprocess
     ports = _vlm_jev_ports()
     if ports is None:
         print("  iris.boot: vlm.jev disabled — no Bonsai-JEV to raise", file=sys.stderr)
         return
-    log = os.path.expanduser("~/.iris/vlm_jev.log")
+    log = os.path.expanduser("~/.local/state/iris/vlm_jev.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     for port, args, label in ((ports[1], ["llama"], "Bonsai-JEV llama-server"),
                               (ports[0], [], "Bonsai-JEV wrapper")):
@@ -780,7 +780,7 @@ def _video_embed_port() -> int | None:
 
 def _ensure_video_embed() -> None:
     """Spawn the video embed server detached if video_embed is enabled and nothing
-    listens on its port (since 2026-11-13). Appends to ~/.iris/video_embed.log."""
+    listens on its port (since 2026-11-13). Appends to ~/.local/state/iris/video_embed.log."""
     import os
     import subprocess
     port = _video_embed_port()
@@ -792,7 +792,7 @@ def _ensure_video_embed() -> None:
         print(f"  iris.boot: video embed server already listening on :{port} (pid {pid})",
               file=sys.stderr)
         return
-    log = os.path.expanduser("~/.iris/video_embed.log")
+    log = os.path.expanduser("~/.local/state/iris/video_embed.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = [sys.executable, "-m", "iris.video_embed"]
     with open(log, "ab") as lf:
@@ -811,7 +811,7 @@ def _apple_vision_port() -> int | None:
 
 def _ensure_apple_vision() -> None:
     """Spawn the Apple Vision server detached if apple_vision is enabled and nothing
-    listens on its port (since 2026-11-17). Appends to ~/.iris/apple_vision.log."""
+    listens on its port (since 2026-11-17). Appends to ~/.local/state/iris/apple_vision.log."""
     import os
     import subprocess
     port = _apple_vision_port()
@@ -823,7 +823,7 @@ def _ensure_apple_vision() -> None:
         print(f"  iris.boot: Apple Vision server already listening on :{port} (pid {pid})",
               file=sys.stderr)
         return
-    log = os.path.expanduser("~/.iris/apple_vision.log")
+    log = os.path.expanduser("~/.local/state/iris/apple_vision.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = [sys.executable, "-m", "iris.apple_vision"]
     with open(log, "ab") as lf:
@@ -895,7 +895,7 @@ def _boot():
 # ── lifecycle: iris start | stop | restart | status — the whole rig ─────────────
 def _door_log_path() -> str:
     import os
-    return os.path.expanduser(str(config.get("server", "log_file") or "~/.iris/iris.log"))
+    return os.path.expanduser(str(config.get("server", "log_file") or "~/.local/state/iris/iris.log"))
 
 
 def _stop_port(port: int, label: str, drain_s: int) -> bool:

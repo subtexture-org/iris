@@ -36,7 +36,7 @@ server:
   # on write, because Iris dies by SIGKILL: jetsam takes the fattest process when the
   # Mac runs out of memory, and at tier max that is reliably us (~24GB resident). A
   # buffered line is lost exactly when it is the only record of the death.
-  log_file:   "~/.iris/iris.log"
+  log_file:   "~/.local/state/iris/iris.log"
   log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
   log_keep:   2     # how many rotations to keep. Worst case on disk = max_mb*(keep+1)
 
@@ -57,7 +57,7 @@ models:
 mlx:
   host: "127.0.0.1"
   port: 1218
-  log_file: "~/.iris/irisd.log"     # its own log — two processes, two files
+  log_file: "~/.local/state/iris/irisd.log"     # its own log — two processes, two files
   # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
   # takes it down. false = irisd is somebody else's lifecycle (door only forwards).
   managed: true
@@ -250,7 +250,7 @@ vlm:
 # ── video_embed: one recall vector per video, on the Mac (iris/video_embed.py) ──────
 # Relayed at POST /percept/video-embed. Qwen3-VL-Embedding-2B 8-bit (the model /embed
 # uses), so video vectors share the image/text index. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log ~/.iris/video_embed.log. Footprint
+# `iris start` and stopped by `iris stop`; log ~/.local/state/iris/video_embed.log. Footprint
 # 5.6 GB after a few clips (2.5 GB weights, the rest working memory and the 2 GB MLX
 # cache); 4-11 s per clip. Frame defaults are Qwen's own.
 video_embed:
@@ -267,7 +267,7 @@ video_embed:
 # /percept/featureprint. A process of its own that keeps one small Swift program
 # running (compiled from iris/apple_vision.swift on first start; needs swiftc and
 # macOS 15+). Raised by `iris start`, stopped by `iris stop`; log
-# ~/.iris/apple_vision.log. No model files: the models ship with macOS.
+# ~/.local/state/iris/apple_vision.log. No model files: the models ship with macOS.
 apple_vision:
   enabled: false
   url: "http://127.0.0.1:1224"

@@ -108,7 +108,7 @@ which Apple does not promise). It compares images with images only. It is **not*
 | server | `iris/apple_vision.py`, `POST /aesthetics`, `/ocr`, `/labels`, `/featureprint` and `GET /health` on 127.0.0.1:1224 |
 | Swift program | `iris/apple_vision.swift`, compiled by the server with `swiftc -O` into `~/.iris/bin/apple_vision` when the source is newer than the binary |
 | config | `apple_vision` in iris.yml (`enabled`, `url`) |
-| lifecycle | `iris start` raises it, `iris stop` stops it; log `~/.iris/apple_vision.log` |
+| lifecycle | `iris start` raises it, `iris stop` stops it; log `~/.local/state/iris/apple_vision.log` |
 | needs | macOS 15 or later, and `swiftc` (Xcode or the command line tools) |
 
 The server keeps one copy of the Swift program running and gives it one image at a

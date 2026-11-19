@@ -4,7 +4,7 @@
 
 Relayed by the door (port 1215) at POST /percept/aesthetics, /percept/ocr,
 /percept/labels and /percept/featureprint. Raised by `iris start`, stopped by
-`iris stop`; log ~/.iris/apple_vision.log. Decided by goodlux, 2026-11-17: Pan should
+`iris stop`; log ~/.local/state/iris/apple_vision.log. Decided by goodlux, 2026-11-17: Pan should
 need no second install to get these, so they live in Iris.
 
     POST /aesthetics    image                 -> overall_score (-1..1), is_utility

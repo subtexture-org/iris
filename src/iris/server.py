@@ -376,13 +376,15 @@ def _ensure_arke():
         print(f"  iris.boot: arke already up at {base}", file=sys.stderr)
         return
     cmd = str(config.get("render", "ensure_arke_cmd")).strip()
-    log_path = os.path.expanduser("~/.config/arke/arke.log")
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    with open(log_path, "a") as lf:
+    # Arke appends to its own log, ~/.local/state/arke/arke.log (since 2026-11-19).
+    # What it prints before that log is open (an import error) lands in arke-start.out.
+    out_path = os.path.expanduser("~/.local/state/arke/arke-start.out")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w") as lf:
         subprocess.Popen(cmd.split(), stdout=lf, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     print(f"  iris.boot: arke not answering at {base} — spawned `{cmd}` "
-          f"(log: {log_path})", file=sys.stderr)
+          f"(log: ~/.local/state/arke/arke.log)", file=sys.stderr)
 
 
 @app.on_event("startup")
@@ -1771,10 +1773,10 @@ class _Tee:
 
 
 def _log_path():
-    """Where irisd's durable log lives (mlx.log_file); defaults ~/.iris/irisd.log.
+    """Where irisd's durable log lives (mlx.log_file); defaults ~/.local/state/iris/irisd.log.
     The door logs to server.log_file — two processes, two files, no interleaving."""
     import os
-    p = config.get("mlx", "log_file") or "~/.iris/irisd.log"
+    p = config.get("mlx", "log_file") or "~/.local/state/iris/irisd.log"
     return os.path.expanduser(str(p))
 
 

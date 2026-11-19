@@ -79,7 +79,7 @@ Phone clips stored sideways with a rotation tag are read upright.
 | route | `POST /percept/video-embed` on Iris, port 1215, relayed verbatim (600 s timeout) |
 | server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:1223 |
 | config | `video_embed` in iris.yml (`enabled`, `url`, `model`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
-| lifecycle | `iris start` raises it, `iris stop` stops it; log `~/.iris/video_embed.log` |
+| lifecycle | `iris start` raises it, `iris stop` stops it; log `~/.local/state/iris/video_embed.log` |
 | memory | 5.6 GB footprint after a few clips (2.5 GB of weights) |
 | frames | ffmpeg / ffprobe from Homebrew |
 
