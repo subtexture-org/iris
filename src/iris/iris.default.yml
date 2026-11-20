@@ -287,3 +287,9 @@ phala:
   aci_verified: true                          # refuse an unattested host rather than use it
   timeout_s: 180
 
+
+# Generation servers that queue their own work (video clips), reached through Arke.
+# Set url to Arke's /gen address to turn the /gen routes on, e.g.
+# "http://127.0.0.1:1216/gen". Empty = the /gen routes answer 404.
+gen:
+  url: ""

@@ -157,7 +157,7 @@ def health():
         "ready": ready,
         "mlx": mlx,
         "percept": percept.snapshot(),
-    }
+    } | ({"gen": g} if (g := _gen_summary()) is not None else {})
 
 
 # ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
@@ -639,6 +639,66 @@ async def percept_vlm(request: Request):
     for k, v in hdrs.items():
         resp.headers[k] = v
     return resp
+
+
+# ── /gen: generation servers that queue their own work (video), through Arke ────
+# goodlux, 2026-11-20: one address on Iris for clip rendering, shaped like the image
+# route. Arke keeps the table of servers and picks one (arke/gen.py holds the whole
+# contract); this is a relay and nothing else. The request reaches Arke as it
+# arrived and the answer comes back as Arke gave it, including X-Arke-Server, which
+# names the server a `pick` request landed on.
+_GEN_RELAY_HEADERS = _RELAY_HEADERS | {"content-disposition", "cache-control", "last-modified",
+                                       "etag", "x-arke-server"}
+
+
+def _gen_base() -> str | None:
+    url = str(config.get("gen", "url", default="") or "").strip().rstrip("/")
+    return url or None
+
+
+def _gen_summary() -> dict | None:
+    """For /health: which kinds have a server answering. None when gen.url is unset.
+    Arke answers this from memory, so half a second is a generous ceiling."""
+    base = _gen_base()
+    if base is None:
+        return None
+    try:
+        r = httpx.get(base, timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
+        kinds = r.json()["kinds"]
+    except Exception as e:                            # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"[:160]}
+    return {k: {"available": v["available"],
+                "servers_up": sorted(n for n, s in v["servers"].items() if s["up"])}
+            for k, v in kinds.items()}
+
+
+async def _gen(request: Request, path: str = ""):
+    base = _gen_base()
+    if base is None:
+        return JSONResponse(status_code=404, content={
+            "error": "generation routes are off: gen.url is not set in iris.yml", "origin": "iris"})
+    body = await request.body()
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    url = f"{base}/{path}" if path else base
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    try:
+        r = await _client().request(request.method, url, content=body, headers=headers)
+    except httpx.HTTPError as e:
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"}, content={
+            "error": f"arke did not answer at {base}: {type(e).__name__}: {e}",
+            "origin": "iris", "reason": "backend_down", "scope": "fleet"})
+    out = {k: v for k, v in r.headers.items() if k.lower() in _GEN_RELAY_HEADERS}
+    return Response(content=r.content, status_code=r.status_code, headers=out)
+
+
+app.add_api_route("/gen", _gen, methods=["GET"], tags=["gen"],
+                  summary="Every generation kind and which of its servers answer")
+for _m in ("GET", "POST", "PUT", "DELETE"):
+    app.add_api_route("/gen/{path:path}", _gen, methods=[_m], tags=["gen"],
+                      operation_id=f"gen_{_m.lower()}",
+                      summary="Relay to Arke's /gen: /gen/{kind}, /gen/{kind}/pick/{upstream path}, "
+                              "/gen/{kind}/on/{server}/{upstream path}")
 
 
 async def _forward(path: str, request: Request):
