@@ -138,10 +138,13 @@ def health():
     from . import percept
     if percept.spec() is not None:            # keep the roster warm; never block on it
         threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
+    # Models switched off in config (models.load_at_boot: false) are not a fault: they will
+    # never become ready and nothing is broken. Say so in `models_off`, raise no alarm.
+    models_off = config.get("models", "load_at_boot", default=True) is False
     down = list(_alarm.down_now())
     if not mlx["up"]:
         down.append("irisd")                      # the moment it is gone, not two ticks later
-    elif not all(ready.values()):
+    elif not all(ready.values()) and not models_off:
         down.append("models")                     # listening but not serving is not ok
     body = {
         "ok": not down,
@@ -155,6 +158,7 @@ def health():
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
         "models": _last_mlx.get("models") or {},
         "ready": ready,
+        "models_off": models_off,
         "mlx": mlx,
         "percept": percept.snapshot(),
     } | ({"gen": g} if (g := _gen_summary()) is not None else {})
@@ -551,6 +555,51 @@ async def percept_featureprint(request: Request):
     return await _apple_vision("featureprint", request)
 
 
+_GLINER_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {
+        "type": "object", "required": ["texts", "tasks"], "properties": {
+            "texts": {"type": "array", "items": {"type": "string"}},
+            "tasks": {"type": "object", "description": "exactly what gliner2's classify_text takes: "
+                      "{head: [labels]} or {head: {labels: {label: description}, multi_label, cls_threshold}}"},
+            "threshold": {"type": "number"}, "include_confidence": {"type": "boolean"},
+            "include_spans": {"type": "boolean"}, "batch_size": {"type": "integer"},
+            "max_len": {"type": "integer"}}},
+        "example": {"texts": ["no, that's wrong, switch back"],
+                    "tasks": {"tone": ["correcting", "celebrating", "frustrated", "neutral"]},
+                    "include_confidence": True}}}},
+    "responses": {"200": {"description": "one result per text, in order, as batch_classify_text returns it",
+                          "content": {"application/json": {"example": {
+                              "results": [{"tone": {"label": "correcting", "confidence": 0.64}}],
+                              "model": "fastino/GLiNER2.5-Decide", "queued_seconds": 0.0,
+                              "elapsed_seconds": 0.08}}}},
+                  "400": {"description": "the body or tasks are invalid; do not retry"},
+                  "500": {"description": "the model failed on a valid body; retry later"},
+                  "503": {"description": "gliner disabled in iris.yml, still loading, or unreachable"}}}
+
+
+@app.post("/gliner2-decide", tags=["text"],
+          summary="Classify texts with labels given at call time (GLiNER2.5-Decide, on the Mac's processor)",
+          openapi_extra=_GLINER_DOC)
+async def gliner2_decide(request: Request):
+    """Relayed verbatim to iris/gliner.py's POST /classify at gliner.url. The body is
+    gliner2's own batch_classify_text arguments (`texts`, `tasks`, optional `threshold`,
+    `include_confidence`, `include_spans`, `batch_size`, `max_len`); its answer is
+    forwarded unchanged. Disabled or unreachable → 503 backend_down."""
+    from . import gliner
+    s = gliner.settings()
+    if not s["enabled"]:
+        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+    url = f"http://{s['host']}:{s['port']}/classify"
+    try:
+        async with httpx.AsyncClient(timeout=600) as c:
+            r = await c.post(url, content=await request.body(),
+                             headers={"content-type": request.headers.get("content-type", "application/json")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
           openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
 async def percept_face(request: Request):
@@ -893,6 +942,36 @@ def _ensure_apple_vision() -> None:
           f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
+def _gliner_port() -> int | None:
+    """Port of the GLiNER classification server (iris.gliner), or None when disabled."""
+    from . import gliner
+    s = gliner.settings()
+    return s["port"] if s["enabled"] else None
+
+
+def _ensure_gliner() -> None:
+    """Spawn the GLiNER server detached if gliner is enabled and nothing listens on its
+    port (since 2026-11-24). Appends to ~/.local/state/iris/gliner.log."""
+    import os
+    import subprocess
+    port = _gliner_port()
+    if port is None:
+        print("  iris.boot: gliner disabled — no GLiNER server to raise", file=sys.stderr)
+        return
+    pid = _mlx._listener_pid(port)
+    if pid is not None:
+        print(f"  iris.boot: GLiNER server already listening on :{port} (pid {pid})", file=sys.stderr)
+        return
+    log = os.path.expanduser("~/.local/state/iris/gliner.log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cmd = [sys.executable, "-m", "iris.gliner"]
+    with open(log, "ab") as lf:
+        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    print(f"  iris.boot: GLiNER server not listening on :{port} — spawned "
+          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
+
+
 def _warm_rosters() -> None:
     from . import percept, vlm
     for name, mod in (("vlm", vlm), ("percept", percept)):
@@ -943,6 +1022,11 @@ def _boot():
         _ensure_apple_vision()
     except Exception as ex:
         print(f"  iris.boot: Apple Vision ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_gliner()
+    except Exception as ex:
+        print(f"  iris.boot: GLiNER ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -1047,6 +1131,10 @@ def _stop(*, door_only: bool = False) -> bool:
     ap = _apple_vision_port()
     if ap is not None:
         ok = _stop_port(ap, "Apple Vision server (apple_vision)", 15) and ok
+    gp = _gliner_port()
+    if gp is not None:
+        # a batch of 32 short texts is ~2 s
+        ok = _stop_port(gp, "GLiNER server (gliner)", 15) and ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:

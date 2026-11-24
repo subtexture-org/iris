@@ -61,6 +61,10 @@ aes = [
     "einops>=0.8",
     "timm>=1.0",
 ]
+# gliner = GLiNER2.5-Decide classification (POST /gliner2-decide), torch on the CPU.
+gliner = [
+    "gliner2[local]==2.2.0",
+]
 
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]

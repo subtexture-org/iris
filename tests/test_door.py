@@ -244,3 +244,60 @@ def test_apple_vision_routes_relay_verbatim(monkeypatch):
         assert seen[-1][0] == "/ocr"
     finally:
         srv.shutdown()
+
+
+def test_gliner_route_bounces_when_disabled(monkeypatch):
+    """gliner disabled: /gliner2-decide answers the 503 contract instead of reaching for
+    a server that is not there. Settings are pinned here, because the local iris.yml
+    (read even with IRIS_CONFIG empty) may enable it."""
+    door = _door(monkeypatch, 1)
+    from iris import gliner
+    monkeypatch.setattr(gliner, "settings", lambda: {"enabled": False, "host": "127.0.0.1", "port": 1})
+    client = TestClient(door.app)
+    r = client.post("/gliner2-decide", json={"texts": ["hi"], "tasks": {"t": ["a", "b"]}})
+    assert r.status_code == 503
+    assert r.json()["reason"] == "backend_down"
+    assert "gliner.enabled" in r.json()["detail"]
+
+
+def test_gliner_route_relays_verbatim(monkeypatch):
+    """A fake GLiNER server: the door hands over the JSON body byte for byte on /classify
+    and returns the status and body it got, a 400 included."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            seen.append((self.path, body))
+            bad = b'"bad"' in body
+            payload = json.dumps({"detail": "gliner: bad tasks"} if bad
+                                 else {"results": [{"t": "a"}], "model": "m"}).encode()
+            self.send_response(400 if bad else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):  # quiet
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        door = _door(monkeypatch, 1)
+        from iris import gliner
+        monkeypatch.setattr(gliner, "settings", lambda: {
+            "enabled": True, "host": "127.0.0.1", "port": srv.server_address[1]})
+        client = TestClient(door.app)
+        sent = b'{"texts": ["hi"], "tasks": {"t": ["a", "b"]}, "include_confidence": true}'
+        r = client.post("/gliner2-decide", content=sent, headers={"content-type": "application/json"})
+        assert r.status_code == 200 and r.json() == {"results": [{"t": "a"}], "model": "m"}
+        assert seen[-1] == ("/classify", sent)
+        r = client.post("/gliner2-decide", json={"texts": ["hi"], "tasks": "bad"})
+        assert r.status_code == 400                    # the server's own verdict, passed through
+    finally:
+        srv.shutdown()

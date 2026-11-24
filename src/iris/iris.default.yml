@@ -272,6 +272,19 @@ apple_vision:
   enabled: false
   url: "http://127.0.0.1:1224"
 
+# ── gliner: GLiNER2.5-Decide text classification, on the Mac's processor (iris/gliner.py) ──
+# Relayed at POST /gliner2-decide. The body is gliner2's own batch_classify_text
+# arguments (texts, tasks, optional threshold, include_confidence, include_spans,
+# batch_size, max_len), passed through unchanged. PyTorch on the CPU, so it leaves the
+# Apple GPU to Bonsai. A process of its own, raised by `iris start` and stopped by
+# `iris stop`; log ~/.local/state/iris/gliner.log. Needs the `gliner` extra. Measured
+# 2026-11-24: 1.9 GB weights, peak 4.5 GB, 32 short texts in about 2.3 s.
+gliner:
+  enabled: false
+  url: "http://127.0.0.1:1225"
+  model: "fastino/GLiNER2.5-Decide"
+  threads: 0                                  # torch CPU threads; 0 = torch's default
+
 # ── phala: a straight forward to Phala's chat-completions API (Qwen 3.8 27B, attested) ──
 # Served ONLY at /percept/vlm on the door: the caller POSTs the exact OpenAI-style body
 # Phala should see (model, messages with the image as a data: URL, provider.aci_verified,
