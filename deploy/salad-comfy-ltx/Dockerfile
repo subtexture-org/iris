@@ -60,6 +60,8 @@ RUN curl --version >/dev/null \
     && python main.py --help | grep -q -- --disable-comfy-compiler \
     && echo "image self-check: curl, gcc, nginx, tailscale, htpasswd, torch and ComfyUI all run"
 
+# 2026-11-21 goodlux: POST /delete_file, so callers can remove the files they uploaded and rendered
+COPY delete_file /app/ComfyUI/custom_nodes/delete_file
 COPY nginx.conf /etc/nginx/comfy.conf
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

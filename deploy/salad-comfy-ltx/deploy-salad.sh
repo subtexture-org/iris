@@ -18,7 +18,7 @@
 #   HF_TOKEN           Hugging Face token that accepted the LTX-2.5 licence (required)
 #   TS_AUTHKEY         tailnet key tagged tag:ltx (required)
 #   GROUP_NAME         default comfy-ltx-b (deleted names stay reserved: roll the letter)
-#   IMAGE              default docker.io/goodlux/salad-forge:comfy-ltx-v1.2
+#   IMAGE              default docker.io/goodlux/salad-forge:comfy-ltx-v1.3
 #   TRANSFORMER        int8 (default) or nvfp4
 #   MEMORY_MB          default 61440 — Salad's ceiling is 60 GB; clxbox has 62 GB and
 #                      that is what capped clip length there (2026-11-08)
@@ -32,7 +32,7 @@ SALAD_ORG="${SALAD_ORG:-repolex-ai}"
 SALAD_PROJECT="${SALAD_PROJECT:-m3rc-magic}"
 DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
 GROUP_NAME="${GROUP_NAME:-comfy-ltx-b}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:comfy-ltx-v1.2}"
+IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:comfy-ltx-v1.3}"
 TRANSFORMER="${TRANSFORMER:-int8}"
 MEMORY_MB="${MEMORY_MB:-61440}"
 PRIORITY="${PRIORITY:-low}"
