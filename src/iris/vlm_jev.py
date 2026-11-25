@@ -138,6 +138,17 @@ def _app(s: dict):
 
     @app.post("/v1/decide")
     def decide(req: Decide):
+        # Every 5xx is written to the log with its reason (2026-11-25): a 500 in spacegoat's
+        # 1,734-call run left no trace here, and its cause could only be found later in
+        # llama-server's own lines. 4xx are the caller's mistake and are not logged.
+        try:
+            return _decide(req)
+        except HTTPException as e:
+            if e.status_code >= 500:
+                print(f"iris.vlm_jev: {e.status_code} kind={req.kind!r}: {e.detail}", file=sys.stderr)
+            raise
+
+    def _decide(req: Decide):
         t0 = time.time()
         if req.kind not in ranges:
             raise HTTPException(400, f"kind must be one of {list(ranges)}")
@@ -163,9 +174,17 @@ def _app(s: dict):
         lines = options if req.kind != "choice" else [f"{LETTERS[i]}) {o}" for i, o in enumerate(options)]
         prompt = (f"[kind] {req.kind}\n[state] {text}\n[question] {req.question}\n[options]\n"
                   + "\n".join(lines) + "\n[decision]:")
+        # The answer is the option log-probabilities, read from the raw logits BEFORE any
+        # sampling (post_sampling_probs false). The one token llama-server must still emit
+        # is thrown away, so it is picked greedily, not at random. 2026-11-25 (goodlux's go):
+        # until then it was sampled at temperature 1 with no top-k, and about 1 call in 850
+        # drew a partial UTF-8 byte ("unparsed Content-only output: �" in the log);
+        # llama-server then rejected the whole reply with a 500. Checked on the live server
+        # on 4 real prompts (score, choice, noul): option log-probabilities identical to the
+        # last digit, sampled or greedy. Results do not change; only those 500s stop.
         body = {"prompt": {"prompt_string": prompt, "multimodal_data": images} if images else prompt,
                 "n_predict": 1, "n_probs": 1000, "post_sampling_probs": False, "cache_prompt": True,
-                **lora_on, "temperature": 1.0, "top_k": 0, "top_p": 1.0, "min_p": 0.0, "samplers": []}
+                **lora_on, "temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "samplers": ["top_k"]}
         j: dict = {}
         for _ in range(2):    # upstream saw, rarely, a 200 without probabilities; one retry
             try:
