@@ -621,6 +621,33 @@ async def percept_face(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
+@app.post("/percept/dino", tags=["percept"],
+          summary="DINOv3 ViT-B/16 image vector, 768 floats, L2-normalised (dino server on katoptron)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "patches": {"type": "boolean", "description": "also return one raw 768-float vector "
+                          "per 16x16 patch (16x16 grid at 256 px); default false"}}, ["image"]))
+async def percept_dino(request: Request):
+    """Relayed verbatim to the dino server's own POST /embed (deploy/dino/app.py), at the
+    one address in iris.yml `dino.url` (since 2026-11-25, for Punctum). Images are resized
+    to 256x256 there; the vector is NOT in /percept/embed's space, so keep it in an index
+    of its own, keyed on `model` and `size`. Its answer is forwarded unchanged;
+    unreachable → 503 backend_down."""
+    s = config.get("dino", default=None)
+    if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
+        return _unavailable(503, "dino is disabled in iris.yml (dino.enabled, dino.url)")
+    url = str(s["url"]).rstrip("/") + "/embed"
+    try:
+        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
+            r = await c.post(url, content=await request.body(),
+                             headers={"content-type": request.headers.get("content-type",
+                                                                          "application/octet-stream")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"dino server {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
