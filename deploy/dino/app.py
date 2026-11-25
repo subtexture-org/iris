@@ -1,42 +1,47 @@
-"""dino — DINOv3 ViT-B/16 image vectors, on katoptron's CPU.
+"""dino — DINOv3 ViT-H+/16 image vectors, the permanent standard `dinov3-vith16plus-s512-clsmean`.
 
-    POST /embed     image=<file> [patches=true]  → {"vector":[768], "dim", ...} + provenance
+    POST /embed     image=<file> [patches=true]  → {"vector":[2560], "dim", "model", ...}
     GET  /healthz                                → 200 once the model is loaded, 503 before
 
-Chosen 2026-11-25 by goodlux for Punctum (image scoring and exploring the space around
-images), over DreamSim: DINOv3 has ONNX, CoreML and MLX exports, so the same vector can
-come from katoptron, the Mac or a Salad card.
+The standard (goodlux, 2026-11-25, recipe by tr1pl3x for Punctum). It is fixed: every
+machine that makes these vectors runs exactly this code with these constants. If any of
+them changes, the `model` string must change too, because old and new vectors would no
+longer be comparable.
 
-The answer:
-    "vector"   pooler_output (the CLS token after the final layer norm), 768 floats,
-               L2-normalised here so cosine similarity is a plain dot product (Punctum's
-               ask, tr1pl3x 2026-11-25; the same convention as /percept/embed and /face).
-    "patches"  (only with patches=true; off by default) last_hidden_state without the CLS
-               token and the 4 register tokens: one raw 768-float vector per 16x16 patch,
-               row by row, `grid` = [rows, cols]. For region search later.
+Input size. The short side is scaled to 512 with the aspect ratio kept. If that makes the
+long side more than 1024, the whole picture is scaled so the long side is 1024 instead
+(still keeping the aspect ratio). Each side is then rounded to the nearest multiple of 16
+(the patch size). Pictures smaller than that are scaled up. Nothing is ever cropped.
+Examples: 768x1024 → 512x688, 1024x1536 → 512x768, 1000x3000 → 336x1024.
+Then RGB, bilinear resampling, scale to 0..1, ImageNet mean and standard deviation (all as
+in the model's own preprocessor_config.json, apart from its fixed 224x224 size).
 
-Preprocessing is the model's own (preprocessor_config.json of the export): RGB, resize to
-SIZE x SIZE (bilinear), scale to 0..1, ImageNet mean/std. SIZE is 256, DINOv3's training
-resolution (timm's config) and tr1pl3x's choice for global composition, light, palette
-and framing; 512 costs about 5x and only helps patch-level work. The export's own config
-says 224. Every machine that makes these vectors must use the same SIZE, or the vectors
-are not comparable.
+The vector, 2560 floats:
+    concat( L2(CLS token), L2(mean of the patch tokens) ) / sqrt(2)
+taken from last_hidden_state (after the final layer norm). The mean leaves out the CLS
+token and the 4 register tokens. The result has length 1, so cosine similarity is a dot
+product.
 
-Model: onnx-community/dinov3-vitb16-pretrain-lvd1689m-ONNX, fp32 (`onnx/model.onnx`,
-343 MB), the export of facebook/dinov3-vitb16-pretrain-lvd1689m. Licence: Meta's DINOv3
-License (commercial use allowed; military, weapons and espionage uses banned). fp32, not
-the int8 file, so the vectors match an fp32 run anywhere else.
+"patches" (only with patches=true; off by default): last_hidden_state without the CLS and
+register tokens, one raw 1280-float vector per 16x16 patch, row by row; `grid` = [rows, cols].
+
+Model: onnx-community/dinov3-vith16plus-pretrain-lvd1689m-ONNX, fp32 (`onnx/model.onnx` +
+`model.onnx_data`, 3.4 GB), the export of facebook/dinov3-vith16plus-pretrain-lvd1689m.
+fp32 on the CPU everywhere, so the vector is the same on every machine. Licence: Meta's
+DINOv3 License (commercial use allowed; military, weapons and espionage uses banned).
 
 Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md):
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 
-Run on katoptron (Intel i9-9900K, onnxruntime CPU), from deploy/dino:
+Runs on katoptron (steady state) and on chora, the M2 Ultra (only for the one-time
+back-fill, then stopped). From deploy/dino:
     .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
 """
 from __future__ import annotations
 
 import io
+import math
 import os
 import sys
 import threading
@@ -49,18 +54,22 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="dino", description="DINOv3 ViT-B/16 image vectors on CPU")
+app = FastAPI(title="dino", description="DINOv3 ViT-H+/16 image vectors (dinov3-vith16plus-s512-clsmean)")
 
-REPO = os.environ.get("DINO_REPO", "onnx-community/dinov3-vitb16-pretrain-lvd1689m-ONNX")
-MODEL_DIR = os.environ.get("DINO_MODEL_DIR", str(Path(__file__).parent / "models"))
-SIZE = int(os.environ.get("DINO_SIZE", "256"))
-THREADS = int(os.environ.get("DINO_THREADS", "0"))           # 0 = onnxruntime's default
-PROVIDER = os.environ.get("DINO_PROVIDER", "katoptron")
-REGISTERS = 4                                                  # num_register_tokens in config.json
+# ── the standard: do not change any of these without changing MODEL ──
+MODEL = "dinov3-vith16plus-s512-clsmean"
+WEIGHTS = "facebook/dinov3-vith16plus-pretrain-lvd1689m"
+REPO = "onnx-community/dinov3-vith16plus-pretrain-lvd1689m-ONNX"
+SHORT, LONG_CAP, PATCH, REGISTERS = 512, 1024, 16, 4
 MEAN = np.array([0.485, 0.456, 0.406], np.float32).reshape(3, 1, 1)
 STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(3, 1, 1)
-_PROVENANCE = {"model": "facebook/dinov3-vitb16-pretrain-lvd1689m", "precision": "fp32-onnx-cpu",
-               "provider": PROVIDER, "size": SIZE}
+
+# ── per machine ──
+MODEL_DIR = os.environ.get("DINO_MODEL_DIR", str(Path(__file__).parent / "models" / "vith16plus"))
+THREADS = int(os.environ.get("DINO_THREADS", "0"))           # 0 = onnxruntime's default
+PROVIDER = os.environ.get("DINO_PROVIDER", os.uname().nodename.split(".")[0])
+_PROVENANCE = {"model": MODEL, "weights": WEIGHTS, "precision": "fp32-onnx-cpu",
+               "provider": PROVIDER}
 
 _lock = threading.Lock()
 _sess = None
@@ -84,8 +93,7 @@ def _boot() -> None:
             so.intra_op_num_threads = THREADS
         _sess = ort.InferenceSession(str(Path(d) / "onnx" / "model.onnx"), so,
                                      providers=["CPUExecutionProvider"])
-        _log(f"{REPO} loaded in {time.time() - t:.1f} s; outputs "
-             f"{[o.name for o in _sess.get_outputs()]}")
+        _log(f"{REPO} loaded in {time.time() - t:.1f} s on {PROVIDER}")
     except Exception as e:                                     # noqa: BLE001
         _boot_error = f"{type(e).__name__}: {str(e)[:200]}"
         _log(f"boot failed: {_boot_error}")
@@ -96,30 +104,40 @@ def _startup():
     threading.Thread(target=_boot, name="dino-boot", daemon=True).start()
 
 
+def input_size(w: int, h: int) -> tuple[int, int]:
+    """(width, height) fed to the model: short side 512, long side at most 1024, aspect
+    kept, each side rounded to the nearest multiple of 16."""
+    s = min(SHORT / min(w, h), LONG_CAP / max(w, h))
+    return (max(PATCH, round(w * s / PATCH) * PATCH), max(PATCH, round(h * s / PATCH) * PATCH))
+
+
 def _pixels(data: bytes) -> np.ndarray:
     from PIL import Image
-    img = Image.open(io.BytesIO(data)).convert("RGB").resize((SIZE, SIZE), Image.BILINEAR)
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    img = img.resize(input_size(*img.size), Image.BILINEAR)
     x = np.asarray(img, np.float32).transpose(2, 0, 1) / 255.0
     return ((x - MEAN) / STD)[None].astype(np.float32)
 
 
 def _embed(x: np.ndarray, patches: bool) -> dict:
     with _lock:
-        hidden, pooled = _sess.run(["last_hidden_state", "pooler_output"], {"pixel_values": x})
-    v = pooled[0].astype(np.float64)
-    v /= np.linalg.norm(v)
-    out = {"vector": [float(x) for x in v], "dim": int(pooled.shape[1])}
+        (hidden,) = _sess.run(["last_hidden_state"], {"pixel_values": x})
+    h = hidden[0].astype(np.float64)
+    cls, grid = h[0], h[1 + REGISTERS:]
+    mean = grid.mean(axis=0)
+    v = np.concatenate([cls / np.linalg.norm(cls), mean / np.linalg.norm(mean)]) / math.sqrt(2)
+    out = {"vector": [float(f) for f in v], "dim": int(v.shape[0]),
+           "input_size": [int(x.shape[3]), int(x.shape[2])]}
     if patches:
-        g = SIZE // 16
-        out["patches"] = hidden[0, 1 + REGISTERS:].tolist()
-        out["grid"] = [g, g]
+        out["patches"] = grid.astype(np.float32).tolist()
+        out["grid"] = [int(x.shape[2]) // PATCH, int(x.shape[3]) // PATCH]
     return out
 
 
 @app.get("/healthz")
 async def healthz():
     ok = _sess is not None
-    body = {"ok": ok, "role": "dino", "model": _PROVENANCE["model"], "size": SIZE}
+    body = {"ok": ok, "role": "dino", "model": MODEL, "provider": PROVIDER}
     if _boot_error:
         body["error"] = _boot_error
     return JSONResponse(body, status_code=200 if ok else 503)
@@ -129,7 +147,7 @@ async def healthz():
 async def embed(image: Optional[UploadFile] = File(None), patches: bool = Form(False)):
     if _sess is None:
         raise HTTPException(503, _boot_error or "dino model still loading",
-                            headers={"Retry-After": "10"})
+                            headers={"Retry-After": "30"})
     if image is None:
         raise HTTPException(400, "image upload required")
     try:

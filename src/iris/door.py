@@ -622,17 +622,18 @@ async def percept_face(request: Request):
 
 
 @app.post("/percept/dino", tags=["percept"],
-          summary="DINOv3 ViT-B/16 image vector, 768 floats, L2-normalised (dino server on katoptron)",
+          summary="DINOv3 ViT-H+/16 image vector, 2560 floats, standard dinov3-vith16plus-s512-clsmean (dino server on katoptron)",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
-              "patches": {"type": "boolean", "description": "also return one raw 768-float vector "
-                          "per 16x16 patch (16x16 grid at 256 px); default false"}}, ["image"]))
+              "patches": {"type": "boolean", "description": "also return one raw 1280-float vector "
+                          "per 16x16 patch, row by row, with `grid` = [rows, cols]; default false"}}, ["image"]))
 async def percept_dino(request: Request):
     """Relayed verbatim to the dino server's own POST /embed (deploy/dino/app.py), at the
-    one address in iris.yml `dino.url` (since 2026-11-25, for Punctum). Images are resized
-    to 256x256 there; the vector is NOT in /percept/embed's space, so keep it in an index
-    of its own, keyed on `model` and `size`. Its answer is forwarded unchanged;
-    unreachable → 503 backend_down."""
+    one address in iris.yml `dino.url`. The standard (goodlux, 2026-11-25): short side 512,
+    aspect kept, long side at most 1024, sides rounded to multiples of 16, never cropped;
+    vector = concat(L2(CLS), L2(mean of patch tokens)) / sqrt(2). NOT in /percept/embed's
+    space, so keep it in an index of its own, keyed on `model`. Its answer is forwarded
+    unchanged; unreachable → 503 backend_down."""
     s = config.get("dino", default=None)
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
         return _unavailable(503, "dino is disabled in iris.yml (dino.enabled, dino.url)")

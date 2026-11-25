@@ -191,10 +191,12 @@ face:
   enabled: false
   url: "http://katoptron.local:1220"
   timeout_s: 60
-# ── dino: DINOv3 ViT-B/16 image vectors (deploy/dino/app.py, on katoptron's CPU) ──
-# Relayed at POST /percept/dino. 768 floats, L2-normalised, from a 256x256 resize; NOT in
-# /percept/embed's space. One fixed machine, like face. Measured 2026-11-25 on katoptron
-# (i9-9900K, onnxruntime fp32): about 0.10 s per image, 0.5 GB resident.
+# ── dino: DINOv3 ViT-H+/16 image vectors (deploy/dino/app.py, on katoptron's CPU) ──
+# Relayed at POST /percept/dino. Standard dinov3-vith16plus-s512-clsmean (goodlux,
+# 2026-11-25): 2560 floats, length 1; NOT in /percept/embed's space. One fixed machine,
+# like face. Measured 2026-11-25 on katoptron (i9-9900K, onnxruntime fp32): about 7 s per
+# picture, 5 GB resident. A second copy on chora (127.0.0.1:1226) serves only the one-time
+# back-fill and is not behind this route.
 dino:
   enabled: false
   url: "http://katoptron.local:1226"
