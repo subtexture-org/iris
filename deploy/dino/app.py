@@ -36,15 +36,17 @@ while loading.
 
 Two ways to run the same model (DINO_BACKEND):
     onnx-cpu   (default) ONNX Runtime on the main processor. katoptron, about 7 s a picture.
-    torch-mps  PyTorch on the Apple graphics chip, fp32, from the weights copied out of the
-               ONNX file by to_torch.py. chora, about 0.5–0.9 s a picture. Measured
-               2026-11-25 on 4 picture shapes: cosine 1.0000000 against katoptron's vectors,
-               largest single difference 5e-7, the same as CPU against CPU.
+    torch-mps  PyTorch on the Apple graphics chip, from the weights copied out of the ONNX
+               file by to_torch.py. Measured 2026-11-25 on 4 picture shapes against
+               katoptron's vectors: fp32 cosine 1.0000000 (largest difference 5e-7), about
+               1 s a picture; DINO_DTYPE=fp16 cosine 0.999998 (largest difference 3e-4),
+               about 0.5 s. goodlux ruled fp16 fine for the back-fill (2026-11-25), under
+               the same model string; `precision` records which ran.
 
 Runs on katoptron (steady state) and on chora, the M2 Ultra (only for the one-time
 back-fill, then stopped). From deploy/dino:
     katoptron:  DINO_PROVIDER=katoptron .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
-    chora:      DINO_BACKEND=torch-mps .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+    chora:      DINO_BACKEND=torch-mps DINO_DTYPE=fp16 .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
 """
 from __future__ import annotations
 
@@ -77,7 +79,10 @@ MODEL_DIR = os.environ.get("DINO_MODEL_DIR", str(Path(__file__).parent / "models
 THREADS = int(os.environ.get("DINO_THREADS", "0"))           # 0 = onnxruntime's default
 PROVIDER = os.environ.get("DINO_PROVIDER", os.uname().nodename.split(".")[0])
 BACKEND = os.environ.get("DINO_BACKEND", "onnx-cpu")          # onnx-cpu | torch-mps
-_PROVENANCE = {"model": MODEL, "weights": WEIGHTS, "precision": f"fp32-{BACKEND}",
+DTYPE = os.environ.get("DINO_DTYPE", "fp32")                   # fp32 | fp16 (torch-mps only)
+if BACKEND != "torch-mps" and DTYPE != "fp32":
+    raise SystemExit("dino: DINO_DTYPE=fp16 needs DINO_BACKEND=torch-mps")
+_PROVENANCE = {"model": MODEL, "weights": WEIGHTS, "precision": f"{DTYPE}-{BACKEND}",
                "provider": PROVIDER}
 
 _lock = threading.Lock()
@@ -100,13 +105,13 @@ def _boot() -> None:
         if BACKEND == "torch-mps":
             import torch
             from transformers import DINOv3ViTModel
-            m = DINOv3ViTModel.from_pretrained(MODEL_DIR + "-torch", dtype=torch.float32)
-            m = m.to("mps").eval()
+            dt = torch.float16 if DTYPE == "fp16" else torch.float32
+            m = DINOv3ViTModel.from_pretrained(MODEL_DIR + "-torch", dtype=dt).to("mps").eval()
 
             def run(x: np.ndarray) -> np.ndarray:
                 with torch.inference_mode():
-                    h = m(pixel_values=torch.from_numpy(x).to("mps")).last_hidden_state
-                    return h.cpu().numpy()
+                    h = m(pixel_values=torch.from_numpy(x).to("mps", dt)).last_hidden_state
+                    return h.float().cpu().numpy()
             _sess = run
         else:
             so = ort.SessionOptions()
