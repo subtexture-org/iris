@@ -34,9 +34,17 @@ Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONT
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 
+Two ways to run the same model (DINO_BACKEND):
+    onnx-cpu   (default) ONNX Runtime on the main processor. katoptron, about 7 s a picture.
+    torch-mps  PyTorch on the Apple graphics chip, fp32, from the weights copied out of the
+               ONNX file by to_torch.py. chora, about 0.5–0.9 s a picture. Measured
+               2026-11-25 on 4 picture shapes: cosine 1.0000000 against katoptron's vectors,
+               largest single difference 5e-7, the same as CPU against CPU.
+
 Runs on katoptron (steady state) and on chora, the M2 Ultra (only for the one-time
 back-fill, then stopped). From deploy/dino:
-    .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+    katoptron:  DINO_PROVIDER=katoptron .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+    chora:      DINO_BACKEND=torch-mps .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
 """
 from __future__ import annotations
 
@@ -68,7 +76,8 @@ STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(3, 1, 1)
 MODEL_DIR = os.environ.get("DINO_MODEL_DIR", str(Path(__file__).parent / "models" / "vith16plus"))
 THREADS = int(os.environ.get("DINO_THREADS", "0"))           # 0 = onnxruntime's default
 PROVIDER = os.environ.get("DINO_PROVIDER", os.uname().nodename.split(".")[0])
-_PROVENANCE = {"model": MODEL, "weights": WEIGHTS, "precision": "fp32-onnx-cpu",
+BACKEND = os.environ.get("DINO_BACKEND", "onnx-cpu")          # onnx-cpu | torch-mps
+_PROVENANCE = {"model": MODEL, "weights": WEIGHTS, "precision": f"fp32-{BACKEND}",
                "provider": PROVIDER}
 
 _lock = threading.Lock()
@@ -88,12 +97,25 @@ def _boot() -> None:
         t = time.time()
         d = snapshot_download(REPO, allow_patterns=["onnx/model.onnx", "onnx/model.onnx_data",
                                                     "*.json"], local_dir=MODEL_DIR)
-        so = ort.SessionOptions()
-        if THREADS > 0:
-            so.intra_op_num_threads = THREADS
-        _sess = ort.InferenceSession(str(Path(d) / "onnx" / "model.onnx"), so,
-                                     providers=["CPUExecutionProvider"])
-        _log(f"{REPO} loaded in {time.time() - t:.1f} s on {PROVIDER}")
+        if BACKEND == "torch-mps":
+            import torch
+            from transformers import DINOv3ViTModel
+            m = DINOv3ViTModel.from_pretrained(MODEL_DIR + "-torch", dtype=torch.float32)
+            m = m.to("mps").eval()
+
+            def run(x: np.ndarray) -> np.ndarray:
+                with torch.inference_mode():
+                    h = m(pixel_values=torch.from_numpy(x).to("mps")).last_hidden_state
+                    return h.cpu().numpy()
+            _sess = run
+        else:
+            so = ort.SessionOptions()
+            if THREADS > 0:
+                so.intra_op_num_threads = THREADS
+            ort_sess = ort.InferenceSession(str(Path(d) / "onnx" / "model.onnx"), so,
+                                            providers=["CPUExecutionProvider"])
+            _sess = lambda x: ort_sess.run(["last_hidden_state"], {"pixel_values": x})[0]   # noqa: E731
+        _log(f"{REPO} loaded in {time.time() - t:.1f} s on {PROVIDER} ({BACKEND})")
     except Exception as e:                                     # noqa: BLE001
         _boot_error = f"{type(e).__name__}: {str(e)[:200]}"
         _log(f"boot failed: {_boot_error}")
@@ -121,7 +143,7 @@ def _pixels(data: bytes) -> np.ndarray:
 
 def _embed(x: np.ndarray, patches: bool) -> dict:
     with _lock:
-        (hidden,) = _sess.run(["last_hidden_state"], {"pixel_values": x})
+        hidden = _sess(x)
     h = hidden[0].astype(np.float64)
     cls, grid = h[0], h[1 + REGISTERS:]
     mean = grid.mean(axis=0)
@@ -137,7 +159,7 @@ def _embed(x: np.ndarray, patches: bool) -> dict:
 @app.get("/healthz")
 async def healthz():
     ok = _sess is not None
-    body = {"ok": ok, "role": "dino", "model": MODEL, "provider": PROVIDER}
+    body = {"ok": ok, "role": "dino", "model": MODEL, "provider": PROVIDER, "backend": BACKEND}
     if _boot_error:
         body["error"] = _boot_error
     return JSONResponse(body, status_code=200 if ok else 503)
