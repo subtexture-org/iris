@@ -600,8 +600,12 @@ async def gliner2_decide(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
-@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron)",
-          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron); affect=true adds facial expression",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "affect": {"type": "boolean", "description": "also read each face's expression "
+                         "(HSEmotion enet_b0_8_va_mtl): valence, arousal, 8 expression "
+                         "probabilities, 1280 raw features; default false"}}, ["image"]))
 async def percept_face(request: Request):
     """Relayed verbatim to the face server's own POST /face (deploy/face/app.py), at the
     one address in iris.yml `face.url` — no tailnet discovery, a single fixed machine.

@@ -5,3 +5,4 @@ onnxruntime==1.23.2
 insightface==2.1
 opencv-python-headless
 numpy
+onnx
