@@ -625,11 +625,11 @@ _GLINER_EXTRACT_DOC = {
                               "results": [{"entities": {"person": [{"text": "Ada", "confidence": 0.99,
                                                                     "start": 0, "end": 3}],
                                                          "city": [{"text": "Portland", "confidence": 0.99,
-                                                                   "start": 38, "end": 46}]},
+                                                                   "start": 37, "end": 45}]},
                                            "relation_extraction": {"moved_to": [{
                                                "head": {"text": "Ada", "confidence": 0.99, "start": 0, "end": 3},
                                                "tail": {"text": "Portland", "confidence": 0.99,
-                                                        "start": 38, "end": 46},
+                                                        "start": 37, "end": 45},
                                                "confidence": 0.97}]}}],
                               "model": "fastino/gliner2.5-base-v1", "queued_seconds": 0.0,
                               "elapsed_seconds": 0.2}}}},
