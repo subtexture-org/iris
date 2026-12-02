@@ -299,5 +299,22 @@ def test_gliner_route_relays_verbatim(monkeypatch):
         assert seen[-1] == ("/classify", sent)
         r = client.post("/gliner2-decide", json={"texts": ["hi"], "tasks": "bad"})
         assert r.status_code == 400                    # the server's own verdict, passed through
+        sent = (b'{"texts": ["hi"], "schemas": {"entities": ["person"]}, '
+                b'"include_spans": true, "chunk_size": 200}')
+        r = client.post("/gliner2-extract", content=sent, headers={"content-type": "application/json"})
+        assert r.status_code == 200 and r.json() == {"results": [{"t": "a"}], "model": "m"}
+        assert seen[-1] == ("/extract", sent)
+        r = client.post("/gliner2-extract", json={"texts": ["hi"], "schemas": "bad"})
+        assert r.status_code == 400
     finally:
         srv.shutdown()
+
+
+def test_gliner_extract_route_bounces_when_disabled(monkeypatch):
+    door = _door(monkeypatch, 1)
+    from iris import gliner
+    monkeypatch.setattr(gliner, "settings", lambda: {"enabled": False, "host": "127.0.0.1", "port": 1})
+    client = TestClient(door.app)
+    r = client.post("/gliner2-extract", json={"texts": ["hi"], "schemas": {"entities": ["person"]}})
+    assert r.status_code == 503
+    assert r.json()["reason"] == "backend_down"
