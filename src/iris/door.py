@@ -600,6 +600,67 @@ async def gliner2_decide(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
+_GLINER_EXTRACT_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {
+        "type": "object", "required": ["texts", "schemas"], "properties": {
+            "texts": {"type": "array", "items": {"type": "string"}},
+            "schemas": {"description": "exactly what gliner2's batch_extract_long takes, in the "
+                        "plain form create_schema().build() returns: one object for every text, or "
+                        "a list with one per text. Keys: entities (list of labels, or {label: "
+                        "description}), relations (list of {name: {\"head\": \"\", \"tail\": \"\"}}), "
+                        "entity_descriptions, relation_descriptions",
+                        "oneOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]},
+            "threshold": {"type": "number"}, "include_confidence": {"type": "boolean"},
+            "include_spans": {"type": "boolean"}, "batch_size": {"type": "integer"},
+            "chunk_size": {"type": "integer", "description": "words per chunk (library default 384)"},
+            "chunk_overlap": {"type": "integer", "description": "words shared by neighbouring chunks "
+                              "(library default 64)"}}},
+        "example": {"texts": ["Ada moved the server to the attic in Portland."],
+                    "schemas": {"entities": ["person", "city"],
+                                "relations": [{"moved_to": {"head": "", "tail": ""}}]},
+                    "include_spans": True, "include_confidence": True}}}},
+    "responses": {"200": {"description": "one result per text, in order, as batch_extract_long returns it; "
+                          "spans are character offsets into the whole text",
+                          "content": {"application/json": {"example": {
+                              "results": [{"entities": {"person": [{"text": "Ada", "confidence": 0.99,
+                                                                    "start": 0, "end": 3}],
+                                                         "city": [{"text": "Portland", "confidence": 0.99,
+                                                                   "start": 38, "end": 46}]},
+                                           "relation_extraction": {"moved_to": [{
+                                               "head": {"text": "Ada", "confidence": 0.99, "start": 0, "end": 3},
+                                               "tail": {"text": "Portland", "confidence": 0.99,
+                                                        "start": 38, "end": 46},
+                                               "confidence": 0.97}]}}],
+                              "model": "fastino/gliner2.5-base-v1", "queued_seconds": 0.0,
+                              "elapsed_seconds": 0.2}}}},
+                  "400": {"description": "the body or schemas are invalid; do not retry"},
+                  "500": {"description": "the model failed on a valid body; retry later"},
+                  "503": {"description": "gliner disabled, extraction off, still loading, or unreachable"}}}
+
+
+@app.post("/gliner2-extract", tags=["text"],
+          summary="Extract entity spans and relations from texts, labels given at call time "
+                  "(GLiNER2.5 base, on the Mac's processor)",
+          openapi_extra=_GLINER_EXTRACT_DOC)
+async def gliner2_extract(request: Request):
+    """Relayed verbatim to iris/gliner.py's POST /extract at gliner.url, which runs
+    batch_extract_long on gliner.extract_model. Long texts are read in overlapping chunks,
+    so nothing past the first chunk is dropped. Disabled or unreachable → 503 backend_down."""
+    from . import gliner
+    s = gliner.settings()
+    if not s["enabled"]:
+        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+    url = f"http://{s['host']}:{s['port']}/extract"
+    try:
+        async with httpx.AsyncClient(timeout=600) as c:
+            r = await c.post(url, content=await request.body(),
+                             headers={"content-type": request.headers.get("content-type", "application/json")})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron); affect=true adds facial expression",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
@@ -975,7 +1036,7 @@ def _ensure_apple_vision() -> None:
 
 
 def _gliner_port() -> int | None:
-    """Port of the GLiNER classification server (iris.gliner), or None when disabled."""
+    """Port of the GLiNER server (iris.gliner), or None when disabled."""
     from . import gliner
     s = gliner.settings()
     return s["port"] if s["enabled"] else None
