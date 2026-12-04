@@ -64,7 +64,8 @@ RUN curl --version >/dev/null \
 COPY delete_file /app/ComfyUI/custom_nodes/delete_file
 COPY nginx.conf /etc/nginx/comfy.conf
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY fetch_models.py /app/fetch_models.py
+RUN chmod +x /entrypoint.sh /app/fetch_models.py
 
 EXPOSE 8000
 ENTRYPOINT ["/entrypoint.sh"]
