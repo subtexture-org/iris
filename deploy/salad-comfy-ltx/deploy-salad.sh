@@ -26,9 +26,11 @@
 #
 # Environment variables:
 #   SALAD_API_KEY      Salad organization API key (required)
-#   DOCKERHUB_TOKEN    read token for the private image (required)
+#   DOCKERHUB_TOKEN    Docker Hub token that can read the private image (required)
 #   HF_TOKEN           Hugging Face token that accepted the LTX-2.5 licence (required)
-#   TS_AUTHKEY         tailnet key tagged tag:ltx (required)
+#   TS_AUTHKEY         a Tailscale OAuth client secret limited to tag:ltx, written as
+#                      '<secret>?ephemeral=true&preauthorized=true' (required). An OAuth
+#                      secret does not expire, unlike an auth key (90 days).
 #   NODE_CODE          default mvx
 #   GROUP_NAME         default <NODE_CODE>-a (deleted names stay reserved: roll the letter)
 #   IMAGE              default docker.io/goodlux/salad-forge:<NODE_CODE>-1.4
