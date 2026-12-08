@@ -1,10 +1,15 @@
-"""Iris config — its OWN, never copia.config.json.
+"""Iris config.
 
-No env vars (the house style): a single YAML file, looked up in order:
-  1. $IRIS_CONFIG (an explicit path, if set)
+The packaged default (iris.default.yml next to this file) is always the base layer.
+The FIRST of these that exists is deep-merged on top of it:
+  1. $IRIS_CONFIG (an explicit path, .toml or .yml)
   2. ./iris.yml in the cwd
-  3. ~/.config/iris/iris.yml
-  4. the packaged default (iris.default.yml next to this file)
+  3. $SUBTEXTURE_CONFIG_DIR/iris/config.toml
+  4. ~/.config/subtexture/iris/config.toml   (the Subtexture install)
+  5. ~/.config/iris/config.toml              (a standalone install)
+  6. ~/.config/iris/iris.yml                 (the older YAML form, still read)
+TOML and YAML carry the same keys in the same shape; a .toml file is read with
+tomllib, anything else as YAML.
 
 Access is `config.get(section, key)` → value | None, and `config.section(name)` →
 dict. Missing file / missing key returns None (callers default sensibly) — EXCEPT
@@ -55,6 +60,13 @@ def _load() -> dict:
     states what it changes. (Was: first-file-wins WHOLE — an override REPLACED the
     default, silently losing every unrepeated key. That footgun is gone.)"""
     import yaml
+
+    def read(p: Path) -> dict:
+        if p.suffix == ".toml":
+            import tomllib
+            return tomllib.loads(p.read_text())
+        return yaml.safe_load(p.read_text()) or {}
+
     # base layer: the packaged default (guaranteed to carry every key the eye needs).
     default_path = Path(__file__).resolve().parent / _DEFAULT_NAME
     base: dict = {}
@@ -67,11 +79,16 @@ def _load() -> dict:
     if env:
         overrides.append(Path(env).expanduser())
     overrides.append(Path.cwd() / "iris.yml")
+    sub = os.environ.get("SUBTEXTURE_CONFIG_DIR")
+    if sub:
+        overrides.append(Path(sub).expanduser() / "iris" / "config.toml")
+    overrides.append(Path("~/.config/subtexture/iris/config.toml").expanduser())
+    overrides.append(Path("~/.config/iris/config.toml").expanduser())
     overrides.append(Path("~/.config/iris/iris.yml").expanduser())
 
     for p in overrides:
         if p.is_file() and p.resolve() != default_path.resolve():
-            over = yaml.safe_load(p.read_text()) or {}
+            over = read(p)
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"
