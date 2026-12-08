@@ -59,6 +59,7 @@ from fastapi.responses import JSONResponse, Response
 
 from . import config
 from . import server as _mlx
+from . import telemetry
 from .eye import RenderUnavailableError, SeePassError
 
 app = FastAPI(
@@ -69,6 +70,22 @@ app = FastAPI(
 
 # ── the network lane, re-registered from server.py (one body per route) ─────────
 app.middleware("http")(_mlx._assert_caller_timeout)
+
+
+@app.middleware("http")
+async def _count(request: Request, call_next):
+    """One count per finished request in telemetry.last2h (GETs are polls, not work)."""
+    if request.method == "GET":
+        return await call_next(request)
+    t0 = time.monotonic()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        telemetry.last2h.record(telemetry.kind_of(request.url.path), status < 500,
+                                (time.monotonic() - t0) * 1000)
 app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
 app.exception_handler(SeePassError)(_mlx._see_pass_handler)
 app.on_event("startup")(_mlx._assert_timeout_ordering)
@@ -161,7 +178,30 @@ def health():
         "models_off": models_off,
         "mlx": mlx,
         "percept": percept.snapshot(),
+        "last2h": telemetry.last2h.snapshot(),
+        "sidecars": telemetry.sidecars(),
     } | ({"gen": g} if (g := _gen_summary()) is not None else {})
+
+
+@app.get("/iris/health", tags=["health"],
+         summary="The door's health from memory only: alarms, sidecars, two-hour counts")
+def iris_health():
+    """Reads memory and nothing else, so it answers in milliseconds whatever irisd or a
+    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s);
+    /health still probes irisd live and reports its model roster."""
+    from . import percept
+    side = telemetry.sidecars()
+    down = set(_alarm.down_now())
+    down |= {n for n, s in side.items() if s.get("enabled") and s.get("up") is False}
+    body = {"ok": not down, "service": "iris", "role": "door", "port": _door_port()}
+    if down:
+        body["down"] = sorted(down)
+    return body | {
+        "config_source": config.source(),
+        "sidecars": side,
+        "percept": percept.snapshot(),
+        "last2h": telemetry.last2h.snapshot(),
+    }
 
 
 # ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
@@ -1098,6 +1138,7 @@ def _boot():
     Every step best-effort — the door serves the moment it binds. Then the alarm
     thread watches both siblings for the life of the door — and only shouts."""
     threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
+    telemetry.start()                         # sidecar states for /iris/health, every 10 s
     # Learn the Salad rosters now, not on the first request: a burst arriving right after
     # a restart otherwise finds them empty and all of it lands on the Mac (seen 2026-10-08).
     threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
