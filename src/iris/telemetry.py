@@ -54,15 +54,20 @@ class Last2h:
 
     def snapshot(self, now: float | None = None) -> dict:
         n = int((time.time() if now is None else now) // BUCKET_S)
+        oldest = n - BUCKETS + 1
         totals: dict[str, list] = {}
+        per_p = [0] * BUCKETS                             # oldest to newest
+        per_f = [0] * BUCKETS
         with self._lock:
             for idx, kinds in self._slots:
-                if n - BUCKETS < idx <= n:
+                if oldest <= idx <= n:
                     for k, (p, f, ms) in kinds.items():
                         t = totals.setdefault(k, [0, 0, 0.0])
                         t[0] += p
                         t[1] += f
                         t[2] += ms
+                        per_p[idx - oldest] += p
+                        per_f[idx - oldest] += f
         processed = sum(t[0] for t in totals.values())
         total_ms = sum(t[2] for t in totals.values())
         return {
@@ -72,6 +77,10 @@ class Last2h:
             "byKind": {k: {"processed": p, "failed": f,
                            "meanMs": round(ms / p, 1) if p else None}
                        for k, (p, f, ms) in sorted(totals.items())},
+            "bucketSeconds": BUCKET_S,
+            "bucketStartEpoch": oldest * BUCKET_S,
+            "processedBuckets": per_p,
+            "failedBuckets": per_f,
         }
 
 
