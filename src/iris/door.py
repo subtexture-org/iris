@@ -305,36 +305,48 @@ def _node_form(props: dict, required: list[str]) -> dict:
 _IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image, as an upload"}
 
 
-# ── /percept/*: the Salad perception nodes, and ONLY them ───────────────────────
-# Separate endpoints for remote callers (2026-09-05) so they never compete with the
-# local models: /segment, /embed and /see_pose stay irisd on the Mac; /percept/segment,
-# /percept/embed, /percept/pose and /percept/depth go to a tailnet percept node or
-# fail (no node ready → 503 backend_down, never a quiet fallback to the Mac).
+# ── /percept/*: one backend, chosen by percept.mode ─────────────────────────────
+# /percept/segment, /percept/embed, /percept/pose and /percept/depth go to exactly one
+# place, set in config and never switched at runtime:
+#   nodes → a tailnet percept node (no node ready → 503 backend_down);
+#   local → irisd's own models on this machine (no local depth model → 503).
+# Never a quiet fallback from one to the other: the two are different builds of each
+# model (precision, runtime, embed instruction), so their vectors are not
+# interchangeable. Every answer is stamped with model/precision/provider so a caller
+# can keep them apart.
 #
-# One route per model, and each is a pure relay of that model's own API (goodlux,
-# 2026-09-18): the caller's bytes go to the node as they arrived, the node's bytes come
-# back as they were sent, status and content-type included. This door declares no fields,
-# fills in no defaults and reads no files, so a caller can point the same request at a
-# node directly and get the same answer. The node's API is the contract; see
-# deploy/salad-percept/app.py for it.
+# One route per model, and each is a pure relay of that model's own API (per goodlux):
+# the caller's bytes go to the backend as they arrived, the backend's bytes come back as
+# they were sent, status and content-type included. This door declares no fields, fills
+# in no defaults and reads no files. The node's API is the contract; see
+# deploy/salad-percept/app.py for it. irisd's routes take the same fields.
+_LOCAL_PERCEPT = {"segment": "segment", "embed": "embed", "pose": "see_pose"}
+
+
 async def _percept_gaze(gaze: str, request: Request) -> Response:
     from . import percept
-    if percept.spec() is None:
+    m = percept.mode()
+    if m == "off":
         return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
+    if m == "local":
+        if gaze not in _LOCAL_PERCEPT:
+            return _unavailable(503, f"no local {gaze} model; percept.mode is local "
+                                     f"(set it to nodes to use remote percept nodes)")
+        return await _forward(_LOCAL_PERCEPT[gaze], request)
     body = await request.body()
     ctype = request.headers.get("content-type", "application/octet-stream")
     out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is None:
         snap = percept.snapshot()
-        # Never `busy` since 2026-10-08 (goodlux): a busy node queues the gaze, so the
-        # only 503 here is no node ready, or every ready node failing the call.
+        # Never `busy` (per goodlux): a busy node queues the gaze, so the only 503 here
+        # is no node ready, or every ready node failing the call.
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})", reason="backend_down")
     status, content, out_ctype = out
     return Response(content=content, status_code=status, media_type=out_ctype)
 
 
-@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from a Salad perception node",
+@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from the percept backend (percept.mode: local or nodes)",
           openapi_extra=_node_form({
               "prompts": {"type": "string", "description": "comma-separated nouns to ground, e.g. woman,dog"},
               "image": _IMAGE_FIELD,
@@ -342,37 +354,40 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
               "polygon_verts": {"type": "integer", "description": "node default 16"}},
               ["prompts"]))
 async def percept_segment(request: Request):
-    """Relayed verbatim to the perception node's own POST /segment (multipart: image,
+    """Relayed verbatim to the perception node's own POST /segment (mode nodes), or
+    to irisd's POST /segment (mode local) (multipart: image,
     prompts, and whatever else that route takes). Its answer is returned unchanged."""
     return await _percept_gaze("segment", request)
 
 
-@app.post("/percept/embed", tags=["percept"], summary="Recall vector from a Salad perception node",
+@app.post("/percept/embed", tags=["percept"], summary="Recall vector from the percept backend (percept.mode: local or nodes)",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
               "text": {"type": "string", "description": "embedded jointly with the image, or alone"}},
               []))
 async def percept_embed(request: Request):
-    """Relayed verbatim to the perception node's own POST /embed. Its answer is
+    """Relayed verbatim to the perception node's own POST /embed (mode nodes), or
+    to irisd's POST /embed (mode local). Its answer is
     returned unchanged."""
     return await _percept_gaze("embed", request)
 
 
-@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from a Salad perception node",
+@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from the percept backend (percept.mode: local or nodes)",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
               "with_keypoints": {"type": "boolean", "description": "node default true"}},
               []))
 async def percept_pose(request: Request):
-    """Relayed verbatim to the perception node's own POST /pose. Its answer is
+    """Relayed verbatim to the perception node's own POST /pose (mode nodes), or
+    to irisd's POST /see_pose (mode local). Its answer is
     returned unchanged."""
     return await _percept_gaze("pose", request)
 
 
-@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a Salad perception node",
+@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a remote percept node (percept.mode nodes only)",
           openapi_extra=_node_form({"image": _IMAGE_FIELD}, []))
 async def percept_depth(request: Request):
-    """Relayed verbatim to the perception node's own POST /depth. Its answer is
+    """Relayed verbatim to the perception node's own POST /depth (mode nodes only). Its answer is
     returned unchanged."""
     return await _percept_gaze("depth", request)
 
@@ -718,9 +733,15 @@ async def percept_dino(request: Request):
 def percept_health():
     """What the door knows about the perception nodes: roster, who is ready, queue
     depth per model on each ready node (one 2 s probe each)."""
-    from . import percept
-    if percept.spec() is None:
-        return {"enabled": False}
+    from . import percept, phala, vlm
+    if vlm.spec():
+        vlm.refresh()                 # the roster must reflect the tailnet without waiting for traffic
+        vlm_info = vlm.snapshot()
+    else:
+        vlm_info = phala.health()
+    m = percept.mode()
+    if m != "nodes":
+        return {"enabled": m != "off", "mode": m, "vlm": vlm_info}
     percept.refresh()
     snap = percept.snapshot()
     queues = {}
@@ -731,12 +752,6 @@ def percept_health():
                 queues[name] = (r.json().get("queue") if r.status_code == 200 else None)
             except Exception:                            # noqa: BLE001
                 queues[name] = None
-    from . import phala, vlm
-    if vlm.spec():
-        vlm.refresh()                 # the roster must reflect the tailnet without waiting for traffic
-        vlm_info = vlm.snapshot()
-    else:
-        vlm_info = phala.health()
     return snap | {"queues": queues, "vlm": vlm_info}
 
 
@@ -1245,6 +1260,12 @@ def _serve() -> None:
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
     port = _door_port()
+    from . import percept
+    try:
+        percept.mode()                        # a bad percept.mode stops the start, not a request
+    except ValueError as e:
+        print(f"iris: {e}", file=sys.stderr)
+        raise SystemExit(2)
     pid = _mlx._listener_pid(port)
     if pid is not None:
         print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`",
