@@ -18,8 +18,8 @@ reallocation per group per WINDOW_S, so a wrong call costs one node's re-pull, n
 the group.
 
 Config, per roster in iris.yml (absent = off):
-    salad: {org: repolex-ai, project: m3rc-magic, group: percept-j,
-            api_key_file: ~/.config/arke/salad-api-key}
+    salad: {org: <salad-org>, project: <salad-project>, group: <container-group>,
+            api_key_file: <path to the Salad API key>}
 """
 from __future__ import annotations
 
@@ -97,10 +97,8 @@ class Healer:
             return
         machine = m.group(0)
         try:
-            key = open(os.path.expanduser(str(salad.get("api_key_file")
-                                              or "~/.config/arke/salad-api-key"))).read().strip()
-            base = _API.format(org=salad.get("org", "repolex-ai"),
-                               project=salad.get("project", "m3rc-magic"), group=salad["group"])
+            key = open(os.path.expanduser(str(salad["api_key_file"]))).read().strip()
+            base = _API.format(org=salad["org"], project=salad["project"], group=salad["group"])
             h = {"Salad-Api-Key": key}
             r = httpx.get(f"{base}/instances", headers=h, timeout=60)
             r.raise_for_status()

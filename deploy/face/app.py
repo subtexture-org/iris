@@ -45,8 +45,8 @@ The code is Apache-2.0; the weights are trained on AffectNet, whose terms are re
 non-commercial only. The `features` output is added to the graph at load time (the
 GlobalAveragePool→Flatten tensor feeding the final Gemm); the file on disk is unchanged.
 
-Run on katoptron (Intel i9-9900K, onnxruntime CPU), from deploy/face:
-    .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1220
+Run on any CPU machine (onnxruntime CPU), from deploy/face:
+    .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1227
 """
 from __future__ import annotations
 

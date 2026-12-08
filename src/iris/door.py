@@ -661,7 +661,7 @@ async def gliner2_extract(request: Request):
                     media_type=r.headers.get("content-type"))
 
 
-@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (katoptron); affect=true adds facial expression",
+@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (face.url); affect=true adds facial expression",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
               "affect": {"type": "boolean", "description": "also read each face's expression "
@@ -687,7 +687,7 @@ async def percept_face(request: Request):
 
 
 @app.post("/percept/dino", tags=["percept"],
-          summary="DINOv3 ViT-H+/16 image vector, 2560 floats, standard dinov3-vith16plus-s512-clsmean (dino server on katoptron)",
+          summary="DINOv3 ViT-H+/16 image vector, 2560 floats, standard dinov3-vith16plus-s512-clsmean (the dino server at dino.url)",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
               "patches": {"type": "boolean", "description": "also return one raw 1280-float vector "

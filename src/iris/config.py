@@ -20,7 +20,7 @@ Shape (iris.yml):
     reload_every: 40
     timeout: 180
     paths:
-      hy_motion_spike: "~/repos/repolex-ai/hy-motion-spike/HY-Motion-1.0"
+      hy_motion_spike: "~/models/HY-Motion-1.0"
     render:
       url: "http://127.0.0.1:7860"                         # forge, for see_pose
 """

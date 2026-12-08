@@ -1242,10 +1242,11 @@ class Eye:
     def _spike_root(self) -> Path:
         if self._spike_root_cached is None:
             root = config.get("paths", "hy_motion_spike")
-            if root:
-                p = Path(str(root)).expanduser()
-            else:
-                p = Path("~/repos/repolex-ai/hy-motion-spike/HY-Motion-1.0").expanduser()
+            if not root:
+                raise FileNotFoundError(
+                    "iris.move: paths.hy_motion_spike is not set in iris config (point it "
+                    "at the HY-Motion-1.0 dir with local_infer.py + .venv + ckpts/).")
+            p = Path(str(root)).expanduser()
             if not (p / "local_infer.py").exists():
                 raise FileNotFoundError(
                     f"iris.move: HY-Motion spike not found at {p}. Set "
@@ -1585,7 +1586,7 @@ class Eye:
         # result itself before handing images to Pool, so >1 is an expected outcome rather
         # than a misconfiguration. The list is ALWAYS the shape; single-image callers
         # take [0]. NB the two knobs differ in cost: batch_size renders simultaneously
-        # (multiplies VRAM — the scarce thing on clxbox), n_iter renders sequentially
+        # (multiplies VRAM — the scarce thing on the render box), n_iter renders sequentially
         # (costs wall-clock only). The eye passes both through and pins neither.
         pngs = []
         for i, b64 in enumerate(images):

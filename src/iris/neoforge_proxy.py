@@ -10,7 +10,7 @@
 
     WHY it's the only door, and the scar that made it law: pose (/controlnet/detect) used
     to POST raw urllib, bypassing this module AND the one-GPU guard entirely. A pose could
-    land a 2nd GPU job on the render box concurrently with a render → OOM (the clxbox
+    land a 2nd GPU job on the render box concurrently with a render → OOM (a render-box
     crash, un-diagnosable for ~2 days precisely BECAUSE we believed a guard covered us
     while a hole let calls around it). A guard you can bypass is a half-wall — worse than
     none, because it hides the breach. The fix is not "patch the hole" but "remove the
@@ -25,8 +25,8 @@
     this module — do NOT open a socket elsewhere.
 
 WHY THIS EXISTS
-    Pool and CoPIA don't know WHICH NeoForge instance Iris is pointed at (clxbox
-    today; could be crunch/chora; could be one of several Iris manages later). Only
+    Pool and CoPIA don't know WHICH NeoForge instance Iris is pointed at (it could
+    be any of several render boxes). Only
     Iris knows — it's Iris' `render.url` config, not theirs. So every NeoForge sdapi
     call Iris uses gets a matching Iris endpoint under the `neoforge/` prefix that
     mirrors the upstream path and routes to the ACTIVE render server. Iris calls its
@@ -118,7 +118,7 @@ def active_url() -> str:
 #
 # PER-SERVER: /options is the ONLY source of truth and it's per-server. A different render
 # server (or a swapped checkpoint) has a different /options → different recipe, automatically.
-# NEVER read the forge SOURCE for the recipe — clxbox runs a different fork than any local
+# NEVER read the forge SOURCE for the recipe — the render box may run a different fork than any local
 # checkout; only the live /options knows this server's families/values.
 #
 # t2i vs i2i: the recipe differs by mode ({family}_t2i_* vs {family}_i2i_* — e.g. krea t2i

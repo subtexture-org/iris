@@ -834,7 +834,7 @@ async def compose2(brief: dict = Body(...),
 # server strictly one-request-at-a-time — a caption blocked the next render and a
 # render blocked the next caption.
 #
-# THE SEAM IS LOCAL-GPU vs NETWORK, not render-vs-model. Render is pure HTTP to clxbox
+# THE SEAM IS LOCAL-GPU vs NETWORK, not render-vs-model. Render is pure HTTP to the render box
 # and touches ZERO GPU on this Mac (verified: eye.render is urllib + PIL, no mx.*). So
 # it has no business holding the one lane while it waits on another machine. Captioning,
 # embedding, segmenting and composing are MLX and MUST stay on the main thread — MLX
@@ -848,7 +848,7 @@ async def compose2(brief: dict = Body(...),
 # THE ONE-RENDER LOCK STILL HOLDS. Concurrency here does NOT mean concurrent renders:
 # neoforge_proxy's threading.Lock (:296) still admits exactly one GPU job to the render
 # server, and a second arrival gets 503 → the caller requeues with no attempt burned.
-# That lock is what keeps clxbox alive; making it a real threading.Lock rather than an
+# That lock is what keeps the render box alive; making it a real threading.Lock rather than an
 # accident of the blocking event loop is precisely why this move is now safe.
 #
 # KNOWN REMAINING LIMIT (task #37, the real service split): the MLX routes are still
@@ -912,7 +912,7 @@ def render(req: dict = Body(...)):
           file=sys.stderr)
 
     # ON A WORKER THREAD (2026-08-26) — this route is sync `def`, see the block above it.
-    # eye.render is pure HTTP to clxbox with zero MLX, so it is safe off the main thread
+    # eye.render is pure HTTP to the render box with zero MLX, so it is safe off the main thread
     # and has no business blocking it for ~18s while another machine does the work.
     # /health and the perception routes now stay answerable during a render.
     pngs, provenance = eye().render(
