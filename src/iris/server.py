@@ -734,17 +734,38 @@ async def see_embed(image: Optional[UploadFile] = File(None),
         return result
 
 
+def _provenance(kind: str) -> dict:
+    """model/precision/provider for one local answer, the same three fields a remote
+    percept node stamps, so a caller never mixes vectors from different builds unawares."""
+    e = eye()
+    if kind == "embed":
+        m = str(e.embed_model)
+        return {"model": m, "precision": "8bit-mlx" if "8bit" in m else "mlx",
+                "provider": "local"}
+    if kind == "sam3":
+        m = str(getattr(e, "sam3_checkpoint", None) or "facebook/sam3")
+        return {"model": m, "precision": "8bit-mlx" if "8bit" in m else "mlx",
+                "provider": "local"}
+    device = str(config.get("pose", "device") or "cpu")
+    return {"model": "rtmlib/RTMW-x-l", "precision": f"onnx-{device}", "provider": "local"}
+
+
 @app.post("/embed")
 async def embed(image: Optional[UploadFile] = File(None),
                 image_path: Optional[str] = Form(None),
                 text: Optional[str] = Form(None)):
-    """image OR text → recall vector (2048-d, L2-normalized by the embed model)."""
-    if text:
-        vec = eye().embed(text)
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+    """One recall vector (2048-d, L2-normalized by the embed model): image alone, text
+    alone, or image AND text embedded jointly in one input, the same as a percept node.
+    Text never silently wins over an image."""
+    if image is None and not image_path:
+        if not text:
+            raise HTTPException(400, "image or text required")
+        vec = eye().embed({"text": text})
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _provenance("embed")
     async with _TempImage(image, image_path) as p:
-        vec = eye().embed(str(p))
-        return {"vector": vec.tolist(), "dim": int(vec.shape[0])}
+        item = {"image": str(p), "text": text} if text else {"image": str(p)}
+        vec = eye().embed(item)
+        return {"vector": vec.tolist(), "dim": int(vec.shape[0])} | _provenance("embed")
 
 
 @app.post("/segment")
@@ -758,7 +779,7 @@ async def segment(prompts: str = Form(...),
     async with _TempImage(image, image_path) as p:
         regions = eye().segment(str(p), prompt_list, confidence=confidence,
                                 polygon_verts=polygon_verts, with_mask=False)
-        return {"regions": regions}
+        return {"regions": regions} | _provenance("sam3")
 
 
 @app.post("/move")
@@ -781,7 +802,8 @@ async def see_pose(image: Optional[UploadFile] = File(None),
     """image → skeleton PNG (b64) + COCO-WholeBody-133 keypoints. Runs LOCAL RTMW
     (rtmlib/onnxruntime) in-process — fully on-device, no forge dependency."""
     async with _TempImage(image, image_path) as p:
-        return eye().see_pose(str(p), with_keypoints=with_keypoints)
+        out = eye().see_pose(str(p), with_keypoints=with_keypoints)
+        return out | _provenance("pose") if out else out
 
 
 @app.post("/generate_text")

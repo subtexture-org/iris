@@ -54,11 +54,26 @@ _rr = 0                               # round-robin cursor across ready nodes
 _MAX_STALENESS_S = 180.0
 
 
-def spec() -> dict | None:
+_MODES = ("local", "nodes")
+
+
+def mode() -> str:
+    """Where /percept/{segment,embed,pose,depth} go: "off" (percept.enabled false),
+    "local" (irisd's own models on this machine) or "nodes" (remote CUDA nodes). An
+    unknown percept.mode raises: a typo must not silently pick a backend whose vectors
+    land in a caller's index."""
     s = config.get("percept", default=None)
     if not isinstance(s, dict) or not s.get("enabled"):
-        return None
-    return s
+        return "off"
+    m = str(s.get("mode") or "local")
+    if m not in _MODES:
+        raise ValueError(f"percept.mode must be one of {_MODES}, not {m!r}")
+    return m
+
+
+def spec() -> dict | None:
+    """The node settings, only when percept.mode is "nodes"."""
+    return config.get("percept") if mode() == "nodes" else None
 
 
 def parse_peers(status: dict, *, tag: str, port: int) -> dict[str, dict]:
@@ -207,7 +222,7 @@ def online_urls() -> list[str]:
 def snapshot() -> dict:
     """For /health: what percept believes right now, without a refresh."""
     with _guard:
-        return {"enabled": spec() is not None,
+        return {"enabled": spec() is not None, "mode": mode(),
                 "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
                 "nodes": {n: {k: p[k] for k in ("url", "online", "ready", "error")}
                           for n, p in _nodes.items()},
