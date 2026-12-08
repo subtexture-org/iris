@@ -5,35 +5,36 @@ build-backend = "hatchling.build"
 [project]
 name = "iris"
 version = "0.1.0"
-description = "Iris — an opinionated, on-device, MLX-first perception service for Apple Silicon. Words→image, image→words, image→vector, image→regions, text→motion, image→pose. The seeing eye as a standalone service: every agent can drop a screenshot/PDF and get back generic facts + an embedding, without running a full application. Extracted from CoPIA's Iris (Day 66)."
+description = "Iris — an on-device, MLX-first perception service for Apple Silicon, with a router that runs anywhere. Words→image, image→words, image→vector, image→regions, text→motion, image→pose. Any agent can send a screenshot or PDF and get back plain facts and an embedding, without running a full application."
 readme = "README.md"
 requires-python = ">=3.13"
-license = { text = "MIT" }
-authors = [{ name = "Selkie Shoresinger (lUX)" }, { name = "Rob Kunkle" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "goodlux" }, { name = "selkie" }, { name = "m3rc" }]
 keywords = ["mlx", "apple-silicon", "vision", "perception", "embeddings", "on-device", "qwen3-vl", "sam3"]
 
-# The ENGINE subset of CoPIA's deps — pinned to the exact known-good versions the
-# running Iris uses (copia/pyproject.toml, Day 38 freeze). Nothing copia-app-specific
-# (no pyoxigraph, no fastembed text-door, no playwright) — Iris is perception only.
+# Pinned to known-good versions. The mlx-* packages exist only for Apple Silicon, so
+# they carry a platform marker: on Linux or Intel the install is the router alone
+# (the door on :1215 relaying to remote nodes), and irisd (:1218) cannot start there.
+# Nothing imports mlx at module load, so the door starts without it.
 dependencies = [
     # --- the eye (vision + ML) ---
-    "mlx-vlm==0.6.1",          # see/watch — Qwen3-VL via mlx (invoked as `mlx_vlm.generate`)
-    "mlx-lm==0.31.3",          # generate_text / motion-encoder — plain Qwen3-8B
-    "mlx-embeddings==0.1.0",   # embed — Qwen3-VL-Embedding recall vector
+    "mlx-vlm==0.6.1; sys_platform == 'darwin' and platform_machine == 'arm64'",          # see/watch — Qwen3-VL via mlx (invoked as `mlx_vlm.generate`)
+    "mlx-lm==0.31.3; sys_platform == 'darwin' and platform_machine == 'arm64'",          # generate_text / motion-encoder — plain Qwen3-8B
+    "mlx-embeddings==0.1.0; sys_platform == 'darwin' and platform_machine == 'arm64'",   # embed — Qwen3-VL-Embedding recall vector
     "numpy==2.4.6",            # vector math
     # --- image I/O ---
     "pillow==12.2.0",          # image open/convert (segment, I/O)
     # --- the service ---
-    # fastapi>=0.136 wants starlette>=1.x, which is what mlx-vlm 0.6.1 ALSO requires
-    # (verified against copia's running venv: starlette 1.2.1 + fastapi 0.136.3
-    # coexist with mlx-vlm 0.6.1). An older fastapi pins starlette<0.51 → conflict.
+    # fastapi>=0.136 wants starlette>=1.x, which mlx-vlm 0.6.1 also requires; an
+    # older fastapi pins starlette<0.51 and conflicts.
     "fastapi>=0.136,<0.138",   # the HTTP front
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
-    "httpx>=0.28,<0.29",       # the door's relay to irisd (already in the lock via mlx-vlm; now ours on purpose)
+    "httpx>=0.28,<0.29",       # the door's relay to irisd and to remote nodes
     # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
-    #   sam3 (segment) — the `segment` extra pulls it as a path dep (tool.uv.sources).
+    #   sam3 (segment) — the `segment` extra pulls it from git (tool.uv.sources).
     #   opencv (segment polygon) — lazy with sam3, in the `segment` extra.
     #   HY-Motion lives in its OWN venv (torch-2.5/py3.12), driven by subprocess —
     #   never co-imported, so it is NOT a dependency of this package.
@@ -42,12 +43,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# segment = SAM3 (mlx). mlx-sam3 is a LOCAL path dep (see tool.uv.sources) — NOT on PyPI.
-# Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
-# (2026-07-16: sam3 was manually pip-installed → dropped on every uv sync → /segment
-# broke silently after a rename resync. Now tracked so it survives.)
+# segment = SAM3 (mlx), Apple Silicon only. mlx-sam3 is not on PyPI; it comes from git
+# (see tool.uv.sources). `uv sync --extra segment --extra pose` gets the full rig.
 segment = [
-    "mlx-sam3",
+    "mlx-sam3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "opencv-python==4.13.0.92",  # SAM3 polygon extraction
 ]
 pose = [
@@ -66,9 +65,9 @@ gliner = [
     "gliner2[local]==2.2.0",
 ]
 
-# LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
+# Sources not on PyPI, pinned to a commit.
 [tool.uv.sources]
-mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
+mlx-sam3 = { git = "https://github.com/Deekshith-Dade/mlx_sam3", rev = "d9a92badb6000a93135e01b89cd81a54e7ff9825" }
 
 [project.scripts]
 iris  = "iris.door:main"     # the DOOR (:1215) — the whole rig: raises Arke + irisd, serves renders
