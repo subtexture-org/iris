@@ -37,8 +37,7 @@ Image routes accept EITHER a multipart `image` upload OR a server-readable
 - **segment** — SAM3 (mlx) — lazy; install `sam3` + `opencv-python` in the deploy env
 - **see_pose** — RTMW whole-body via rtmlib + onnxruntime, on-device, no forge
 - **move** — HY-Motion-1.0-Lite — runs in its OWN torch venv, driven by subprocess
-- The `/percept/*` routes run on Salad CUDA nodes instead (`deploy/salad-percept`,
-  `deploy/salad-vlm`); the local routes never use them and they never use the Mac.
+- The `/percept/*` routes run on Salad CUDA nodes instead (`deploy/salad-percept`); the local routes never use them and they never use the Mac.
 
 ## Run
 

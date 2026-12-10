@@ -163,7 +163,7 @@ dino:
   url: "http://127.0.0.1:1226"
   timeout_s: 60
 
-# ── vlm: chat-completions caption servers (deploy/salad-vlm-bonsai, deploy/salad-vlm-llama) ──
+# ── vlm: chat-completions caption servers (deploy/salad-vlm-bonsai) ──
 # Forwarded from /percept/vlm on the door to tailnet nodes tagged tag:vlm, to the local
 # server below, and to Phala if fallback_to_phala is set and nothing else is up. The
 # relay adds nothing in either direction: request and answer are standard OpenAI

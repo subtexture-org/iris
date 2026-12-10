@@ -1,6 +1,6 @@
 """iris.percept — the relay to tailnet perception nodes. Pure pieces tested on canned
-documents; the wire tested with a fake httpx. The one promise every test guards:
-None means "run it locally", and nothing here ever raises into a gaze."""
+documents; the wire tested with a fake httpx. The promise every test guards: the
+caller's bytes reach the node unchanged, and None means no node could take the gaze."""
 import time
 
 import pytest
@@ -45,91 +45,6 @@ def test_parse_peers_keeps_tagged_online_v4_and_drops_the_ghost():
     assert list(found) == ["percept-1"]                       # forge excluded, v6-only excluded
     assert found["percept-1"]["url"] == "http://100.64.0.11:8000"   # the online one won
     assert "_hs" not in found["percept-1"]
-
-
-def test_call_is_none_when_disabled_or_nobody_ready(monkeypatch):
-    from iris import percept
-    monkeypatch.setattr(percept, "spec", lambda: None)
-    assert percept.call("embed", data={"text": "x"}) is None
-    monkeypatch.setattr(percept, "spec", lambda: _spec())
-    monkeypatch.setattr(percept, "refresh", lambda force=False: None)
-    assert percept.call("embed", data={"text": "x"}) is None
-
-
-class _Resp:
-    def __init__(self, status, body=None, text=""):
-        self.status_code, self._body, self.text = status, body, text
-
-    def json(self):
-        if self._body is None:
-            raise ValueError("no json")
-        return self._body
-
-
-def _ready(monkeypatch, urls):
-    from iris import percept
-    import httpx
-    monkeypatch.setattr(percept, "spec", lambda: _spec())
-    monkeypatch.setattr(percept, "refresh", lambda force=False: None)
-    # every node idle unless a test says otherwise
-    monkeypatch.setattr(httpx, "get", lambda url, **kw: _Resp(200, {"ok": True, "queue": {}}))
-    monkeypatch.setattr(percept, "_nodes", {
-        f"n{i}": {"url": u, "online": True, "ready": True, "error": None} for i, u in enumerate(urls)})
-    monkeypatch.setattr(percept, "_nodes_at", time.time())
-
-
-def test_call_returns_the_first_200_and_sends_basic_auth(monkeypatch):
-    from iris import percept
-    import httpx
-    _ready(monkeypatch, ["http://100.64.0.11:8000"])
-    seen = {}
-
-    def fake_post(url, **kw):
-        seen["url"], seen["auth"], seen["files"], seen["data"] = url, kw["auth"], kw["files"], kw["data"]
-        return _Resp(200, {"vector": [0.1, 0.2], "dim": 2})
-    monkeypatch.setattr(httpx, "post", fake_post)
-    out = percept.call("embed", image=b"PNG", filename="a.png", data={})
-    assert out == {"vector": [0.1, 0.2], "dim": 2}
-    assert seen["url"] == "http://100.64.0.11:8000/embed"
-    assert seen["auth"] == ("iris", "secret")
-    assert seen["files"]["image"][0] == "a.png" and seen["files"]["image"][1] == b"PNG"
-
-
-def test_call_skips_a_dead_node_marks_it_down_and_round_robins(monkeypatch):
-    from iris import percept
-    import httpx
-    _ready(monkeypatch, ["http://a:8000", "http://b:8000"])
-    calls = []
-
-    def fake_post(url, **kw):
-        calls.append(url)
-        if url.startswith("http://a:"):
-            raise httpx.ConnectError("refused")
-        return _Resp(200, {"regions": []})
-    monkeypatch.setattr(httpx, "post", fake_post)
-    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) == {"regions": []}
-    assert calls == ["http://a:8000/segment", "http://b:8000/segment"]
-    assert percept._nodes["n0"]["ready"] is False            # a is out until the next refresh
-    # the next caller starts on the next node; only b is ready now so it goes straight there
-    calls.clear()
-    assert percept.call("segment", image=b"x", data={"prompts": "dog"}) == {"regions": []}
-    assert calls == ["http://b:8000/segment"]
-
-
-def test_call_treats_5xx_as_node_trouble_and_4xx_as_ours(monkeypatch):
-    from iris import percept
-    import httpx
-    _ready(monkeypatch, ["http://a:8000", "http://b:8000"])
-    calls = []
-
-    def fake_post(url, **kw):
-        calls.append(url)
-        return _Resp(503, text="loading") if url.startswith("http://a:") else _Resp(400, text="bad")
-    monkeypatch.setattr(httpx, "post", fake_post)
-    assert percept.call("pose", image=b"x", data={}) is None
-    assert calls == ["http://a:8000/pose", "http://b:8000/pose"]
-    assert percept._nodes["n0"]["ready"] is False            # the 503 node is down
-    assert percept._nodes["n1"]["ready"] is True             # the 400 node is fine; we were wrong
 
 
 def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(monkeypatch):

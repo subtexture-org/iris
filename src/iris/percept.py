@@ -10,9 +10,7 @@ they arrived and the node's bytes come back exactly as they were sent, status in
 Nothing is parsed, defaulted or renamed in either direction, so a caller talks to the
 node's own API whether or not this door is in the path (goodlux, 2026-09-18).
 
-`call` builds a multipart body from parts and returns parsed JSON; it is for callers
-INSIDE this process, never for a route. The node's answer comes back unchanged. Nothing
-is refused for being busy: a gaze goes to the node with the shortest queue for its model
+Nothing is refused for being busy: a gaze goes to the node with the shortest queue for its model
 and waits there. None means no node could take it — none ready, or every ready node
 failed — and the door answers 503 backend_down. There is
 no fallback to the Mac: the local routes never use these nodes, and these routes never
@@ -281,8 +279,7 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
 
     The caller's whole request body (multipart, JSON, whatever the node's API takes) is
     relayed with its own content-type; the node's status, body and content-type come
-    back untouched. Node selection is the same as `call`: round-robin start, least
-    loaded; a node that cannot be reached, drops out mid-call, or answers 502/503/504 is
+    back untouched. Node selection: round-robin start, least loaded; a node that cannot be reached, drops out mid-call, or answers 502/503/504 is
     marked down and the next is tried. A 4xx or a 500 is the node's answer about this
     image, returned as-is rather than replayed against the rest of the pool. None means
     no node could take it."""
@@ -319,55 +316,3 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
         return r.status_code, r.content, r.headers.get("content-type", "application/json")
     return None
 
-
-def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
-         data: dict | None = None) -> dict | None:
-    """One gaze, on the first ready node that answers. Tries each candidate once,
-    starting round-robin so two callers do not pile onto the same card. A node that
-    cannot be reached, or says 5xx, is marked down until the next refresh. A 4xx is
-    the request's fault, not the node's: the first one ends the attempt. Returns
-    None when no node could."""
-    global _rr
-    s = spec()
-    if s is None:
-        return None
-    urls = ready_urls()
-    if not urls:
-        return None
-    with _guard:
-        start = _rr % len(urls)
-        _rr += 1
-    order = urls[start:] + urls[:start]
-    # Ask each candidate how deep its queue is for THIS model (one 2 s GET) and send
-    # to the shortest; a busy node queues the gaze rather than refusing it.
-    order = _least_loaded(order, gaze)
-    if not order:
-        return None
-    timeout = float(s.get("timeout_s", 300) or 300)
-    auth = _auth(s)
-    files = {"image": (filename, image, "application/octet-stream")} if image is not None else None
-    for url in order:
-        try:
-            r = httpx.post(f"{url}/{gaze}", data=data or {}, files=files, auth=auth,
-                           timeout=httpx.Timeout(connect=10.0, read=timeout, write=120.0, pool=5.0))
-        except httpx.HTTPError as e:
-            _mark_down(url, f"{gaze}: {type(e).__name__}")
-            print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next",
-                  file=sys.stderr)
-            continue
-        if r.status_code == 200:
-            try:
-                return r.json()
-            except ValueError:
-                _mark_down(url, f"{gaze}: non-JSON 200")
-                continue
-        if r.status_code >= 500:
-            _mark_down(url, f"{gaze}: HTTP {r.status_code}")
-            print(f"  iris.percept: {url} {gaze} → HTTP {r.status_code}; trying next",
-                  file=sys.stderr)
-            continue
-        # 4xx: our request was wrong for every node; do not burn the rest of the pool
-        print(f"  iris.percept: {url} {gaze} → HTTP {r.status_code} {r.text[:120]}",
-              file=sys.stderr)
-        return None
-    return None
