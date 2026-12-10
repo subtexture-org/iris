@@ -63,7 +63,8 @@ from fastapi.responses import JSONResponse, Response
 
 from . import config
 from .eye import (Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
-                  RenderUnavailableError)
+                  RenderUnavailableError, TextRequestRejectedError,
+                  TextServerUnavailableError)
 
 app = FastAPI(
     title="Iris",
@@ -523,6 +524,26 @@ async def _capability_unconfigured_handler(request: Request,
                                  "scope": "irisd", "detail": str(exc)})
 
 
+# /compose and /generate_text through the local model server (vlm.local): the server
+# being down is a 503 the caller may retry; the server refusing the request is a 422
+# that carries its status and body. Neither is a 500.
+@app.exception_handler(TextServerUnavailableError)
+async def _text_server_unavailable_handler(request: Request,
+                                           exc: TextServerUnavailableError):
+    return JSONResponse(status_code=503,
+                        content={"unavailable": "text_server", "reason": "backend_down",
+                                 "scope": "irisd", "detail": str(exc)},
+                        headers={"Retry-After": "10"})
+
+
+@app.exception_handler(TextRequestRejectedError)
+async def _text_request_rejected_handler(request: Request, exc: TextRequestRejectedError):
+    return JSONResponse(status_code=422,
+                        content={"error": "text_request_rejected",
+                                 "upstream_status": exc.upstream_status,
+                                 "detail": exc.body})
+
+
 # ── routes ────────────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
@@ -827,8 +848,10 @@ async def see_pose(image: Optional[UploadFile] = File(None),
 async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
                         no_think: bool = Form(True),
                         system: Optional[str] = Form(None)):
-    """plain text generation: the Mac's local model server (:1219) when vlm.local
-    is enabled, else the resident text LLM. Horae's conversational renders use it.
+    """plain text generation: the local model server (vlm.local.url) when
+    vlm.local.enabled, else the resident text LLM. No fallback between them: with
+    vlm.local enabled and its server down this answers 503; a request that server
+    refuses answers 422 with its body.
 
     `system` is a ONE-OFF for the iprompt tool test (2026-08-20): it rides
     the chat template as a TRUE system role, which an external composer needs —
@@ -849,9 +872,11 @@ async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
 async def compose(brief: dict = Body(...),
                   compose_model: Optional[str] = None,
                   max_tokens: int = 320):
-    """brief (JSON) → render request {prompt, loras, dims}. The headless front pass
-    (SPIKE Day 79). compose_model overrides which LLM writes the scene — the
-    experiment: Qwen3-VL-8B vs Qwen3.5-4B, same brief in, compare out."""
+    """brief (JSON) → render request {prompt, loras, dims, compose_model}.
+    compose_model (query) names an mlx_lm model to write the scene instead; without
+    it the local model server writes when vlm.local.enabled, else the resident text
+    model. The returned compose_model is the one that wrote the prompt. The local
+    model server down → 503; it refusing the request → 422."""
     return eye().compose(brief, compose_model=compose_model, max_tokens=max_tokens)
 
 

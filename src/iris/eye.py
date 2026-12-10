@@ -19,10 +19,10 @@ BACKEND POLICY: mlx-FIRST, on-device, Apple-Silicon-opinionated. Qwen3.5-9B
 (mlx-vlm) drives see/watch-class captioning AND generate_text (the Day-9
 centralized rig — one model for see + text); embed is Qwen3-VL-Embedding-2B (the
 embedding-head sibling); SAM3 (mlx) grounds segment; HY-Motion (own venv,
-subprocess) drives move. ONE exception since 2026-09-18: compose writes its scene
-prompt through the Mac's local Qwen 27B server (vlm.local) when that is running —
-the prompt decides the image, so it gets the biggest writer on the box — and falls
-back to the resident text model when the port is silent.
+subprocess) drives move. ONE exception: with vlm.local.enabled, compose and
+generate_text write through the local model server (vlm.local.url) instead of the
+resident text model. There is no fallback between the two: with vlm.local enabled and
+its server down, both answer 503.
 
 The four gazes are the *seeing*. In CoPIA there was a fifth verb (blink) that
 *recorded* — that lives in the consumer now, because recording is application-shaped.
@@ -415,12 +415,26 @@ def _is_degenerate(text: str) -> bool:
 
 
 
-# ── compose on the Mac's Qwen caption server ─────────────────────────────────
-# The scene prompt decides the image, so it gets the biggest writer on the machine
-# (Qwen3.8-27B on :1219) rather than the small resident text model. Config: the same
-# `vlm.local` block the caption relay uses, so there is ONE place that says where the
-# local Qwen is. Silent when it is not running: compose falls back to the resident
-# model, which is the behaviour that existed before (goodlux, 2026-09-20).
+# ── compose and generate_text on the local model server ──────────────────────
+# With vlm.local.enabled, the scene prompt is written by the local model server (the
+# same `vlm.local` block the caption relay uses, so one place says where it is) rather
+# than the resident text model. Which of the two writes is decided by config alone:
+# nothing falls back from one to the other at request time.
+
+class TextServerUnavailableError(RuntimeError):
+    """The local model server (vlm.local) did not answer, or answered 5xx or something
+    that is not a chat completion. Transient: 503, the caller may retry."""
+
+
+class TextRequestRejectedError(ValueError):
+    """The local model server refused the request with a 4xx. The request is at fault:
+    422, carrying the server's own status and body."""
+
+    def __init__(self, upstream_status: int, body: str):
+        super().__init__(f"the local model server answered {upstream_status}: {body[:300]}")
+        self.upstream_status = upstream_status
+        self.body = body
+
 
 class CapabilityUnconfiguredError(RuntimeError):
     """A route was asked for something this install is not configured to do. The server
@@ -461,17 +475,26 @@ def _compose_via_qwen_spec():
     return s
 
 
+def _local_text_model_id(spec: dict | None = None) -> str:
+    """The model id the local model server is asked for and credited with:
+    vlm.local.alias."""
+    s = spec if spec is not None else (_compose_via_qwen_spec() or {})
+    return str(s.get("alias") or "").strip() or "vlm.local"
+
+
 def _compose_via_qwen(system: str | None, user: str, max_tokens: int,
                       thinking: bool = False) -> str:
-    """system+user → the model's text, over the OpenAI chat route. Raises on any
-    failure so compose()'s caller sees it rather than a silently worse prompt.
-    Also serves /generate_text (Horae's conversational renders), which may send no
-    system part."""
+    """system+user → the model's text, from the local model server's OpenAI chat route.
+    Serves compose() and generate_text() (which may send no system part).
+
+    Raises TextServerUnavailableError when the server is unreachable, times out,
+    answers 5xx or 429 or answers something unreadable, and TextRequestRejectedError
+    when it answers any other 4xx. Never returns a silently worse prompt from another model."""
     import httpx
     s = _compose_via_qwen_spec() or {}
     url = str(s.get("url") or "http://127.0.0.1:1219").rstrip("/")
     body = {
-        "model": "prism-ml/ternary-bonsai-2-27b",
+        "model": _local_text_model_id(s),
         "max_tokens": max_tokens,
         # thinking OFF: compose wants the scene, not the reasoning that reached it.
         "chat_template_kwargs": {"enable_thinking": thinking},
@@ -481,11 +504,26 @@ def _compose_via_qwen(system: str | None, user: str, max_tokens: int,
         "messages": ([{"role": "system", "content": system}] if system else [])
                     + [{"role": "user", "content": user}],
     }
-    r = httpx.post(f"{url}/v1/chat/completions", json=body,
-                   timeout=httpx.Timeout(connect=2.0, read=float(s.get("timeout_s", 300) or 300),
-                                         write=30.0, pool=5.0))
-    r.raise_for_status()
-    return (r.json()["choices"][0]["message"]["content"] or "").strip()
+    try:
+        r = httpx.post(f"{url}/v1/chat/completions", json=body,
+                       timeout=httpx.Timeout(connect=2.0,
+                                             read=float(s.get("timeout_s", 300) or 300),
+                                             write=30.0, pool=5.0))
+    except httpx.HTTPError as e:      # refused, DNS, timeout, dropped mid-answer
+        raise TextServerUnavailableError(
+            f"the local model server at {url} did not answer "
+            f"({type(e).__name__}: {str(e)[:160]})") from e
+    if r.status_code >= 500 or r.status_code == 429:      # down, or busy: come back
+        raise TextServerUnavailableError(
+            f"the local model server at {url} answered {r.status_code}: {r.text[:300]}")
+    if r.status_code >= 400:
+        raise TextRequestRejectedError(r.status_code, r.text[:2000])
+    try:
+        return (r.json()["choices"][0]["message"]["content"] or "").strip()
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise TextServerUnavailableError(
+            f"the local model server at {url} answered {r.status_code} with something "
+            f"that is not a chat completion ({type(e).__name__})") from e
 
 def _strip_think(text: str) -> str:
     """Drop any thinking-model scaffolding from a generated prompt. Qwen3 is a
@@ -1387,10 +1425,10 @@ class Eye:
         no lists…' back instead of writing the scene (the Day-82 compose regression).
         Falls back to the raw-string path if the tokenizer has no chat template.
 
-        With vlm.local enabled this goes to the Mac's local model server (:1219)
-        instead, the same writer /compose uses: with models.load_at_boot false there
-        is no resident text model, and Horae's conversational renders were refused
-        with a 503 (goodlux, 2026-11-01)."""
+        With vlm.local.enabled this goes to the local model server instead, the same
+        writer compose() uses, and the resident text model is not touched. That
+        server down → TextServerUnavailableError (503); it refusing the request →
+        TextRequestRejectedError (422). No fallback to the resident model."""
         if _compose_via_qwen_spec() is not None:
             return _strip_think(_compose_via_qwen(system, prompt, max_tokens,
                                                   thinking=not no_think))
@@ -1939,9 +1977,11 @@ class Eye:
             loras       : list[str]         — UI-armed tray (direct mode); passthrough
             dims        : [w, h]            — NeoForge dims; defaults to portrait
 
-        compose_model overrides which LLM writes the scene (the experiment); None →
-        the resident text model (Qwen3.5-9B). Returns the render request; loras/dims
-        pass through (Composer owns them but the spike doesn't pick them yet)."""
+        Who writes the scene, in this order: `compose_model`, when it names a model
+        other than the resident text model (loaded with mlx_lm for this call); else the
+        local model server when vlm.local.enabled; else the resident text model. The
+        returned `compose_model` names the one that actually wrote the prompt. Returns
+        the render request; loras/dims pass through."""
         compose_prompt = self._build_compose_prompt(brief)
 
         # the experiment seam: a different model id → load+generate with it. Apply the
@@ -1955,6 +1995,7 @@ class Eye:
             from mlx_lm.sample_utils import make_sampler, make_logits_processors
             print(f"  iris.compose: experimental model {compose_model}",
                   file=sys.stderr)
+            model_used = compose_model
             model, tok = _lm_load(compose_model)
             if getattr(tok, "chat_template", None):
                 text = tok.apply_chat_template(
@@ -1972,9 +2013,11 @@ class Eye:
                                   sampler=sampler, logits_processors=logits_processors)
         elif _compose_via_qwen_spec() is not None:
             prompt = _compose_via_qwen(self._COMPOSE_SYSTEM, compose_prompt, max_tokens)
+            model_used = _local_text_model_id()
         else:
             prompt = self.generate_text(compose_prompt, system=self._COMPOSE_SYSTEM,
                                         max_tokens=max_tokens)
+            model_used = self.text_model
 
         prompt = _strip_think(prompt)
         # dims on /compose is the COMPOSER's canvas choice, NOT a render knob — it must
@@ -1985,8 +2028,6 @@ class Eye:
         # unset sweep is for RENDER params; the composer's canvas stays authoritative here.)
         dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
         loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
-        model_used = compose_model or (
-            "qwen/qwen3.8-27b" if _compose_via_qwen_spec() is not None else self.text_model)
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": model_used}
 
