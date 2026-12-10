@@ -1402,9 +1402,8 @@ class Eye:
 
         # Render: POST + wait for the image. NeoForge's sdapi is synchronous — the POST
         # blocks in the server's queue_lock (which FIFO-round-robins us against UI tabs +
-        # other renders), then returns the image. NO timeout (a queued render is waiting
-        # its turn, not stuck), NO progress poll (the server queues us; we just wait). The
-        # proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
+        # other renders), then returns the image. No progress poll; the wait is bounded
+        # by render.read_timeout_secs. The proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
         # unreachable/5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
         from . import neoforge_proxy
         # Metadata-only outbound log — the params, never the prompt. Paired with the

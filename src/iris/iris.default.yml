@@ -112,6 +112,21 @@ render:
   # How long Iris trusts its copy of the active server's recipe (read from its /options
   # and filled into every render that omits a value).
   recipe_ttl_secs: 60
+  # How many renders and upscales Iris holds in flight at once. One more than this is
+  # refused at once with 503 reason=admission (the body states this number and how many
+  # are in flight); Iris never queues. Default 1, right for a single render server. When
+  # render.url is a gateway to several, set it to the number of servers behind it. Read
+  # at start: restart to apply.
+  max_in_flight: 1
+  # How long a render waits for the render server to answer before giving up with 503.
+  # Generous, because a render also waits its turn in the server's own queue; it exists
+  # so a server that accepts the connection and never answers cannot hold a request
+  # thread forever. It is the longest silence allowed, not a cap on total time. 0 = wait
+  # forever.
+  read_timeout_secs: 900
+  # An in-flight slot held longer than this is taken back by the next arriving render,
+  # whatever happened to the call that held it. Keep it above read_timeout_secs.
+  slot_max_age_s: 1200
   # How long /upscale waits for the render server before answering 503; a render is not
   # bound by it. Default 90. This key was render.timeout_secs: the old name is still read
   # when this one is not set, which is why it ships commented out.

@@ -52,12 +52,10 @@ RENDER = ADD-TO-QUEUE + WAIT (2026-07-12): NeoForge's sdapi txt2img/img2img is
     SYNCHRONOUS — the POST blocks in the server's global `queue_lock` until the render is
     done, then returns the image. The server does ALL the queueing: it FIFO-round-robins
     Iris against every other caller (other renders AND open UI tabs) through that one lock.
-    So Iris just POSTs and waits — it gets the multi-caller fairness for FREE. There is NO
-    render timeout (a render WAITING its turn in the FIFO is queued, not stuck) and NO
-    progress poll (we don't draw a progress bar; we wait for the image). The old
-    force_task_id + `/internal/progress` poll was front-end ceremony (a browser forces an
-    id so it can poll its own progress bar) — removed; Iris is not a browser. (A genuine
-    "stuck render" guard stays UNBUILT until it actually occurs in real usage.)
+    So Iris just POSTs and waits, with no progress poll. The wait is bounded by
+    render.read_timeout_secs (default 900): long enough for a render waiting its turn,
+    short enough that a server which accepts the connection and never answers gives the
+    request thread back. On expiry the caller gets the same 503 as an unreachable server.
 """
 from __future__ import annotations
 
@@ -86,9 +84,9 @@ SCOPES: dict[str, str] = {
     "sdapi/v1/loras":              "external",  # lora discovery — same (sd_forge_lora extension route, same /sdapi ns)
 }
 
-_TRANSIENT = (urllib.error.URLError, TimeoutError,
-              _http_client.RemoteDisconnected, _http_client.IncompleteRead,
-              ConnectionError)
+# No usable answer from the upstream: unreachable, timed out, dropped, or not HTTP.
+# (URLError, TimeoutError and ConnectionError are all OSError.)
+_TRANSIENT = (OSError, _http_client.HTTPException)
 
 
 def scope(upstream_path: str) -> str:
@@ -136,14 +134,10 @@ _RECIPE_FIELD_MAP = {
     "height":     "height",
 }
 
-# Cache: {"family": <forge_preset>, "t2i": {sdapi_field: val}, "i2i": {...}}. Rebuilt on
-# startup and whenever the loaded checkpoint changes (a checkpoint swap = a new family).
-#
-# ...AND EVERY render.recipe_ttl_secs (2026-09-02). Before that it was read ONCE at boot
-# and held until the next restart: a step change made in the server's UI went unread for
-# hours while Iris kept filling the old value. The server is the authority; a copy that
-# never re-reads the authority is a stale default. Sixty seconds: one ~1 s GET per minute
-# on a render path measured in tens of seconds, and a UI change lands on the next flight.
+# Cache: {"family": <forge_preset>, "t2i": {sdapi_field: val}, "i2i": {...}}. Read at
+# startup and re-read when older than render.recipe_ttl_secs (default 60), so a recipe
+# or checkpoint changed on the server is picked up within that time. The server is the
+# authority; this is a short-lived copy of it.
 _recipe_cache: dict | None = None
 _REASON_TOKEN = _re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _recipe_read_at: float = 0.0
@@ -195,20 +189,25 @@ def refresh_recipes(*, force: bool = False) -> dict | None:
                   file=sys.stderr)
             return _recipe_cache
         options = _json.loads(raw)
-    except (RenderUnavailableError, ValueError) as e:
-        print(f"neoforge-recipe: /options unreachable ({type(e).__name__}) — fill disabled",
-              file=sys.stderr)
+        if not isinstance(options, dict):
+            raise ValueError("/options is not a JSON object")
+        family = options.get("forge_preset")
+        if not family:
+            print("neoforge-recipe: no forge_preset in /options — fill disabled",
+                  file=sys.stderr)
+            return _recipe_cache
+        fresh = {
+            "family": family,
+            "checkpoint": options.get("sd_model_checkpoint"),
+            "t2i": _build_recipe(options, family, "t2i"),
+            "i2i": _build_recipe(options, family, "i2i"),
+        }
+    except Exception as e:
+        # The fill is a convenience: no failure in reading or decoding the recipe may
+        # fail the render it was meant to help. The render goes out as the caller sent it.
+        print(f"neoforge-recipe: /options unusable ({type(e).__name__}: {str(e)[:120]}) "
+              f"— fill disabled this cycle", file=sys.stderr)
         return _recipe_cache
-    family = options.get("forge_preset")
-    if not family:
-        print("neoforge-recipe: no forge_preset in /options — fill disabled", file=sys.stderr)
-        return _recipe_cache
-    fresh = {
-        "family": family,
-        "checkpoint": options.get("sd_model_checkpoint"),
-        "t2i": _build_recipe(options, family, "t2i"),
-        "i2i": _build_recipe(options, family, "i2i"),
-    }
     # Log on first read and on CHANGE only — a line a minute would bury the render log,
     # and the change is the fact worth a receipt ("who set steps to 12, and when").
     if fresh != _recipe_cache:
@@ -226,10 +225,14 @@ def apply_family_defaults(payload: dict, *, is_i2i: bool) -> dict:
     is respected, since it's in the payload). Picks the t2i or i2i recipe by mode. If the
     recipe cache is empty (/options was unreachable), returns the payload unchanged — the
     render still runs with whatever the caller sent (no worse than today)."""
-    cache = refresh_recipes()
-    if not cache:
+    try:
+        cache = refresh_recipes()
+        base = (cache or {}).get("i2i" if is_i2i else "t2i")
+    except Exception as e:                      # best-effort: never fail the render
+        print(f"neoforge-recipe: fill skipped ({type(e).__name__})", file=sys.stderr)
         return payload
-    base = cache["i2i"] if is_i2i else cache["t2i"]
+    if not base:
+        return payload
     # {**base, **payload}: the caller's keys (whatever they sent, including explicit values)
     # override the family base; base fills only the keys the caller OMITTED entirely.
     return {**base, **payload}
@@ -242,10 +245,10 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
     content_type) whenever NeoForge ANSWERS — any status, verbatim. Raises
     RenderUnavailableError only when there is no upstream response at all.
 
-    `timeout` is the socket timeout for THIS single call. The liveness ping + info reads
-    pass a small one (they should answer fast); a GPU submit passes None (it blocks in
-    NeoForge's queue_lock for the whole job — that's not a hang, and the whole point is
-    that Iris no longer times renders out).
+    `timeout` is the socket timeout for THIS single call: the longest wait for the
+    connection and for each read, not a cap on the whole exchange. The liveness ping
+    and info reads pass a small one; a render passes render.read_timeout_secs. None
+    waits forever.
 
     THE ONE LOG SITE + THE ONE SOCKET: every NeoForge request — HTTP-route or in-process,
     ping/info or render/upscale/pose — funnels through here (this is the single urllib
@@ -443,17 +446,16 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
     the code can express. (A per-call-site guard was once forgotten — an unguarded
     pose POST stacked a second GPU job on a live render and OOMed the box.)
 
-    "Add task to queue, wait until you get it back": NeoForge's sdapi is SYNCHRONOUS — the
-    POST blocks in the server's global `queue_lock` until the job completes, then returns
-    inline; the server round-robins us fairly against every other caller. No task id, no
-    progress poll. The blocking POST runs on a daemon thread + join so it stays off the
-    event loop (pure HTTP, MLX-free).
+    NeoForge's sdapi is synchronous: the POST returns when the job is done. It runs on
+    the calling thread, so call this from a worker thread (a sync route), never from
+    the event loop.
 
     Slot busy → RenderUnavailableError at once (→ 503 reason=admission; the caller
     requeues the whole job, no attempt burned).
 
-    `timeout`: socket timeout for the POST. None (default) for renders — a job WAITING its
-    turn in the FIFO is queued, not stuck. Upscale passes a real timeout.
+    `timeout`: socket timeout for the POST (see _request). Renders pass
+    render.read_timeout_secs, upscale render.upscale_timeout_secs. An expiry is a
+    RenderUnavailableError like any other unreachable backend.
     """
     acquire_gpu_slot(what)
     try:
@@ -464,54 +466,57 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
         print(f"neoforge-send {what} {endpoint.strip('/')} "
               f"payload={_json.dumps(loggable(payload), sort_keys=True)}", file=sys.stderr)
 
-        result: dict = {}
-        error: list[BaseException] = []
-
-        def _submit():
+        status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
+                                   headers=headers, timeout=timeout)
+        if status >= 500:
+            err = RenderUnavailableError(
+                f"forge {what} backend {status} at {active_url()}: "
+                f"{raw.decode('utf-8', 'replace')[:200]}")
+            # The gateway states why it refused; relay its word verbatim rather than
+            # calling a busy but healthy fleet "down". Any short lowercase token
+            # passes, not an allowlist: a caller parks a job on a reason it does not
+            # know and retries only on the ones it does, so squashing an unknown
+            # reason into backend_down would make an impossible job look like an
+            # outage. Absent or malformed → backend_down, the conservative reading.
             try:
-                status, raw, _ = _request(endpoint, method="POST", body=body_bytes,
-                                           headers=headers, timeout=timeout)
-                if status >= 500:
-                    err = RenderUnavailableError(
-                        f"forge {what} backend {status} at {active_url()}: {raw.decode()[:200]}")
-                    # Arke states WHY it refused; relay its word VERBATIM rather than
-                    # calling a saturated-but-healthy fleet "down" (@nomia, 2026-08-29).
-                    # 2026-09-03: ANY word passes, not an allowlist. Horae parks a row
-                    # on a reason it does not know (oversize, unschedulable, ...) and
-                    # retries only on busy/starting/warming/loading — so an allowlist
-                    # here that squashed `oversize` into backend_down would have made
-                    # every impossible job look like an outage and every real reason
-                    # invisible. Absent or malformed → backend_down, the conservative
-                    # reading. A reason is a short lowercase token, nothing else.
-                    try:
-                        upstream = _json.loads(raw)
-                        upstream_reason = upstream.get("reason")
-                        upstream_scope = upstream.get("scope")
-                    except Exception:
-                        upstream_reason = upstream_scope = None
-                    if isinstance(upstream_reason, str) and _REASON_TOKEN.match(upstream_reason):
-                        err.reason = upstream_reason
-                    # scope rides along verbatim (@nomia, 2026-09-03): "request" means
-                    # the job itself cannot run as-is; "fleet" means try again shortly.
-                    # Only those two values; anything else → fleet, the loud default.
-                    if upstream_scope in ("request", "fleet"):
-                        err.scope = upstream_scope
-                    error.append(err)
-                elif status >= 400:
-                    error.append(RuntimeError(f"forge {what} HTTP {status}: {raw.decode()[:200]}"))
-                else:
-                    result.update(_json.loads(raw))
-            except BaseException as e:  # RenderUnavailableError from _request, or parse errors
-                error.append(e)
-
-        t = threading.Thread(target=_submit, name=f"neoforge-{what}", daemon=True)
-        t.start()
-        t.join()   # wait for the result (no poll — the join IS the completion signal)
-        if error:
-            raise error[0]
+                upstream = _json.loads(raw)
+                upstream_reason = upstream.get("reason")
+                upstream_scope = upstream.get("scope")
+            except Exception:
+                upstream_reason = upstream_scope = None
+            if isinstance(upstream_reason, str) and _REASON_TOKEN.match(upstream_reason):
+                err.reason = upstream_reason
+            # scope: "request" means the job itself cannot run as-is; "fleet" means
+            # try again shortly. Only those two values; anything else → fleet.
+            if upstream_scope in ("request", "fleet"):
+                err.scope = upstream_scope
+            raise err
+        if status >= 400:
+            raise RuntimeError(
+                f"forge {what} HTTP {status}: {raw.decode('utf-8', 'replace')[:200]}")
+        try:
+            result = _json.loads(raw)
+            if not isinstance(result, dict):
+                raise ValueError("not a JSON object")
+        except ValueError as e:
+            # a 2xx whose body is not the JSON object sdapi returns: the backend's fault
+            raise RenderUnavailableError(
+                f"forge {what} at {active_url()} answered {status} with an unreadable "
+                f"body ({len(raw)} bytes): {e}") from e
         return result
     finally:
         release_gpu_slot()
+
+
+def render_read_timeout() -> float | None:
+    """render.read_timeout_secs: how long a render waits for the render server to answer.
+    Default 900. 0 = no limit."""
+    v = config.get("render", "read_timeout_secs", default=900)
+    try:
+        v = 900.0 if v is None else float(v)
+    except (TypeError, ValueError):
+        v = 900.0
+    return v if v > 0 else None
 
 
 def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict:
@@ -522,4 +527,4 @@ def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict
     i2i vs t2i by init_images presence. No-ops if /options was unreachable (2026-07-12)."""
     is_i2i = bool(payload.get("init_images"))
     payload = apply_family_defaults(payload, is_i2i=is_i2i)
-    return submit_gpu_job(endpoint, payload, what=what)
+    return submit_gpu_job(endpoint, payload, what=what, timeout=render_read_timeout())
