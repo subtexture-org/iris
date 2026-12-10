@@ -11,7 +11,8 @@ queue polls, not work.
 Sidecars: the processes Iris relays to on this machine (vlm.local, vlm.jev,
 video_embed, apple_vision, gliner), the fixed remote servers (face, dino) and irisd.
 Each enabled one is probed every POLL_S with a short timeout; a disabled one is listed
-as disabled and never probed.
+as disabled and never probed. `up` means the process answers AND its model reports
+loaded; a process that answers while loading is up false with `loading` true.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ BUCKET_S = 300
 BUCKETS = 24
 POLL_S = 10.0
 PROBE_TIMEOUT_S = 2.0
+SAMPLES_PER_BUCKET = 2000     # durations kept per bucket for p95Ms; past this the p95 is of the first 2000
 
 
 class Last2h:
@@ -35,22 +37,25 @@ class Last2h:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._slots: list[tuple[int, dict]] = [(-1, {}) for _ in range(BUCKETS)]
+        # per slot: [bucket number, {kind: [processed, failed, total ms]}, durations, longest]
+        self._slots: list[list] = [[-1, {}, [], 0.0] for _ in range(BUCKETS)]
 
     def record(self, kind: str, ok: bool, ms: float, now: float | None = None) -> None:
         n = int((time.time() if now is None else now) // BUCKET_S)
         i = n % BUCKETS
         with self._lock:
-            idx, kinds = self._slots[i]
-            if idx > n:
+            slot = self._slots[i]
+            if slot[0] > n:
                 return                                   # older than the window this slot holds
-            if idx != n:
-                kinds = {}
-                self._slots[i] = (n, kinds)
-            c = kinds.setdefault(kind, [0, 0, 0.0])      # processed, failed, total ms
+            if slot[0] != n:
+                slot = self._slots[i] = [n, {}, [], 0.0]
+            c = slot[1].setdefault(kind, [0, 0, 0.0])    # processed, failed, total ms
             c[0] += 1
             c[1] += 0 if ok else 1
             c[2] += ms
+            if len(slot[2]) < SAMPLES_PER_BUCKET:        # durations kept for the p95
+                slot[2].append(ms)
+            slot[3] = max(slot[3], ms)
 
     def snapshot(self, now: float | None = None) -> dict:
         n = int((time.time() if now is None else now) // BUCKET_S)
@@ -58,9 +63,13 @@ class Last2h:
         totals: dict[str, list] = {}
         per_p = [0] * BUCKETS                             # oldest to newest
         per_f = [0] * BUCKETS
+        samples: list[float] = []
+        longest = 0.0
         with self._lock:
-            for idx, kinds in self._slots:
+            for idx, kinds, durations, slot_max in self._slots:
                 if oldest <= idx <= n:
+                    samples.extend(durations)
+                    longest = max(longest, slot_max)
                     for k, (p, f, ms) in kinds.items():
                         t = totals.setdefault(k, [0, 0, 0.0])
                         t[0] += p
@@ -70,10 +79,14 @@ class Last2h:
                         per_f[idx - oldest] += f
         processed = sum(t[0] for t in totals.values())
         total_ms = sum(t[2] for t in totals.values())
+        samples.sort()
+        p95 = samples[min(len(samples) * 95 // 100, len(samples) - 1)] if samples else 0.0
         return {
             "processed": processed,
             "failed": sum(t[1] for t in totals.values()),
             "meanMs": round(total_ms / processed, 1) if processed else None,
+            "p95Ms": round(p95, 1),
+            "maxMs": round(longest, 1),
             "byKind": {k: {"processed": p, "failed": f,
                            "meanMs": round(ms / p, 1) if p else None}
                        for k, (p, f, ms) in sorted(totals.items())},
@@ -126,13 +139,39 @@ def _probe(name: str, s: dict) -> tuple[str, dict]:
     t0 = time.monotonic()
     try:
         r = httpx.get(str(s["url"]).rstrip("/") + s["path"], timeout=PROBE_TIMEOUT_S)
-        out |= {"up": r.status_code == 200, "status": r.status_code}
+        body = _json(r)
+        # Up means it can do its work. A sidecar answers its health route with HTTP 200
+        # and "ok": false while its model loads and after a load failed, so the status
+        # code alone is not enough.
+        up = r.status_code == 200 and body.get("ok") is not False
+        out |= {"up": up, "status": r.status_code}
+        if not up and r.status_code == 200:
+            if body.get("error"):
+                out["error"] = str(body["error"])[:160]
+            else:
+                out["loading"] = True
+        if name == "irisd" and r.status_code == 200:
+            out |= {k: body[k] for k in ("ready", "models_off", "tier", "models") if k in body}
     except httpx.ReadTimeout:
         out |= {"up": True, "busy": True}            # it accepted the connection; it is working
     except Exception as e:                           # noqa: BLE001 — a probe never raises
         out |= {"up": False, "error": f"{type(e).__name__}"}
     out |= {"ms": round((time.monotonic() - t0) * 1000, 1), "at": round(time.time(), 1)}
     return name, out
+
+
+def _json(r) -> dict:
+    try:
+        body = r.json()
+    except Exception:                                # noqa: BLE001 — not every health route is JSON
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def poll_now() -> None:
+    """One poll on a short-lived pool: fills the cache before the first request."""
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="iris-sidecar") as pool:
+        poll_once(pool)
 
 
 def poll_once(pool: ThreadPoolExecutor) -> None:

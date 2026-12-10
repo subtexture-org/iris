@@ -87,3 +87,60 @@ def log_file(daemon: str) -> Path:
 
 def app_state_dir(app: str = "iris") -> Path:
     return state_dir() / app
+
+
+PERMISSIVE, ENFORCED = "permissive", "enforced"
+
+
+def auth_mode() -> str:
+    """The stack's auth mode, "permissive" or "enforced".
+
+    $SUBTEXTURE_AUTH_MODE when it is set and not blank, else the top-level `auth_mode`
+    key of <config>/config.toml, else permissive (no file, or no key). Anything present
+    but not understood (an unknown value, an unquoted value, an unreadable file) is
+    enforced: a typo must never switch checking off."""
+    raw = os.environ.get("SUBTEXTURE_AUTH_MODE", "")
+    if raw.strip():
+        return _parse_mode(raw)
+    try:
+        text = global_config_file().read_text()
+    except FileNotFoundError:
+        return PERMISSIVE
+    except OSError:
+        return ENFORCED
+    for line in text.splitlines():
+        line = _strip_comment(line).strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            break                                     # only top-level keys count
+        key, sep, value = line.partition("=")
+        if not sep or key.strip() != "auth_mode":
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            return _parse_mode(value[1:-1])
+        return ENFORCED                               # not a quoted string
+    return PERMISSIVE
+
+
+def _parse_mode(value: str) -> str:
+    value = value.strip()
+    return value if value in (PERMISSIVE, ENFORCED) else ENFORCED
+
+
+def _strip_comment(line: str) -> str:
+    """The line without a trailing TOML comment; a # inside quotes is kept."""
+    double = single = escaped = False
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and double:
+            escaped = True
+        elif ch == '"' and not single:
+            double = not double
+        elif ch == "'" and not double:
+            single = not single
+        elif ch == "#" and not double and not single:
+            return line[:i]
+    return line

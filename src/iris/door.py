@@ -112,27 +112,59 @@ def _mlx_base() -> str:
     return f"http://{host}:{_mlx_port()}"
 
 
-# ── /health: the door's own, with irisd as a FIELD, never a dependency ──────────
-# §5.2 item 4 of the 08-25 doc: the 2026-08-23 six-hour stall was invisible partly
-# because health blocked too. This one answers in milliseconds whatever irisd is doing.
-# The irisd probe distinguishes three states by HOW it fails: connect refused → down;
-# connected but no answer inside 0.5s → up and BUSY (its loop is inside a gaze — that is
-# the exact condition this split exists for, and it is normal, not an alarm); answered
-# → up, and its readiness is cached so a busy tick still reports the last true roster.
+# ── health: one definition of ok, used by /health, /iris/health and `iris status` ──
+# The door is ok when all of these hold:
+#   * irisd answers (busy inside a gaze counts as answering);
+#   * every model irisd should hold is loaded, unless models.load_at_boot is false:
+#     then "models off" is the intended state, not a fault;
+#   * every ENABLED sidecar is up, which means it answers and its model reports loaded;
+#   * the alarm holds nothing (irisd or a managed Arke missing for two checks running).
+# Whatever fails is named in `down`. GET /iris/health reads only memory (the telemetry
+# poller's last reading, at most telemetry.POLL_S old). GET /health applies the same
+# rule to a live probe of irisd, so the two can differ only by the age of the reading.
 _last_mlx: dict = {}
 _last_mlx_at: float | None = None
+_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+_NOT_READY = {"sam3": False, "vl": False, "embed": False, "text": False}
+
+
+def _models_off() -> bool:
+    """models.load_at_boot false: irisd holds nothing on purpose."""
+    return config.get("models", "load_at_boot", default=True) is False
+
+
+def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
+    """The one rule. Everything that makes the door not ok, by name."""
+    down = set(_alarm.down_now())
+    if not irisd_up:
+        down.add("irisd")
+    elif not _models_off() and not (ready and all(ready.values())):
+        down.add("models")
+    down |= {n for n, s in side.items()
+             if n != "irisd" and s.get("enabled") and s.get("up") is not True}
+    return sorted(down)
+
+
+def _irisd_cached(side: dict) -> tuple[bool, dict]:
+    """(answering, model readiness) from the poller's last reading of irisd."""
+    s = side.get("irisd") or {}
+    up = s.get("up") is True
+    ready = dict(s.get("ready") or _last_mlx.get("ready") or _NOT_READY)
+    return up, (ready if up else {k: False for k in ready})
 
 
 @app.get("/health")
 def health():
+    """The door's health with a live reading of irisd. irisd is a field here, never a
+    dependency: the probe distinguishes refused (down), accepted but silent for 0.5 s
+    (up and busy inside a gaze, which is normal) and answered (up; its model roster is
+    cached so a busy tick still reports the last true one)."""
     global _last_mlx, _last_mlx_at
     base = _mlx_base()
     mlx: dict = {"url": base, "up": False, "busy": False}
     try:
-        # read=0.5: an idle irisd answers /health in 10-170ms (measured 2026-09-01), so
-        # half a second is generous — and it is the CEILING on this route's latency
-        # whenever irisd is in a gaze. At 2.0 the door's health sat at 2.06s median
-        # under load, all of it this wait. Cut it and the door answers in ~0.5s worst case.
+        # read=0.5 is the ceiling on this route's latency while irisd is in a gaze; an
+        # idle irisd answers in well under that.
         r = httpx.get(base + "/health",
                       timeout=httpx.Timeout(connect=1.0, read=0.5, write=1.0, pool=1.0))
         if r.status_code == 200:
@@ -149,57 +181,98 @@ def health():
         mlx["error"] = f"{type(e).__name__}: {e}"[:160]
     if _last_mlx_at is not None:
         mlx["age_s"] = round(time.time() - _last_mlx_at, 1)
-    ready = dict(_last_mlx.get("ready") or
-                 {"sam3": False, "vl": False, "embed": False, "text": False})
+    ready = dict(_last_mlx.get("ready") or _NOT_READY)
     if not mlx["up"]:
         ready = {k: False for k in ready}         # a dead irisd is not ready, whatever it said last
     from . import percept
     if percept.spec() is not None:            # keep the roster warm; never block on it
         threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
-    # Models switched off in config (models.load_at_boot: false) are not a fault: they will
-    # never become ready and nothing is broken. Say so in `models_off`, raise no alarm.
-    models_off = config.get("models", "load_at_boot", default=True) is False
-    down = list(_alarm.down_now())
-    if not mlx["up"]:
-        down.append("irisd")                      # the moment it is gone, not two ticks later
-    elif not all(ready.values()) and not models_off:
-        down.append("models")                     # listening but not serving is not ok
+    side = telemetry.sidecars()
+    down = _down(mlx["up"], ready, side)
     body = {
         "ok": not down,
         "role": "door",
     }
     if down:
-        body["alarm"] = _alarm.text() or "; ".join(sorted(set(down)))
-        body["down"] = sorted(set(down))
+        body["alarm"] = _alarm.text() or "; ".join(down)
+        body["down"] = down
     return body | {
         "config_source": config.source(),
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
         "models": _last_mlx.get("models") or {},
         "ready": ready,
-        "models_off": models_off,
+        "models_off": _models_off(),
         "mlx": mlx,
         "percept": percept.snapshot(),
         "last2h": telemetry.last2h.snapshot(),
-        "sidecars": telemetry.sidecars(),
+        "sidecars": side,
     } | ({"gen": g} if (g := _gen_summary()) is not None else {})
+
+
+def _configured_capabilities() -> list[str]:
+    """What this door is set up to serve, from config alone: the names a caller can
+    expect to work once the processes behind them are up."""
+    from . import percept, phala, vlm
+    caps = []
+    try:
+        m = percept.mode()
+    except ValueError:
+        m = "off"
+    if m == "nodes":
+        caps += ["segment", "embed", "pose", "depth"]
+    elif m == "local" and not _models_off():
+        caps += ["segment", "embed", "pose"]
+    if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
+        caps.append("vlm")
+    for name in ("face", "dino"):
+        sec = config.section(name)
+        if sec.get("enabled") and sec.get("url"):
+            caps.append(name)
+    caps += [sc.name for sc in sidecars.SIDECARS
+             if sc.probed and sc.name != "vlm.local" and sc.enabled()]
+    if str(config.get("render", "url", default="") or "").strip():
+        caps.append("render")
+    if _gen_base() is not None:
+        caps.append("gen")
+    return caps
+
+
+def _upstream_last_answer(side: dict) -> dict:
+    """By name, for each enabled process behind the door: how its last health probe
+    went and when. Built from the poller's cache; nothing is asked here."""
+    out = {}
+    for name, s in side.items():
+        if not s.get("enabled") or "at" not in s:
+            continue
+        status = ("busy" if s.get("busy") else "up" if s.get("up") is True
+                  else "loading" if s.get("loading") else "down")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["at"]))
+        out[name] = {"ok": s.get("up") is True, "status": status,
+                     "detail": s.get("error"), "asOf": at, "at": at}
+    return out
 
 
 @app.get("/iris/health", tags=["health"],
          summary="The door's health from memory only: alarms, sidecars, two-hour counts")
 def iris_health():
     """Reads memory and nothing else, so it answers in milliseconds whatever irisd or a
-    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s);
-    /health still probes irisd live and reports its model roster."""
-    from . import percept
+    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s). `ok`
+    follows the same rule as /health; /health additionally probes irisd live."""
+    from . import paths, percept
     side = telemetry.sidecars()
-    down = set(_alarm.down_now())
-    down |= {n for n, s in side.items() if s.get("enabled") and s.get("up") is False}
-    body = {"ok": not down, "service": "iris", "role": "door", "port": _door_port()}
+    irisd_up, ready = _irisd_cached(side)
+    down = _down(irisd_up, ready, side)
+    body = {"ok": not down, "service": "iris", "role": "door", "version": __version__,
+            "port": _door_port(), "startedAt": _STARTED_AT, "authMode": paths.auth_mode()}
     if down:
-        body["down"] = sorted(down)
+        body["down"] = down
     return body | {
         "config_source": config.source(),
+        "configuredCapabilities": _configured_capabilities(),
+        "ready": ready,
+        "models_off": _models_off(),
         "sidecars": side,
+        "upstreamLastAnswer": _upstream_last_answer(side),
         "percept": percept.snapshot(),
         "last2h": telemetry.last2h.snapshot(),
     }
@@ -998,6 +1071,11 @@ def _boot():
             print(f"  iris.boot: {sc.label} ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
                   file=sys.stderr)
     try:
+        telemetry.poll_now()                  # /iris/health has a reading from the first request on
+    except Exception as ex:
+        print(f"  iris.boot: first sidecar poll skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
         from . import neoforge_proxy
         neoforge_proxy.refresh_recipes(force=True)
     except Exception as ex:
@@ -1202,42 +1280,79 @@ def _start() -> int:
 
 
 def _status(as_json: bool = False) -> None:
+    """`iris daemon status`: the door, irisd, Arke and each enabled sidecar, one line
+    each with its log. Everything comes from GET /iris/health, so it says what that
+    route says. Exit 0 when the door is ok, 1 otherwise. --json prints the body."""
     import json
-    import urllib.request
+    from . import paths
     port = _door_port()
+    h = _iris_health(timeout=5.0)
     if as_json:
-        h = _iris_health(timeout=5.0)
         if h is None:
             print(json.dumps({"ok": False, "service": "iris", "port": port, "down": ["iris"]}))
             raise SystemExit(1)
         print(json.dumps(h, indent=2))
         raise SystemExit(0 if h.get("ok") else 1)
-    pid = proc.listener_pid(port)
-    if pid is None:
-        print(f"iris: DOWN — nothing listening on :{port}")
+    pid = proc.find_daemon("iris", port, _DOOR_MARKERS)
+    if h is None:
+        if pid is None:
+            print(f"iris: DOWN — nothing listening on :{port}   log {_door_log_path()}")
+        else:
+            print(f"iris: door pid {pid} on :{port} does not answer /iris/health   "
+                  f"log {_door_log_path()}", file=sys.stderr)
         raise SystemExit(1)
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
-            h = json.load(r)
-    except Exception as exc:
-        print(f"iris: UP on :{port} (pid {pid}) but /health failed: {exc}", file=sys.stderr)
-        raise SystemExit(1)
-    mlx = h.get("mlx") or {}
+    for line in _status_lines(h, pid):
+        print(line)
+    raise SystemExit(0 if h.get("ok") else 1)
+
+
+def _status_lines(h: dict, pid: int | None) -> list[str]:
+    """The text of `iris status`, from one /iris/health body."""
+    from . import paths
+    side = h.get("sidecars") or {}
+    verdict = "ok" if h.get("ok") else "NOT OK — down: " + ", ".join(h.get("down") or ["?"])
+    lines = [f"iris: door UP on :{h.get('port')} (pid {pid or '?'}) — {verdict}   "
+             f"auth {h.get('authMode')}   log {_door_log_path()}"]
+
+    def row(name: str, state: str, where: str, log: str) -> str:
+        return f"  {name:<13} {state:<34} {where:<24} log {log}"
+
+    irisd = side.get("irisd") or {}
     ready = h.get("ready") or {}
-    if not mlx.get("up"):
-        tag = "irisd DOWN"
-    elif mlx.get("busy"):
-        tag = "irisd BUSY (in a gaze)"
-    elif ready and all(ready.values()):
-        tag = "irisd READY"
-    else:
-        tag = "irisd LOADING"
     models = ", ".join(f"{k}={'up' if v else '...'}" for k, v in ready.items())
+    if irisd.get("up") is not True:
+        state = "DOWN"
+    elif irisd.get("busy"):
+        state = "up, busy (in a gaze)"
+    elif h.get("models_off"):
+        state = "up, models off (load_at_boot false)"
+    elif ready and all(ready.values()):
+        state = "up, models ready"
+    else:
+        state = f"up, models loading [{models}]"
+    lines.append(row("irisd", state, str(irisd.get("url") or ""), _mlx._log_path()))
+
     managed = _mlx._managed_arke()
-    arke = ("arke " + ("up" if _mlx._arke_healthy(managed[0]) else "DOWN")) if managed \
-        else "arke unmanaged"
-    print(f"iris: door UP on :{port} (pid {pid}) — {tag} at {mlx.get('url')} "
-          f"[{models}] — {arke}")
+    if managed:
+        state = "DOWN" if "arke" in (h.get("down") or []) else (
+            "up" if _mlx._arke_healthy(managed[0]) else "DOWN")
+        lines.append(row("arke", state, managed[0], str(paths.log_file("arke"))))
+    else:
+        lines.append(row("arke", "not managed by iris",
+                         str(config.get("render", "url", default="") or ""), "(its own)"))
+
+    logs = {sc.name: sidecars.log_path(sc) for sc in sidecars.SIDECARS if sc.probed}
+    for name, s in side.items():
+        if name == "irisd" or not s.get("enabled"):
+            continue
+        if s.get("up") is True:
+            state = "up, busy" if s.get("busy") else "up"
+        elif s.get("loading"):
+            state = "loading"
+        else:
+            state = "DOWN" + (f" ({s['error']})" if s.get("error") else "")
+        lines.append(row(name, state, str(s.get("url") or ""), logs.get(name, "(remote)")))
+    return lines
 
 
 # One handler, seven methods. A multi-method api_route gives every method the SAME
