@@ -47,7 +47,7 @@ def test_salad_vlm_forward_sends_exact_bytes_and_stamps_headers(monkeypatch):
     monkeypatch.setattr(
         vlm,
         "_candidate_nodes",
-        lambda slots: [(0, "salad-vlm-01", "http://100.64.0.50:8000")],
+        lambda slots: [(0, "salad-vlm-01", "http://10.64.0.50:8000")],
     )
 
     posted = []
@@ -68,7 +68,7 @@ def test_salad_vlm_forward_sends_exact_bytes_and_stamps_headers(monkeypatch):
     assert hdrs == {}                                   # nothing added to the answer
 
     url, kw = posted[0]
-    assert url == "http://100.64.0.50:8000/v1/chat/completions"
+    assert url == "http://10.64.0.50:8000/v1/chat/completions"
     assert kw["content"] == req_body
     assert "json" not in kw  # zero re-serialization
     assert kw["auth"] == ("iris", "secret")
@@ -131,12 +131,12 @@ def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
     monkeypatch.setattr(vlm, "_nodes", {})
     monkeypatch.setattr(vlm, "_nodes_at", 0.0)
     monkeypatch.setattr(vlm, "spec", lambda: {"enabled": True, "tag": "tag:vlm", "port": 8000, "bin": "x"})
-    status = {"Peer": {"a": {"HostName": "salad-vlm-1", "TailscaleIPs": ["100.64.0.9"], "Online": False,
+    status = {"Peer": {"a": {"HostName": "salad-vlm-1", "TailscaleIPs": ["10.64.0.9"], "Online": False,
                              "Tags": ["tag:vlm"], "LastHandshake": "2026-09-16T00:00:00Z"}}}
     monkeypatch.setattr(vlm, "_status", lambda s: status)
     vlm.refresh(force=True)
     snap = vlm.snapshot()
-    assert snap["nodes"]["salad-vlm-1"] == {"url": "http://100.64.0.9:8000", "online": False,
+    assert snap["nodes"]["salad-vlm-1"] == {"url": "http://10.64.0.9:8000", "online": False,
                                             "ready": False, "error": None, "in_flight": 0}
     assert snap["ready"] == []
 
@@ -163,7 +163,7 @@ def test_local_mlx_is_tried_first_and_gets_the_exact_bytes(monkeypatch):
 
     monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
     monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec())
-    monkeypatch.setattr(vlm, "_candidate_nodes", lambda slots: [(0, "salad-vlm-01", "http://100.64.0.50:8000")])
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda slots: [(0, "salad-vlm-01", "http://10.64.0.50:8000")])
     monkeypatch.setattr(httpx, "post", fake_post)          # both idle: the Mac wins the tie
     body = b'{"model":"qwen/qwen3.8-27b","messages":[]}'
     status, content, ctype, hdrs = vlm.forward(body)
@@ -323,7 +323,7 @@ def test_a_refresh_during_a_call_does_not_lose_its_decrement(monkeypatch):
     monkeypatch.setattr(vlm, "_nodes", {})
     monkeypatch.setattr(vlm, "_inflight", {}, raising=False)
     monkeypatch.setattr(vlm, "_nodes_at", 0.0)
-    status = {"Peer": {"a": {"HostName": "salad-bonsai-1", "TailscaleIPs": ["100.64.0.9"], "Online": True,
+    status = {"Peer": {"a": {"HostName": "salad-bonsai-1", "TailscaleIPs": ["10.64.0.9"], "Online": True,
                              "Tags": ["tag:vlm"], "LastHandshake": "2026-10-13T00:00:00Z"}}}
     monkeypatch.setattr(vlm, "_status", lambda s: status)
     monkeypatch.setattr(vlm, "_probe", lambda url: (True, None))
@@ -352,3 +352,34 @@ def test_a_refresh_during_a_call_does_not_lose_its_decrement(monkeypatch):
     real_refresh(force=True)                                # copies, probes (call ends), swaps
     t.join(5)
     assert vlm.snapshot()["nodes"]["salad-bonsai-1"]["in_flight"] == 0
+
+
+def test_local_servers_name_the_config_key_when_a_path_is_unset(monkeypatch):
+    """The shipped default has no llama-server binary, model folder or adapter folder:
+    those live somewhere different on every machine. Enabling the feature without them
+    must name the key to set, not look for files at a made-up path."""
+    from iris import config, vlm_jev, vlm_local
+    assert vlm_local.settings()["bin"] == "" and vlm_local.settings()["model"] == ""
+    assert "vlm.local.bin" in vlm_local.config_error()
+    assert "vlm.jev.dir" in vlm_jev.config_error()
+    with pytest.raises(SystemExit):
+        vlm_local.main()
+    real = config.get
+
+    def fake(*keys, default=None):
+        if keys == ("vlm", "local"):
+            return {"enabled": True, "bin": "/opt/x/llama-server", "model_dir": "/models/b"}
+        if keys == ("vlm", "jev"):
+            return {"enabled": True, "dir": "/models/jev"}
+        return real(*keys, default=default)
+    monkeypatch.setattr(config, "get", fake)
+    assert vlm_local.config_error() is None and vlm_jev.config_error() is None
+    assert vlm_local.settings()["model"].startswith("/models/b/")
+    assert vlm_jev.settings()["adapter"] == "/models/jev/adapter/adapter.gguf"
+
+
+def test_one_version_everywhere():
+    import iris
+    from iris import door
+    assert iris.__version__ == "0.3.0"
+    assert door.app.version == iris.__version__

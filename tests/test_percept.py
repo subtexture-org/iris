@@ -32,18 +32,18 @@ def _nodes_mode(monkeypatch):
 def test_parse_peers_keeps_tagged_online_v4_and_drops_the_ghost():
     from iris import percept
     status = {"Peer": {
-        "a": {"HostName": "percept-1", "TailscaleIPs": ["100.64.0.10", "fd7a::1"], "Online": False,
+        "a": {"HostName": "percept-1", "TailscaleIPs": ["10.64.0.10", "fd7a::1"], "Online": False,
               "Tags": ["tag:percept"], "LastHandshake": "2026-09-04T01:00:00Z"},
-        "b": {"HostName": "percept-1", "TailscaleIPs": ["100.64.0.11"], "Online": True,
+        "b": {"HostName": "percept-1", "TailscaleIPs": ["10.64.0.11"], "Online": True,
               "Tags": ["tag:percept"], "LastHandshake": "2026-09-04T08:00:00Z"},
-        "c": {"HostName": "forge-9", "TailscaleIPs": ["100.64.0.12"], "Online": True,
+        "c": {"HostName": "forge-9", "TailscaleIPs": ["10.64.0.12"], "Online": True,
               "Tags": ["tag:forge"]},
         "d": {"HostName": "percept-2", "TailscaleIPs": ["fd7a::2"], "Online": True,
               "Tags": ["tag:percept"]},
     }}
     found = percept.parse_peers(status, tag="tag:percept", port=8000)
     assert list(found) == ["percept-1"]                       # forge excluded, v6-only excluded
-    assert found["percept-1"]["url"] == "http://100.64.0.11:8000"   # the online one won
+    assert found["percept-1"]["url"] == "http://10.64.0.11:8000"   # the online one won
     assert "_hs" not in found["percept-1"]
 
 
@@ -51,19 +51,19 @@ def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(mon
     from iris import percept
     monkeypatch.setattr(percept, "spec", lambda: _spec(refresh_s=0))
     doc = {"Peer": {
-        "a": {"HostName": "p1", "TailscaleIPs": ["100.64.0.1"], "Online": True, "Tags": ["tag:percept"]},
-        "b": {"HostName": "p2", "TailscaleIPs": ["100.64.0.2"], "Online": False, "Tags": ["tag:percept"]},
+        "a": {"HostName": "p1", "TailscaleIPs": ["10.64.0.1"], "Online": True, "Tags": ["tag:percept"]},
+        "b": {"HostName": "p2", "TailscaleIPs": ["10.64.0.2"], "Online": False, "Tags": ["tag:percept"]},
     }}
     probed = []
     monkeypatch.setattr(percept, "_status", lambda s: doc)
     monkeypatch.setattr(percept, "_probe", lambda url, timeout=3.0: (probed.append(url) or True, None))
     percept.refresh(force=True)
-    assert probed == ["http://100.64.0.1:8000"]
-    assert percept.ready_urls() == ["http://100.64.0.1:8000"]
+    assert probed == ["http://10.64.0.1:8000"]
+    assert percept.ready_urls() == ["http://10.64.0.1:8000"]
     # tailscale hiccups → the roster stands
     monkeypatch.setattr(percept, "_status", lambda s: (_ for _ in ()).throw(RuntimeError("rc 1")))
     percept.refresh(force=True)
-    assert percept.ready_urls() == ["http://100.64.0.1:8000"]
+    assert percept.ready_urls() == ["http://10.64.0.1:8000"]
 
 
 def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(monkeypatch):

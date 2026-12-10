@@ -29,7 +29,7 @@ read files on this Mac or make it fetch URLs; both are refused here (400).
 
 The decision logic below (prompt template, verbalizer ids, head bias, per-kind temperature)
 is adapted from Bonsai-JEV's decide_server.py, Copyright 2026 the Bonsai-JEV authors,
-Apache License 2.0; its NOTICE lives beside the weights in ~/models/bonsai-jev.
+Apache License 2.0; its NOTICE lives beside the weights in vlm.jev.dir.
 """
 from __future__ import annotations
 
@@ -46,7 +46,6 @@ from . import config
 
 DEFAULT_URL = "http://127.0.0.1:1222"
 DEFAULT_LLAMA_PORT = 1221
-DEFAULT_DIR = "~/models/bonsai-jev"
 LETTERS = "ABCDEFGHIJKLMNOP"
 MODEL_NAME = "dakebakery/Bonsai-JEV"
 
@@ -64,7 +63,8 @@ def settings() -> dict:
     s = dict(config.get("vlm", "jev", default=None) or {})
     base = vlm_local.settings()                       # same bin, model and mmproj files as captions
     u = urlparse(str(s.get("url") or DEFAULT_URL))
-    d = os.path.expanduser(str(s.get("dir") or DEFAULT_DIR))
+    d = str(s.get("dir") or "").strip()               # no default: see config_error()
+    d = os.path.expanduser(d) if d else ""
     return {
         "enabled": bool(s.get("enabled")),
         "host": u.hostname or "127.0.0.1",
@@ -72,8 +72,8 @@ def settings() -> dict:
         "llama_port": int(s.get("llama_port") or DEFAULT_LLAMA_PORT),
         "bin": base["bin"], "model": base["model"], "mmproj": base["mmproj"],
         "image_max_tokens": base["image_max_tokens"],
-        "adapter": os.path.join(d, str(s.get("adapter_file") or "adapter/adapter.gguf")),
-        "decision": os.path.join(d, str(s.get("decision_file") or "decision.json")),
+        "adapter": os.path.join(d, str(s.get("adapter_file") or "adapter/adapter.gguf")) if d else "",
+        "decision": os.path.join(d, str(s.get("decision_file") or "decision.json")) if d else "",
         "ctx_size": int(s.get("ctx_size") or 4096),
         "parallel": int(s.get("parallel") or 1),
     }
@@ -224,8 +224,23 @@ def _app(s: dict):
     return app
 
 
+def config_error(s: dict | None = None) -> str | None:
+    """Why Bonsai-JEV cannot start from this config, naming the key to set; None when
+    every required key is set."""
+    from . import vlm_local
+    s = settings() if s is None else s
+    if not s["decision"]:
+        return ("vlm.jev.dir is not set: point it at the folder holding the Bonsai-JEV "
+                "adapter (adapter/adapter.gguf) and decision.json")
+    return vlm_local.config_error()                   # it runs the caption server's binary and weights
+
+
 def main(argv: list[str]) -> None:
     s = settings()
+    err = config_error(s)
+    if err:
+        print(f"iris.vlm_jev: FATAL: {err}", file=sys.stderr)
+        raise SystemExit(1)
     need = ("bin", "model", "mmproj", "adapter") if argv[:1] == ["llama"] else ("decision",)
     for k in need:
         if not os.path.exists(s[k]):

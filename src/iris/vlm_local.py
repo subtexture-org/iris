@@ -32,8 +32,6 @@ from urllib.parse import urlparse
 from . import config
 
 DEFAULT_URL = "http://127.0.0.1:1219"
-DEFAULT_BIN = "~/opt/llama-prism/llama-prism-b10754-2459f68/llama-server"   # PrismML fork, macOS arm64 release
-DEFAULT_MODEL_DIR = "~/models/ternary-bonsai-2-27b-gguf"
 DEFAULT_MODEL_FILE = "Ternary-Bonsai-2-27B-PQ2_0.gguf"      # PrismML's packing for Apple Silicon
 DEFAULT_MMPROJ_FILE = "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
 ALIAS = "prism-ml/ternary-bonsai-2-27b"
@@ -42,13 +40,17 @@ ALIAS = "prism-ml/ternary-bonsai-2-27b"
 def settings() -> dict:
     s = dict(config.get("vlm", "local", default=None) or {})
     u = urlparse(str(s.get("url") or DEFAULT_URL))
-    d = os.path.expanduser(str(s.get("model_dir") or DEFAULT_MODEL_DIR))
+    # bin and model_dir have no default: where a llama-server build and the weights live
+    # is different on every machine. Unset stays "", and config_error() names the key.
+    b = str(s.get("bin") or "").strip()
+    d = str(s.get("model_dir") or "").strip()
+    d = os.path.expanduser(d) if d else ""
     return {
         "host": u.hostname or "127.0.0.1",
         "port": int(u.port or 1219),
-        "bin": os.path.expanduser(str(s.get("bin") or DEFAULT_BIN)),
-        "model": os.path.join(d, str(s.get("model_file") or DEFAULT_MODEL_FILE)),
-        "mmproj": os.path.join(d, str(s.get("mmproj_file") or DEFAULT_MMPROJ_FILE)),
+        "bin": os.path.expanduser(b) if b else "",
+        "model": os.path.join(d, str(s.get("model_file") or DEFAULT_MODEL_FILE)) if d else "",
+        "mmproj": os.path.join(d, str(s.get("mmproj_file") or DEFAULT_MMPROJ_FILE)) if d else "",
         "ctx_size": int(s.get("ctx_size") or 32768),
         "parallel": int(s.get("parallel") or 2),
         "kv_type": str(s.get("kv_type") or "q8_0"),
@@ -78,8 +80,25 @@ def argv(s: dict) -> list[str]:
     ] + (["--reasoning-effort", s["reasoning_effort"]] if s.get("reasoning_effort") else [])
 
 
+def config_error(s: dict | None = None) -> str | None:
+    """Why the server cannot start from this config, naming the key to set; None when
+    every required key is set. Whether the files exist is checked by main()."""
+    s = settings() if s is None else s
+    if not s["bin"]:
+        return ("vlm.local.bin is not set: point it at a llama-server binary built from the "
+                "PrismML llama.cpp fork")
+    if not s["model"]:
+        return ("vlm.local.model_dir is not set: point it at the folder holding "
+                f"{DEFAULT_MODEL_FILE} and {DEFAULT_MMPROJ_FILE}")
+    return None
+
+
 def main() -> None:
     s = settings()
+    err = config_error(s)
+    if err:
+        print(f"iris.vlm_local: FATAL: {err}", file=sys.stderr)
+        raise SystemExit(1)
     for k in ("bin", "model", "mmproj"):
         if not os.path.exists(s[k]):
             print(f"iris.vlm_local: FATAL: {k} not found at {s[k]}", file=sys.stderr)

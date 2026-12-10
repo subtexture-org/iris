@@ -57,14 +57,14 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import config
+from . import __version__, config
 from . import server as _mlx
 from . import telemetry
 from .eye import RenderUnavailableError, SeePassError
 
 app = FastAPI(
     title="Iris",
-    version="0.2.0",
+    version=__version__,
     description="The door. Render lane served here; every gaze forwarded to irisd.",
 )
 
@@ -984,6 +984,11 @@ def _ensure_vlm_local() -> None:
         print(f"  iris.boot: llama-server already listening on :{port} (pid {pid})",
               file=sys.stderr)
         return
+    from . import vlm_local
+    err = vlm_local.config_error()
+    if err:
+        print(f"  iris.boot: llama-server NOT started: {err}", file=sys.stderr)
+        return
     log = os.path.expanduser("~/.local/state/iris/vlm_local.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cmd = [sys.executable, "-m", "iris.vlm_local"]
@@ -1011,6 +1016,11 @@ def _ensure_vlm_jev() -> None:
     ports = _vlm_jev_ports()
     if ports is None:
         print("  iris.boot: vlm.jev disabled — no Bonsai-JEV to raise", file=sys.stderr)
+        return
+    from . import vlm_jev
+    err = vlm_jev.config_error()
+    if err:
+        print(f"  iris.boot: Bonsai-JEV NOT started: {err}", file=sys.stderr)
         return
     log = os.path.expanduser("~/.local/state/iris/vlm_jev.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)

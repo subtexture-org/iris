@@ -948,7 +948,6 @@ wheels = [
 
 [[package]]
 name = "iris"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -1011,7 +1010,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'aes'", specifier = ">=4.51" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
-provides-extras = ["segment", "pose", "aes", "gliner"]
+provides-extras = ["aes", "gliner", "pose", "segment"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]

@@ -189,8 +189,12 @@ vlm:
   local:
     enabled: false
     url: "http://127.0.0.1:1219"
-    bin: "~/opt/llama-prism/llama-prism-b10754-2459f68/llama-server"   # PrismML-Eng/llama.cpp release, macOS arm64
-    model_dir: "~/models/ternary-bonsai-2-27b-gguf"   # from prism-ml/Ternary-Bonsai-2-27B-gguf
+    # Required when enabled; there is no default. bin: the llama-server binary from a
+    # PrismML-Eng/llama.cpp release (stock llama.cpp cannot read this model).
+    # model_dir: the folder holding the two files below, from
+    # prism-ml/Ternary-Bonsai-2-27B-gguf on Hugging Face.
+    bin: ""                                   # e.g. "~/opt/llama-prism/llama-server"
+    model_dir: ""                             # e.g. "~/models/ternary-bonsai-2-27b-gguf"
     model_file: "Ternary-Bonsai-2-27B-PQ2_0.gguf"
     mmproj_file: "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
     alias: "prism-ml/ternary-bonsai-2-27b"
@@ -211,7 +215,7 @@ vlm:
     enabled: false
     url: "http://127.0.0.1:1222"              # the /v1/decide wrapper
     llama_port: 1221                          # its llama-server, localhost only
-    dir: "~/models/bonsai-jev"                # adapter/adapter.gguf + decision.json
+    dir: ""                                   # required when enabled: the folder holding adapter/adapter.gguf + decision.json
     ctx_size: 4096
     parallel: 1
 

@@ -19,7 +19,10 @@ Extracted from CoPIA's copia.iris.Iris (Day 66). The CoPIA "art director" half
 """
 from __future__ import annotations
 
-from .eye import Eye
+# The one place the version is written. pyproject.toml reads it from this file
+# (tool.hatch.version) and both FastAPI apps import it.
+__version__ = "0.3.0"
 
-__all__ = ["Eye"]
-__version__ = "0.1.0"
+from .eye import Eye  # noqa: E402
+
+__all__ = ["Eye", "__version__"]
