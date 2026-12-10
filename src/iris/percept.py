@@ -27,7 +27,7 @@ Config (iris.yml):
       tag: "tag:percept"
       port: 8000
       bin: "/opt/homebrew/bin/tailscale"
-      api_auth: "user:pass"          # == PERCEPT_API_AUTH on the Salad group
+      api_auth_file: percept-api-auth  # holds user:pass, the node group's PERCEPT_API_AUTH
       timeout_s: 300                 # backstop only; a lost node is caught by its health check
       refresh_s: 20                  # how stale the node list may be
 """
@@ -41,7 +41,7 @@ import time
 
 import httpx
 
-from . import config
+from . import config, paths, secrets
 from .salad_heal import Healer
 
 _guard = threading.Lock()
@@ -284,8 +284,20 @@ def _least_loaded(urls: list[str], gaze: str) -> list[str]:
     return [u for _, _, u in scored]
 
 
-def _auth(s: dict) -> tuple[str, str] | None:
-    raw = str(s.get("api_auth") or "").strip()
+def _auth(s: dict, roster: str = "percept") -> tuple[str, str] | None:
+    """The user:pass the nodes of one roster ("percept" or "vlm") expect, as a pair.
+
+    Read from the file <roster>.api_auth_file (default <config>/secrets/<roster>-api-auth),
+    then $PERCEPT_API_AUTH / $VLM_API_AUTH, then the older inline `api_auth` key in the
+    config file, which still works and prints one line asking for it to be moved."""
+    raw = secrets.read(s.get("api_auth_file"), default_name=f"{roster}-api-auth",
+                       env=f"{roster.upper()}_API_AUTH", what=f"the {roster} node password")
+    if not raw:
+        raw = str(s.get("api_auth") or "").strip()
+        if raw:
+            secrets._say_once(f"inline:{roster}",
+                              f"{roster}.api_auth is written in the config file; put the user:pass "
+                              f"in {paths.secret_file(roster + '-api-auth')} (mode 600) instead")
     if not raw or ":" not in raw:
         return None
     u, p = raw.split(":", 1)

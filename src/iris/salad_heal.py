@@ -19,11 +19,12 @@ the group.
 
 Config, per roster in iris.yml (absent = off):
     salad: {org: <salad-org>, project: <salad-project>, group: <container-group>,
-            api_key_file: <path to the Salad API key>}
+            api_key_file: <file holding the Salad API key>}
+The key file is a name inside <config>/secrets/ (default salad-api-key) or a full path;
+$SALAD_API_KEY is used when there is no file.
 """
 from __future__ import annotations
 
-import os
 import re
 import sys
 import threading
@@ -31,6 +32,8 @@ import time
 from collections import deque
 
 import httpx
+
+from . import secrets
 
 WINDOW_S = 15 * 60
 BAD_SHARE = 0.8
@@ -97,7 +100,13 @@ class Healer:
             return
         machine = m.group(0)
         try:
-            key = open(os.path.expanduser(str(salad["api_key_file"]))).read().strip()
+            key = secrets.read(salad.get("api_key_file"), default_name="salad-api-key",
+                               env="SALAD_API_KEY", what="the Salad API key")
+            if not key:
+                print(f"  iris.salad: {self.label} {name} is bad ({why}) but there is no Salad API "
+                      f"key at " + secrets.where(salad.get("api_key_file"), default_name="salad-api-key",
+                                                 env="SALAD_API_KEY"), file=sys.stderr)
+                return
             base = _API.format(org=salad["org"], project=salad["project"], group=salad["group"])
             h = {"Salad-Api-Key": key}
             r = httpx.get(f"{base}/instances", headers=h, timeout=60)

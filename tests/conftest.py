@@ -42,7 +42,8 @@ _ENV = {
     "SUBTEXTURE_CONFIG_DIR": str(_ROOT / "home" / ".config" / "subtexture"),
     "SUBTEXTURE_STATE_DIR": str(_ROOT / "home" / ".local" / "state" / "subtexture"),
 }
-_UNSET = ("SUBTEXTURE_AUTH_MODE", "SUBTEXTURE_IDENTITY_DIR", "PHALA_API_KEY")
+_UNSET = ("SUBTEXTURE_AUTH_MODE", "SUBTEXTURE_IDENTITY_DIR", "PHALA_API_KEY", "SALAD_API_KEY",
+          "PERCEPT_API_AUTH", "VLM_API_AUTH")
 
 (_ROOT / "home").mkdir()
 os.environ.update(_ENV)
@@ -110,8 +111,9 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(vlm, "_status", no_tailnet)
     # The door keeps one pooled HTTP client for the life of the process. Each test
     # client runs its own event loop, so a pooled connection must not outlive a test.
-    from iris import door
+    from iris import door, secrets
     monkeypatch.setattr(door, "_aclient", None)
+    secrets._said.clear()                             # each test sees its own warnings
     _violations.clear()
     yield
     config.reload()

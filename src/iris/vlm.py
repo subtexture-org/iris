@@ -253,7 +253,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
         if url is None:
             answered = _try_local(ls, body)
         else:
-            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300),
+            answered = _try_nodes([(name, url)], body, _auth(s, "vlm"), float(s.get("timeout_s", 300) or 300),
                                   slots=slots)
         if answered is not None:
             return answered
@@ -262,7 +262,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
     # busy Salad node rather than refuse. Only reached when the Mac is down.
     if s is not None:
         for _, name, url in _candidate_nodes(None):
-            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
+            answered = _try_nodes([(name, url)], body, _auth(s, "vlm"), float(s.get("timeout_s", 300) or 300))
             if answered is not None:
                 return answered
 

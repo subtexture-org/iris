@@ -148,12 +148,16 @@ percept:
   tag: "tag:percept"                          # tailnet tag the nodes advertise
   port: 8000                                  # the node's nginx allowlist
   bin: "tailscale"                            # for `tailscale status --json`; a full path if not on PATH
-  api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the node group
+  # The nodes' Basic auth (user:pass, the node group's PERCEPT_API_AUTH) is a file:
+  # a name inside <config>/secrets/ or a full path. $PERCEPT_API_AUTH is used when
+  # there is no file. <config> is $SUBTEXTURE_CONFIG_DIR, else ~/.config/subtexture.
+  api_auth_file: "percept-api-auth"
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
-  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "<path to the Salad API key>"}
+  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
-  #   80% of its health checks for 15 min (salad_heal.py); unset = never
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never. The key file
+  #   is a name inside <config>/secrets/ or a full path; else $SALAD_API_KEY.
 
 # ── face: InsightFace on a CPU machine (deploy/face) ──
 # Served only at /percept/face on the door, a relay to `url` + /face. One fixed machine,
@@ -183,12 +187,13 @@ vlm:
   tag: "tag:vlm"
   port: 8000
   bin: "tailscale"
-  api_auth: ""                                # user:pass == VLM_API_AUTH on the node group
+  api_auth_file: "vlm-api-auth"               # holds user:pass (the node group's VLM_API_AUTH); else $VLM_API_AUTH
   timeout_s: 300                              # the node's own nginx gives up at 300 s too
   refresh_s: 15
-  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "<path to the Salad API key>"}
+  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
-  #   80% of its health checks for 15 min (salad_heal.py); unset = never
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never. The key file
+  #   is a name inside <config>/secrets/ or a full path; else $SALAD_API_KEY.
   max_in_flight: 2                            # slots per node (its -np): a node never holds more calls than this while the local server runs
   relay_threads: 64                           # door threads for /percept/vlm; captions past this wait in the door for a thread
   fallback_to_phala: true
@@ -279,7 +284,9 @@ gliner:
 phala:
   enabled: false
   base_url: "https://inference.phala.com/v1"
-  api_key_file: "~/.config/arke/phala-api-key"
+  # The key is a file: a name inside <config>/secrets/ or a full path (mode 600).
+  # $PHALA_API_KEY is used when there is no file.
+  api_key_file: "phala-api-key"
   model: "qwen/qwen3.8-27b"
   aci_verified: true                          # refuse an unattested host rather than use it
   timeout_s: 180
