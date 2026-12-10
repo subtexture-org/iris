@@ -161,6 +161,38 @@ def _mx_settle(x, *, where: str):
     return x
 
 
+def normalize_loras(loras) -> list[dict]:
+    """[{"name", "strength"}] from either that shape or "name:strength" strings (a bare
+    "name" means strength 1.0). Raises ValueError on an entry it cannot read."""
+    if loras is None:
+        return []
+    if not isinstance(loras, (list, tuple)):
+        raise ValueError("loras must be a list")
+    norm = []
+    for entry in loras:
+        if isinstance(entry, dict):
+            name = entry.get("name") or entry.get("file") or ""
+            strength = entry.get("strength", entry.get("scale", 1.0))
+        elif isinstance(entry, str) and ":" in entry:
+            name, s = entry.rsplit(":", 1)
+            strength = s
+        elif isinstance(entry, str):
+            name, strength = entry, 1.0
+        else:
+            raise ValueError(f"lora entry must be an object or a string, not "
+                             f"{type(entry).__name__}")
+        if isinstance(strength, bool) or not isinstance(strength, (int, float, str)):
+            raise ValueError("lora strength must be a number")
+        if isinstance(strength, str):
+            try:
+                strength = float(strength)
+            except ValueError:
+                raise ValueError("lora strength must be a number") from None
+        if name:
+            norm.append({"name": str(name), "strength": strength})
+    return norm
+
+
 def _upscale_timeout_secs() -> float:
     """How long /upscale waits for the render server: render.upscale_timeout_secs.
     render.timeout_secs is the key's old name and is still read when the new one is
@@ -1249,7 +1281,8 @@ class Eye:
                cfg_scale: float | None = None, batch_size: int | None = None,
                scheduler: str | None = None, n_iter: int | None = None,
                reference_b64: str | None = None,
-               reference_strength: float | None = None) -> tuple[bytes, dict]:
+               reference_strength: float | None = None,
+               extra: dict | None = None) -> tuple[list[bytes], dict]:
         """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
 
         loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
@@ -1278,19 +1311,7 @@ class Eye:
         import json as _json          # info-blob parsing (submit itself is neoforge_proxy)
         import time as _time          # render-span timing for the metadata log
 
-        # normalize loras → {"name","strength"} (accept strings too)
-        norm = []
-        for entry in (loras or []):
-            if isinstance(entry, dict):
-                name = entry.get("name") or entry.get("file") or ""
-                strength = entry.get("strength", entry.get("scale", 1.0))
-            elif ":" in str(entry):
-                name, s = str(entry).rsplit(":", 1)
-                strength = float(s)
-            else:
-                name, strength = str(entry), 1.0
-            if name:
-                norm.append({"name": name, "strength": strength})
+        norm = normalize_loras(loras)
         lora_tags = "".join(" <lora:%s:%s>" % (l["name"], l["strength"]) for l in norm)
 
         # NO CODE-MINTED DEFAULTS: the eye NEVER invents a render param the
@@ -1347,7 +1368,14 @@ class Eye:
             payload["negative_prompt"] = negative
         if seed is not None:
             payload["seed"] = int(seed)
-        endpoint = "/sdapi/v1/txt2img"
+        # `extra`: sdapi fields this method has no argument for (subseed, enable_hr,
+        # override_settings, ...), sent under the caller's names with the caller's
+        # values. An argument above wins over the same key in `extra`; None is left out.
+        for k, v in (extra or {}).items():
+            if v is not None and k not in payload:
+                payload[k] = v
+        # a caller may send sdapi's own init_images instead of reference_b64
+        endpoint = "/sdapi/v1/img2img" if payload.get("init_images") else "/sdapi/v1/txt2img"
         if reference_b64:
             payload["init_images"] = [reference_b64]
             if reference_strength is not None:            # unset → forge's own denoise default

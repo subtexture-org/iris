@@ -783,71 +783,107 @@ async def compose2(brief: dict = Body(...),
 # call on ONE dedicated thread that also LOADS the models (MLX binds to the loader's
 # thread — moving execution without moving the load is exactly the 9694 crash again).
 # That is a boot-order change, not a one-word change, and it is not tonight's.
+# The /render body keys Iris reads by name. Every other key is forwarded untouched.
+_RENDER_NAMED_KEYS = frozenset({
+    "prompt", "loras", "reference_b64",                                   # Iris's own
+    "width", "height", "steps", "seed", "cfg_scale", "distilled_cfg_scale",
+    "sampler_name", "scheduler", "negative_prompt", "batch_size", "n_iter",
+    "denoising_strength",                                                 # sdapi, typed
+    "dims", "guidance", "sampler", "negative", "reference_strength",      # older names
+    "render_url",                                                         # never honoured
+})
+
+
 @app.post("/render")
 def render(req: dict = Body(...)):
-    """render request → PNG (base64) + provenance receipt. The headless paint pass
-    (SPIKE Day 79) — self-contained forge sdapi, NO copia, NO UI armed-tray read.
-    LoRAs come ONLY from req['loras'] (conversational sends [] → base). Body:
-    {prompt, loras?, dims?:[w,h], steps?, seed?, guidance?, negative?, sampler?,
-    reference_b64?, reference_strength?, render_url?}. Returns {png_b64, width,
-    height, provenance}. provenance (#135) = forge's RESOLVED receipt (genModel,
-    genModelHash, genSeed, genSteps, genGuidance, genSampler, genLoras) so the
-    caller stamps the honest model/seed instead of forge's 'schnell' fallback."""
+    """render request → PNG(s), base64, plus the render server's receipt.
+
+    The body is the render server's own sdapi txt2img/img2img request, with a few
+    Iris fields beside it:
+
+      prompt         required, non-empty.
+      loras          Iris: [{"name", "strength"}] or ["name:strength"]; appended to the
+                     prompt as <lora:name:strength> tags. Absent or [] = none.
+      reference_b64  Iris: a start image. Its presence makes this an img2img, rendered
+                     at the image's own size.
+      any sdapi field (width, height, steps, cfg_scale, distilled_cfg_scale,
+                     sampler_name, scheduler, negative_prompt, seed, subseed,
+                     batch_size, n_iter, denoising_strength, enable_hr,
+                     override_settings, ...) is sent to the render server under the
+                     same name with the same value. Iris does not keep a list of them:
+                     a key it does not know is forwarded, not dropped. A null value is
+                     left out, which leaves that setting to the render server.
+      older names    dims:[w,h], guidance, sampler, negative, reference_strength are
+                     still read as width/height, distilled_cfg_scale, sampler_name,
+                     negative_prompt, denoising_strength; the sdapi name wins when
+                     both are sent.
+
+    A setting the caller leaves out is filled from the render server's own recipe for
+    the loaded model (neoforge_proxy.apply_family_defaults), else left to the server.
+
+    Returns {images:[b64...], png_b64 (== images[0]), count, info, width, height,
+    provenance}. 422 for a request that is wrong (no prompt, a non-numeric number, a
+    malformed lora); 503 when the render server is down or Iris is full."""
     import base64 as _b64
-    # required-field validation → 422 TERMINAL (the request is wrong, not the
-    # backend). A KeyError here would surface as a 500, which the worker reads as
-    # TRANSIENT and would requeue forever — a malformed ticket must FAIL, not wait.
+    from .eye import normalize_loras
+    if not isinstance(req, dict):
+        raise HTTPException(422, "render needs a JSON object")
+    # A wrong request must be a 422, which a caller treats as final. A 500 reads as
+    # transient and would be retried forever.
     prompt = req.get("prompt")
-    if not prompt or not str(prompt).strip():
+    if not isinstance(prompt, str) or not prompt.strip():
         raise HTTPException(422, "render needs a non-empty `prompt`")
 
-    # ── DUAL-READ (render-payload respec, 2026-07-11, docs/2026_07_11_RENDER_PAYLOAD_SPEC.md) ──
-    # copia is migrating to an sdapi-NATIVE payload (steps/cfg_scale/sampler_name/width/height
-    # scalars/...). During migration, /render reads sdapi-native if present, ELSE falls back to
-    # the OLD field names. This makes the cutover ORDER-INDEPENDENT: an old-shape ticket still
-    # renders via fallback, a new-shape ticket via native — any sequence of (copia cuts / eye
-    # flips / queue drains) is safe. No timing-coordinated flip (the failure class that birthed
-    # this respec). TEMPORARY — delete the .get(old) fallbacks once the queue holds only
-    # sdapi-native tickets and a real render is proven. NB: absent → None → omitted downstream
-    # (never null on the wire — steps:null 500-crashes NeoForge).
     def _pick(native, old=None):
         v = req.get(native)
         return v if v is not None else (req.get(old) if old else None)
 
-    # width/height: sdapi-native SCALARS, else the old dims:[w,h] array.
-    _dims = req.get("dims")
-    width = _pick("width") if req.get("width") is not None else (_dims[0] if _dims else None)
-    height = _pick("height") if req.get("height") is not None else (_dims[1] if _dims else None)
-    steps      = _pick("steps")                                  # same name both shapes
-    cfg_scale  = _pick("cfg_scale")                              # same name both shapes
-    guidance   = _pick("distilled_cfg_scale", "guidance")        # native distilled_cfg_scale, old guidance
-    sampler    = _pick("sampler_name", "sampler")                # native sampler_name, old sampler
-    negative   = _pick("negative_prompt", "negative")            # native negative_prompt, old negative
-    seed       = _pick("seed")                                   # same
-    batch_size = _pick("batch_size")                             # native-only (no old equivalent)
-    scheduler  = _pick("scheduler")                              # native-only, NEW
-    n_iter     = _pick("n_iter")                                 # native-only, NEW
+    def _num(name, value, cast):
+        if value is None:
+            return None
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            return cast(value)
+        except (TypeError, ValueError):
+            raise HTTPException(422, f"render: `{name}` must be a number")
 
-    # ON A WORKER THREAD (2026-08-26) — this route is sync `def`, see the block above it.
-    # eye.render is pure HTTP to the render box with zero MLX, so it is safe off the main thread
-    # and has no business blocking it for ~18s while another machine does the work.
-    # /health and the perception routes now stay answerable during a render.
+    dims = req.get("dims")
+    if dims is not None and not (isinstance(dims, (list, tuple)) and len(dims) == 2):
+        raise HTTPException(422, "render: `dims` must be [width, height]")
+    width = _pick("width") if req.get("width") is not None else (dims[0] if dims else None)
+    height = _pick("height") if req.get("height") is not None else (dims[1] if dims else None)
+    try:
+        loras = normalize_loras(req.get("loras"))
+    except (TypeError, ValueError) as e:
+        raise HTTPException(422, f"render: malformed `loras` ({e})")
+    reference_b64 = req.get("reference_b64")
+    if reference_b64 is not None and not isinstance(reference_b64, str):
+        raise HTTPException(422, "render: `reference_b64` must be a base64 string")
+
+    # Everything Iris does not read by name goes to the render server as it came.
+    extra = {k: v for k, v in req.items() if k not in _RENDER_NAMED_KEYS and v is not None}
+
+    # This route is a sync `def`, so it runs on a worker thread: eye.render is HTTP to
+    # the render server and touches no model.
     pngs, provenance = eye().render(
         prompt,
-        loras=req.get("loras"),
-        width=int(width) if width is not None else None,
-        height=int(height) if height is not None else None,
-        steps=steps,
-        seed=seed,
-        guidance=guidance,
-        negative=negative,
-        sampler=sampler,
-        cfg_scale=cfg_scale,
-        batch_size=batch_size,
-        scheduler=scheduler,
-        n_iter=n_iter,
-        reference_b64=req.get("reference_b64"),
-        reference_strength=_pick("denoising_strength", "reference_strength"),
+        loras=loras,
+        width=_num("width", width, int),
+        height=_num("height", height, int),
+        steps=_num("steps", _pick("steps"), int),
+        seed=_num("seed", _pick("seed"), int),
+        guidance=_num("distilled_cfg_scale", _pick("distilled_cfg_scale", "guidance"), float),
+        negative=_pick("negative_prompt", "negative"),
+        sampler=_pick("sampler_name", "sampler"),
+        cfg_scale=_num("cfg_scale", _pick("cfg_scale"), float),
+        batch_size=_num("batch_size", _pick("batch_size"), int),
+        scheduler=_pick("scheduler"),
+        n_iter=_num("n_iter", _pick("n_iter"), int),
+        reference_b64=reference_b64,
+        reference_strength=_num("denoising_strength",
+                                _pick("denoising_strength", "reference_strength"), float),
+        extra=extra,
     )
     # ── BATCH RESPONSE (2026-08-26) ──────────────────────────────────────────
     # `images` is the real shape: EVERY png the forge produced, in its order. A batch
