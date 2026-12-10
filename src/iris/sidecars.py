@@ -16,7 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
-from . import config, proc
+from . import config, paths, proc
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class Sidecar:
     name: str                 # key in /iris/health `sidecars`, and the config section (dotted)
     label: str                # what the logs call it
     module: str               # started as `python -m <module> <args>`
-    log: str                  # log file name under the state directory
+    daemon: str               # names its pid file and its log: <state>/run/<daemon>.pid, <state>/logs/<daemon>.log
     drain_s: int              # how long `iris stop` lets in-flight work finish before SIGKILL
     args: tuple[str, ...] = ()
     port_key: str = "port"    # which key of the module's settings() holds this process's port
@@ -52,32 +52,49 @@ class Sidecar:
     def stop_label(self) -> str:
         return f"{self.label} ({self.name})"
 
+    def markers(self) -> tuple[str, ...]:
+        """What this process's command line contains, to confirm a pid from its pid
+        file. The caption servers replace themselves with llama-server on start."""
+        return (self.module, "llama-server")
+
 
 # Start order. `iris stop` walks it backwards, so a wrapper stops before the server
 # it depends on. Drain times: a caption in flight takes 10-15 s; one video embed is
 # about 6 s plus decode; a batch of 32 short texts is about 2 s.
 SIDECARS: tuple[Sidecar, ...] = (
-    Sidecar("vlm.local", "llama-server", "iris.vlm_local", "vlm_local.log", 30),
-    Sidecar("vlm.jev", "Bonsai-JEV llama-server", "iris.vlm_jev", "vlm_jev.log", 30,
+    Sidecar("vlm.local", "llama-server", "iris.vlm_local", "iris-vlm-local", 30),
+    Sidecar("vlm.jev", "Bonsai-JEV llama-server", "iris.vlm_jev", "iris-vlm-jev-llama", 30,
             args=("llama",), port_key="llama_port", probed=False),
-    Sidecar("vlm.jev", "Bonsai-JEV wrapper", "iris.vlm_jev", "vlm_jev.log", 15),
-    Sidecar("video_embed", "video embed server", "iris.video_embed", "video_embed.log", 30),
-    Sidecar("apple_vision", "Apple Vision server", "iris.apple_vision", "apple_vision.log", 15),
-    Sidecar("gliner", "GLiNER server", "iris.gliner", "gliner.log", 15),
+    Sidecar("vlm.jev", "Bonsai-JEV wrapper", "iris.vlm_jev", "iris-vlm-jev", 15),
+    Sidecar("video_embed", "video embed server", "iris.video_embed", "iris-video-embed", 30),
+    Sidecar("apple_vision", "Apple Vision server", "iris.apple_vision", "iris-apple-vision", 15),
+    Sidecar("gliner", "GLiNER server", "iris.gliner", "iris-gliner", 15),
 )
 
 
-def log_dir() -> str:
-    return os.path.expanduser("~/.local/state/iris")
-
-
 def log_path(sc: Sidecar) -> str:
-    return os.path.join(log_dir(), sc.log)
+    return str(paths.log_file(sc.daemon))
+
+
+def log_cap_bytes() -> int:
+    """The size at which a log is capped (server.log_max_mb, shared by every log)."""
+    return int(float(config.get("server", "log_max_mb") or 50) * 1024 * 1024)
+
+
+def cap_logs() -> None:
+    """Cap every enabled sidecar's log. A sidecar's output is a file handed to it at
+    start (two of them become llama-server, which cannot rotate its own log), so the
+    door does it from outside, at start and then once a minute: over the cap, the log
+    is copied to <log>.1 and truncated in place."""
+    cap = log_cap_bytes()
+    for sc in SIDECARS:
+        if sc.enabled():
+            proc.cap_log(log_path(sc), cap)
 
 
 def ensure(sc: Sidecar) -> None:
     """Start one sidecar detached if it is enabled and nothing listens on its port.
-    Its output is appended to its log file. Nothing restarts it if it dies later: the
+    Its output is appended to its log file and its pid is written to its pid file. Nothing restarts it if it dies later: the
     relay finds the port silent and answers 503."""
     port = sc.port()
     if port is None:
@@ -93,10 +110,12 @@ def ensure(sc: Sidecar) -> None:
         return
     log = log_path(sc)
     os.makedirs(os.path.dirname(log), exist_ok=True)
+    proc.cap_log(log, log_cap_bytes())
     cmd = [sys.executable, "-m", sc.module, *sc.args]
     with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
+        child = subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                                 start_new_session=True)
+    proc.write_pid(sc.daemon, child.pid)
     print(f"  iris.boot: {sc.label} not listening on :{port} — spawned "
           f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 

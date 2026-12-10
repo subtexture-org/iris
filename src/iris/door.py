@@ -39,10 +39,11 @@ awaiting sockets, never computing, so the loop stays free at all times. irisd do
 503 {"unavailable": "model_server", "reason": "backend_down"}, the bounce contract
 every caller already honours.
 
-LIFECYCLE: `iris start|stop|restart|status` is the whole rig — this door, irisd, and
-Arke — so the operator's verbs mean what they meant yesterday (stop stops the pair;
-now the trio). `irisd start|stop|restart|status` cycles the models
-alone, for a tier change that should not cost a second of render time. The door starts
+LIFECYCLE: `iris daemon run|start|stop|restart|status` is the whole rig: this door,
+irisd, the enabled sidecars and a managed Arke. `run` stays in the terminal; `start`
+detaches and returns once GET /iris/health answers. `iris start|stop|restart|status`
+are the same commands. `irisd start|stop|restart|status` cycles the models alone, for
+a tier change that should not cost a second of render time. The door starts
 serving renders the instant it binds; perception 503s until irisd's models are hot.
 """
 from __future__ import annotations
@@ -273,7 +274,7 @@ def _shout(kind: str, name: str, port: int) -> None:
     else:
         msg = f"{name} is NOT listening on :{port} — {_alarm.text()}. Nothing restarts it: `{name} start`"
         print("\n" + "!" * 78 + f"\n  iris.alarm: {stamp} {msg}\n" + "!" * 78 + "\n", file=sys.stderr)
-    if kind in ("down", "back"):
+    if kind in ("down", "back") and config.get("server", "notify", default=True) and sys.platform == "darwin":
         try:
             import subprocess
             subprocess.Popen(["osascript", "-e",
@@ -939,8 +940,9 @@ def _ensure_irisd() -> None:
     if pid is not None:
         print(f"  iris.boot: irisd already listening on :{port} (pid {pid})", file=sys.stderr)
         return
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
+    child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    proc.write_pid("irisd", child.pid)
     print(f"  iris.boot: irisd not listening on :{port} — spawned `{' '.join(cmd)}` "
           f"(log: {_mlx._log_path()})", file=sys.stderr)
 
@@ -956,6 +958,17 @@ def _warm_rosters() -> None:
                   file=sys.stderr)
 
 
+def _housekeeping_loop() -> None:
+    """Once a minute: keep every sidecar's log under the size cap."""
+    while True:
+        time.sleep(60)
+        try:
+            sidecars.cap_logs()
+        except Exception as ex:                          # noqa: BLE001 — never dies
+            print(f"  iris.housekeeping: log cap failed ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
 @app.on_event("startup")
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
@@ -964,6 +977,7 @@ def _boot():
     thread watches both siblings for the life of the door — and only shouts."""
     threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
     telemetry.start()                         # sidecar states for /iris/health, every 10 s
+    threading.Thread(target=_housekeeping_loop, name="iris-housekeeping", daemon=True).start()
     # Learn the Salad rosters now, not on the first request: a burst arriving right after
     # a restart otherwise finds them empty and all of it lands on the Mac (seen 2026-10-08).
     threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
@@ -992,14 +1006,21 @@ def _boot():
 
 
 # ── lifecycle: iris start | stop | restart | status — the whole rig ─────────────
+_DOOR_MARKERS = ("iris.door", "bin/iris")     # what the door's command line contains
+
+
 def _door_log_path() -> str:
+    """server.log_file; config fills in <state>/logs/iris.log when it is empty."""
     import os
-    return os.path.expanduser(str(config.get("server", "log_file") or "~/.local/state/iris/iris.log"))
+    from . import paths
+    return os.path.expanduser(str(config.get("server", "log_file") or paths.log_file("iris")))
 
 
-def _stop_port(port: int, label: str, drain_s: int) -> bool:
-    """One stop rule for the whole rig; see proc.stop_port."""
-    return proc.stop_port(port, label, drain_s)
+def _stop_port(port: int, label: str, drain_s: int, *, daemon: str | None = None,
+               markers: tuple[str, ...] = ()) -> bool:
+    """One stop rule for the whole rig; see proc.stop_port. `daemon` names the pid
+    file to use; the pid in it is confirmed before it is signalled."""
+    return proc.stop_port(port, label, drain_s, daemon=daemon, markers=markers)
 
 
 def _stop(*, door_only: bool = False) -> bool:
@@ -1011,27 +1032,67 @@ def _stop(*, door_only: bool = False) -> bool:
     # The door holds nothing: its in-flight requests are relays, and a relay to a
     # dying node can sit on a long read timeout. 5 s, then SIGKILL; the caller retries
     # the one request that died.
-    ok = _stop_port(_door_port(), "iris", 5)
+    ok = _stop_port(_door_port(), "iris", 5, daemon="iris", markers=_DOOR_MARKERS)
     if door_only:
         print("iris: --door-only — the sidecars, irisd and arke left running")
         return ok
     for sc in reversed(sidecars.SIDECARS):
         port = sc.port()
         if port is not None:
-            ok = _stop_port(port, sc.stop_label(), sc.drain_s) and ok
+            ok = _stop_port(port, sc.stop_label(), sc.drain_s, daemon=sc.daemon,
+                            markers=sc.markers()) and ok
     if _irisd_cmd() is not None:
-        ok = _stop_port(_mlx_port(), "irisd", 150) and ok
+        ok = _stop_port(_mlx_port(), "irisd", 150, daemon="irisd",
+                        markers=("irisd", "iris.server")) and ok
     else:
         print("iris: mlx.managed is false — irisd left running")
     managed = _mlx._managed_arke()
     if managed:
         # A SIGTERM'd Arke keeps answering /health while it drains, so the boot after
         # a `restart` would see "already up" and skip the spawn. Wait for the process.
-        ok = _stop_port(managed[1], "arke", 150) and ok
+        ok = _stop_port(managed[1], "arke", 150, daemon="arke", markers=("arke",)) and ok
     return ok
 
 
+class _LogOnly:
+    """stdout/stderr for a detached door: everything goes to the log file and nowhere
+    else. (A foreground door uses a tee, so the terminal still shows it.)"""
+
+    def __init__(self, stream, logfile):
+        self._stream, self._log = stream, logfile
+
+    def write(self, data):
+        self._log.write(data)
+        return len(data)
+
+    def flush(self):
+        self._log.flush()
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return self._stream.fileno()
+
+
+def _old_state_notes() -> None:
+    """Say once, at start, which files from the older layout are no longer written."""
+    import os
+    old_logs = os.path.expanduser("~/.local/state/iris")
+    old_mem = os.path.expanduser("~/.config/iris/memlog.csv")
+    new_mem = str(config.get("memlog", "path") or "")
+    if os.path.isdir(old_logs) and os.path.dirname(_door_log_path()) != old_logs:
+        print(f"  iris.boot: logs are now in {os.path.dirname(_door_log_path())}; the files in "
+              f"{old_logs} are no longer written and can be deleted", file=sys.stderr)
+    if os.path.isfile(old_mem) and os.path.expanduser(new_mem) != old_mem:
+        print(f"  iris.boot: the memory CSV is now {new_mem}; {old_mem} is no longer written "
+              f"(move it there to keep one file)", file=sys.stderr)
+
+
 def _serve() -> None:
+    """Run the door in this process until it is stopped (`iris daemon run`). With
+    IRIS_DETACHED set (by `iris daemon start`) output goes to the log file only."""
+    import atexit
     import os
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
@@ -1044,32 +1105,113 @@ def _serve() -> None:
         raise SystemExit(2)
     pid = proc.listener_pid(port)
     if pid is not None:
-        print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`",
+        print(f"iris: already running on :{port} (pid {pid}) — use `iris daemon restart`",
               file=sys.stderr)
         raise SystemExit(1)
-    # Tee BEFORE uvicorn configures logging — see server._serve for the 2026-08-14 lesson.
+    # Install the log BEFORE uvicorn configures logging: its handler binds whatever
+    # sys.stderr is when it is built, so this is what captures the access log too.
     log_path = _door_log_path()
-    max_mb = float(config.get("server", "log_max_mb") or 25)
-    keep = int(config.get("server", "log_keep") or 2)
+    max_mb = float(config.get("server", "log_max_mb") or 50)
+    keep = int(config.get("server", "log_keep") if config.get("server", "log_keep") is not None else 1)
+    detached = bool(os.environ.get("IRIS_DETACHED"))
     try:
         lf = _mlx._LogFile(log_path, int(max_mb * 1024 * 1024), keep)
-        sys.stdout = _mlx._Tee(sys.stdout, lf)
-        sys.stderr = _mlx._Tee(sys.stderr, lf)
+        wrap = _LogOnly if detached else _mlx._Tee
+        sys.stdout = wrap(sys.stdout, lf)
+        sys.stderr = wrap(sys.stderr, lf)
         import datetime as _dt
         print(f"=== iris (door) start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
               f"pid {os.getpid()} → {log_path}")
     except OSError as e:
         print(f"iris: WARNING — cannot open log {log_path} ({e}); console only",
               file=sys.stderr)
+    me = os.getpid()
+    proc.write_pid("iris", me)
+    atexit.register(proc.remove_pid, "iris", me)
+    _old_state_notes()
     print(f"Iris door serving on http://{host}:{port} → irisd {_mlx_base()}  "
           f"(config: {config.source()})")
     uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
 
 
-def _status() -> None:
+def _health_url() -> str:
+    host = str(config.get("server", "host") or "127.0.0.1")
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    return f"http://{host}:{_door_port()}/iris/health"
+
+
+def _iris_health(timeout: float = 2.0) -> dict | None:
+    """GET /iris/health on the running door: the body when it answers 200, else None."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(_health_url(), timeout=timeout) as r:
+            return json.load(r) if r.status == 200 else None
+    except Exception:                                    # noqa: BLE001 — down is an answer
+        return None
+
+
+def _door_cmd() -> list[str]:
+    """How to run this door in the foreground from another process: the `iris` script
+    beside our own interpreter (same venv), else the module."""
+    sibling = Path(sys.executable).parent / "iris"
+    if sibling.exists():
+        return [str(sibling), "daemon", "run"]
+    return [sys.executable, "-m", "iris.door", "daemon", "run"]
+
+
+def _start() -> int:
+    """`iris daemon start`: run the door detached, wait until GET /iris/health answers
+    200, return 0. Returns 1 with the end of the log when the door exits first or does
+    not answer within server.start_timeout_s. Already running and answering is 0."""
+    import os
+    import subprocess
+    port = _door_port()
+    pid = proc.listener_pid(port)
+    if pid is not None:
+        if _iris_health() is not None:
+            print(f"iris: already running on :{port} (pid {pid})")
+            return 0
+        print(f"iris: :{port} is held by pid {pid}, which does not answer /iris/health — "
+              f"use `iris daemon restart`", file=sys.stderr)
+        return 1
+    log_path = _door_log_path()
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    # The child's raw stdout and stderr are the log file itself, so anything it prints
+    # before its own log is open (an import error) is still recorded.
+    with open(log_path, "ab") as lf:
+        child = subprocess.Popen(_door_cmd(), stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                                 start_new_session=True, env=os.environ | {"IRIS_DETACHED": "1"})
+    timeout = float(config.get("server", "start_timeout_s", default=90) or 90)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        code = child.poll()
+        if code is not None:
+            print(f"iris: the door exited with code {code} before it answered. "
+                  f"Last lines of {log_path}:\n{proc.tail(log_path)}", file=sys.stderr)
+            return 1
+        if _iris_health(timeout=1.0) is not None:
+            print(f"iris: door up on :{port} (pid {child.pid}), log {log_path}")
+            return 0
+        time.sleep(0.25)
+    print(f"iris: the door (pid {child.pid}) did not answer {_health_url()} within "
+          f"{timeout:g}s; it is still running. Last lines of {log_path}:\n{proc.tail(log_path)}",
+          file=sys.stderr)
+    return 1
+
+
+def _status(as_json: bool = False) -> None:
     import json
     import urllib.request
     port = _door_port()
+    if as_json:
+        h = _iris_health(timeout=5.0)
+        if h is None:
+            print(json.dumps({"ok": False, "service": "iris", "port": port, "down": ["iris"]}))
+            raise SystemExit(1)
+        print(json.dumps(h, indent=2))
+        raise SystemExit(0 if h.get("ok") else 1)
     pid = proc.listener_pid(port)
     if pid is None:
         print(f"iris: DOWN — nothing listening on :{port}")
@@ -1108,25 +1250,40 @@ for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
                       operation_id=f"forward_{_m.lower()}", include_in_schema=False)
 
 
+_USAGE = """usage: iris daemon run                         run the door in this terminal
+       iris daemon start                       run it detached; returns when /iris/health answers
+       iris daemon stop [--door-only]          stop the door, the sidecars, irisd and a managed Arke
+       iris daemon restart [--door-only]       stop, then start detached
+       iris daemon status [--json]             what is up; --json prints GET /iris/health
+
+`iris start|stop|restart|status` are the same as `iris daemon ...`.
+--door-only stops or restarts the door alone and leaves the models and Arke running.
+The models alone: irisd start | stop | restart | status."""
+
+
 def main() -> None:
-    """THE Iris CLI (`iris`). start | stop | restart | status — the whole rig.
-    For the models alone: `irisd start | stop | restart | status`."""
+    """The `iris` command: the lifecycle of the whole rig (see _USAGE)."""
     args = sys.argv[1:]
     door_only = "--door-only" in args
-    args = [a for a in args if a != "--door-only"]
-    if args == ["start"]:
+    as_json = "--json" in args
+    args = [a for a in args if a not in ("--door-only", "--json")]
+    if args[:1] == ["daemon"]:
+        args = args[1:]
+    verb = args[0] if len(args) == 1 else None
+    if verb == "run" and not (door_only or as_json):
         _serve()
-    elif args == ["stop"]:
+    elif verb == "start" and not (door_only or as_json):
+        raise SystemExit(_start())
+    elif verb == "stop" and not as_json:
         raise SystemExit(0 if _stop(door_only=door_only) else 1)
-    elif args == ["restart"]:
+    elif verb == "restart" and not as_json:
         if not _stop(door_only=door_only):
             raise SystemExit(1)
-        _serve()
-    elif args == ["status"]:
-        _status()
+        raise SystemExit(_start())
+    elif verb == "status" and not door_only:
+        _status(as_json=as_json)
     else:
-        print("usage: iris start | stop [--door-only] | restart [--door-only] | status"
-              "   (models alone: irisd ...)", file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
         raise SystemExit(2)
 
 

@@ -92,10 +92,27 @@ def _load() -> dict:
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"
-            return merged
+            return _fill_paths(merged)
 
     base["__source__"] = str(default_path)
-    return base
+    return _fill_paths(base)
+
+
+def _fill_paths(cfg: dict) -> dict:
+    """Give the three state-file keys their default when they are empty: logs under
+    <state>/logs and the memory CSV under <state>/iris (see paths.py). They are filled
+    in here, not written in the default file, because the state directory depends on
+    the environment. A value set in a config file is used as written."""
+    from . import paths
+    for section, key, value in (("server", "log_file", paths.log_file("iris")),
+                                ("mlx", "log_file", paths.log_file("irisd")),
+                                ("memlog", "path", paths.app_state_dir("iris") / "memlog.csv")):
+        s = cfg.get(section)
+        if not isinstance(s, dict):
+            s = cfg[section] = {}
+        if not s.get(key):
+            s[key] = str(value)
+    return cfg
 
 
 def source() -> str | None:

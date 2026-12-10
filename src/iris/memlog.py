@@ -234,13 +234,13 @@ def snapshot(note: str = "") -> dict:
 
 
 def _logfile() -> Path:
-    """Where the memlog CSV lives. config memlog.path, else next to the eye log."""
+    """Where the memory CSV lives: memlog.path, which defaults to
+    <state>/iris/memlog.csv (config fills the default in; see paths.py)."""
     p = config.get("memlog", "path")
     if p:
         return Path(str(p)).expanduser()
-    # default: the config dir (~/.config/iris). Set memlog.path to relocate (e.g.
-    # ~/.iris/ alongside the runtime log).
-    return Path("~/.config/iris/memlog.csv").expanduser()
+    from . import paths
+    return paths.app_state_dir("iris") / "memlog.csv"
 
 
 def _roll_on_header_change(fp: Path) -> None:

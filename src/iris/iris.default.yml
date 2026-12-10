@@ -28,12 +28,21 @@ dummy_image:  "~/.config/iris/dummy.png"
 server:
   host: "127.0.0.1"
   port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5.
-  # `iris start` always tees stdout and stderr here, however it was launched. Every line
+  # The door always writes its output to this file, however it was launched. Every line
   # is flushed on write: if the OS kills Iris for memory (SIGKILL), a buffered line would
   # be lost exactly when it is the only record of the death.
-  log_file:   "~/.local/state/iris/iris.log"
-  log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
-  log_keep:   2     # rotations kept. Worst case on disk = max_mb * (keep + 1)
+  # Empty = <state>/logs/iris.log, where <state> is $SUBTEXTURE_STATE_DIR, else
+  # $XDG_STATE_HOME/subtexture, else ~/.local/state/subtexture. Every other process logs
+  # beside it (irisd.log, iris-gliner.log, ...), and pid files are in <state>/run/.
+  log_file:   ""
+  # Every log (door, irisd, each sidecar) is capped at this size with log_keep old files.
+  log_max_mb: 50    # rotate at this size; iris.log → iris.log.1, the previous .1 dropped
+  log_keep:   1     # old files kept. Worst case on disk per log = max_mb * (keep + 1)
+  # macOS notification when irisd or a managed Arke goes down or comes back. The log
+  # banner and /health are not affected. false = no notification.
+  notify: true
+  # How long `iris daemon start` waits for the door to answer GET /iris/health.
+  start_timeout_s: 90
 
 # --- models: what the model process holds resident ---
 # load_at_boot false = serve the routes but load nothing, for when another local model
@@ -49,7 +58,7 @@ models:
 mlx:
   host: "127.0.0.1"
   port: 1218
-  log_file: "~/.local/state/iris/irisd.log"
+  log_file: ""        # empty = <state>/logs/irisd.log (see server.log_file)
   # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
   # takes it down. false = irisd has its own lifecycle and the door only forwards.
   managed: true
@@ -74,7 +83,7 @@ timeout:      180     # per-call subprocess timeout (seconds)
 # (?append=true&note=<tag> also writes a row). interval_s: 0 disables.
 memlog:
   interval_s: 300
-  path: "~/.config/iris/memlog.csv"
+  path: ""            # empty = <state>/iris/memlog.csv (see server.log_file for <state>)
   # gpu_regions: a proxy for the number of live Metal buffers. Metal caps buffer objects
   # by count (mx.device_info()["resource_limit"]), and a leak of many small buffers hits
   # that cap while byte counters still read near zero. MLX has no buffer counter, so this
@@ -225,7 +234,7 @@ vlm:
 # ── video_embed: one recall vector per video (iris/video_embed.py) ──────
 # Relayed at POST /percept/video-embed. Qwen3-VL-Embedding-2B 8-bit (the model /embed
 # uses), so video vectors share the image/text index. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log ~/.local/state/iris/video_embed.log. About
+# `iris start` and stopped by `iris stop`; log <state>/logs/iris-video-embed.log. About
 # 5.6 GB resident after a few clips; 4-11 s per clip. Frame defaults are Qwen's own.
 video_embed:
   enabled: false
@@ -241,7 +250,7 @@ video_embed:
 # /percept/featureprint. A process of its own that keeps one small Swift program
 # running (compiled from iris/apple_vision.swift on first start; needs swiftc and
 # macOS 15+). Raised by `iris start`, stopped by `iris stop`; log
-# ~/.local/state/iris/apple_vision.log. No model files: the models ship with macOS.
+# <state>/logs/iris-apple-vision.log. No model files: the models ship with macOS.
 apple_vision:
   enabled: false
   url: "http://127.0.0.1:1224"
@@ -253,7 +262,7 @@ apple_vision:
 # batch_extract_long on extract_model (texts, schemas, optional threshold,
 # include_confidence, include_spans, batch_size, chunk_size, chunk_overlap). PyTorch on
 # the CPU, so it leaves the GPU to the caption server. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log ~/.local/state/iris/gliner.log. Needs the
+# `iris start` and stopped by `iris stop`; log <state>/logs/iris-gliner.log. Needs the
 # `gliner` extra. About 1.9 GB of weights, 4.5 GB peak, 32 short texts in about 2.3 s.
 gliner:
   enabled: false

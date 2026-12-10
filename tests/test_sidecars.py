@@ -30,7 +30,7 @@ def test_nothing_is_started_or_stopped_when_every_sidecar_is_disabled(monkeypatc
     assert spawned == []
     assert "vlm.local disabled — no llama-server to raise" in capsys.readouterr().err
     stopped = []
-    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append(label) or True)
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append(label) or True)
     monkeypatch.setattr(door, "_irisd_cmd", lambda: None)
     assert door._stop() is True
     assert stopped == ["iris"]
@@ -39,10 +39,10 @@ def test_nothing_is_started_or_stopped_when_every_sidecar_is_disabled(monkeypatc
 def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, tmp_path):
     from iris import door, proc, sidecars
     _enable(monkeypatch, "vlm.local", "vlm.jev", "video_embed", "apple_vision", "gliner")
-    monkeypatch.setattr(sidecars, "log_dir", lambda: str(tmp_path))
     monkeypatch.setattr(proc, "listener_pid", lambda port: None)
     spawned = []
-    monkeypatch.setattr(sidecars.subprocess, "Popen", lambda cmd, **k: spawned.append(cmd))
+    monkeypatch.setattr(sidecars.subprocess, "Popen",
+                        lambda cmd, **k: spawned.append(cmd) or type("P", (), {"pid": 4321})())
     for sc in sidecars.SIDECARS:
         sidecars.ensure(sc)
     assert spawned == [[sys.executable, "-m", "iris.vlm_local"],
@@ -51,10 +51,12 @@ def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, 
                        [sys.executable, "-m", "iris.video_embed"],
                        [sys.executable, "-m", "iris.apple_vision"],
                        [sys.executable, "-m", "iris.gliner"]]
-    assert (tmp_path / "vlm_jev.log").exists() and (tmp_path / "gliner.log").exists()
+    from iris import paths
+    assert paths.log_file("iris-vlm-jev").exists() and paths.log_file("iris-gliner").exists()
+    assert paths.pid_file("iris-vlm-jev-llama").read_text().strip() == "4321"
 
     stopped = []
-    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append((port, label, drain)) or True)
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append((port, label, drain)) or True)
     monkeypatch.setattr(door, "_irisd_cmd", lambda: None)
     assert door._stop() is True
     assert stopped == [(1215, "iris", 5),
@@ -71,7 +73,6 @@ def test_a_listening_sidecar_is_left_alone_and_an_unset_path_is_reported(monkeyp
     real = config.get
     monkeypatch.setattr(config, "get", lambda *k, default=None: (
         real(*k, default=default) | {"enabled": True} if k in (("gliner",), ("vlm", "local")) else real(*k, default=default)))
-    monkeypatch.setattr(sidecars, "log_dir", lambda: str(tmp_path))
     monkeypatch.setattr(proc, "listener_pid", lambda port: 4242)
     spawned = []
     monkeypatch.setattr(sidecars.subprocess, "Popen", lambda cmd, **k: spawned.append(cmd))
