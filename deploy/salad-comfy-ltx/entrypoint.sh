@@ -2,7 +2,7 @@
 # salad-comfy-ltx entrypoint — hardware guard, tailnet join, nginx, models, ComfyUI.
 #
 # Reached over the tailnet only (tag:ltx), like the forge, percept and vlm nodes: no
-# public gateway and no password (goodlux, 2026-11-09). COMFY_API_AUTH puts Basic auth
+# public gateway and no password. COMFY_API_AUTH puts Basic auth
 # back in front for a group that does have a public gateway; without it, a tailnet key
 # is required so the interface is never open to the internet.
 #
@@ -12,7 +12,7 @@
 #   HF_TOKEN          Hugging Face token of an account that accepted the LTX-2.5 licence (required)
 #   MIN_VRAM_MIB      default 30000 (RTX 5090 32 GB guard)
 #   MIN_DRIVER        default 580 (torch cu130's floor)
-#   TRANSFORMER       int8 (default, the file clxbox runs) or nvfp4 (Blackwell-only 4-bit file)
+#   TRANSFORMER       int8 (default) or nvfp4 (Blackwell-only 4-bit file)
 #   PROMPT_ENHANCER   1 (default) fetches Gemma 4 E2B for the template's prompt_enhance switch
 #   TS_TAG            default tag:ltx
 #   TS_DEBUG_MTU      1150 on Salad (prevents WireGuard packet drop)
@@ -104,7 +104,7 @@ case "${TRANSFORMER:-int8}" in
     nvfp4) TF=ltx-2.5-22b-distilled-transformer-nvfp4.safetensors;              TF_SIZE=18721548408 ;;
     *) echo "FATAL: TRANSFORMER must be int8 or nvfp4, not ${TRANSFORMER}"; exit 1 ;;
 esac
-# dest|url|bytes — sizes as published on Hugging Face and verified on clxbox, 2026-11-08
+# dest|url|bytes — sizes as published on Hugging Face and checked after download
 FILES=(
   "diffusion_models/$TF|$LTX/diffusion_models/$TF|$TF_SIZE"
   "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors|$LTX/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors|15372969374"
@@ -131,7 +131,7 @@ for spec in "${FILES[@]}"; do
 done
 echo "models complete in $(( $(date +%s) - t0 )) s"
 
-# ── 5. ComfyUI, with clxbox's flags ──────────────────────────────────────────
+# ── 5. ComfyUI ───────────────────────────────────────────────────────────────
 EXTRA_ARGS=()
 if [ -n "${COMFY_EXTRA_ARGS:-}" ]; then eval "EXTRA_ARGS=($COMFY_EXTRA_ARGS)"; fi
 echo "launching ComfyUI on 127.0.0.1:8188 (transformer ${TRANSFORMER:-int8})"

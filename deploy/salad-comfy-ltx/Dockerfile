@@ -1,10 +1,8 @@
 # salad-comfy-ltx — ComfyUI with LTX-2.5 (Lightricks' 22B video-and-audio model) for an
-# RTX 5090 on Salad, used ad hoc for video while clxbox's 4090 stays on image renders
-# (goodlux, 2026-11-08).
+# RTX 5090 on Salad, for video on demand.
 #
-# Same ComfyUI commit, torch build and flags as the clxbox install that was measured on
-# 2026-11-08 (v0.44.0 at bdb0816a, torch 2.14.1+cu130, Python 3.12), so the 5090 numbers
-# compare against the 4090's. gcc and the Python headers are there because Triton (used by
+# Pinned to one measured combination (ComfyUI v0.44.0 at bdb0816a, torch 2.14.1+cu130,
+# Python 3.12), so timings on different cards compare. gcc and the Python headers are there because Triton (used by
 # comfy-kitchen) compiles small launchers on first use; without them the first clip fails
 # with "Failed to find C compiler" (comfy-ltx-v1.0 on a Salad 5090, 2026-11-09).
 # torch cu130 needs an NVIDIA driver 580 or newer; the entrypoint rejects an older host
@@ -60,7 +58,7 @@ RUN curl --version >/dev/null \
     && python main.py --help | grep -q -- --disable-comfy-compiler \
     && echo "image self-check: curl, gcc, nginx, tailscale, htpasswd, torch and ComfyUI all run"
 
-# 2026-11-21 goodlux: POST /delete_file, so callers can remove the files they uploaded and rendered
+# POST /delete_file, so callers can remove the files they uploaded and rendered
 COPY delete_file /app/ComfyUI/custom_nodes/delete_file
 COPY nginx.conf /etc/nginx/comfy.conf
 COPY entrypoint.sh /entrypoint.sh

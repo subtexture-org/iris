@@ -69,9 +69,8 @@ _PROVENANCE = {
 }
 EMBED_INSTRUCTION = "Represent the user's input."
 # The model's own documented limit (Qwen/Qwen3-VL-Embedding-2B: "Context Length: 32k").
-# This was 8192 from the first build on 2026-09-05 — a number nobody chose on evidence,
-# a quarter of what the model takes, and it truncated silently so a long text came back
-# as a vector for its first quarter with nothing said (goodlux caught it, 2026-09-20).
+# This was once 8192, a quarter of what the model takes, and it truncated silently so a long text came back
+# as a vector for its first quarter with nothing said.
 # Anything longer than this is still cut, so the server now says so in its answer.
 EMBED_MAX_LENGTH = int(os.environ.get("EMBED_MAX_LENGTH", "32768"))
 # mlx_embeddings.models.qwen3_vl.processor: IMAGE_FACTOR = 32; these ride the image

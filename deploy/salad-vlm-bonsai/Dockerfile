@@ -1,9 +1,8 @@
 # salad-vlm-bonsai — Ternary Bonsai 2 27B (PrismML's 1.75-bit Qwen3.8-27B, 7.0 GB with the
 # MTP head) on the PrismML llama.cpp fork, for a 12 GB RTX 3060 on Salad.
 #
-# Why (goodlux, 2026-09-22): the same 27B that runs on the 5090 as a 22 GB Q6_K, packed
-# ternary into 6 GB, fits the most common 12 GB card at a fifth of the hourly price.
-# Exploratory — not a replacement for the Q6_K image until measured against it.
+# Why: a 27B model that needs a 32 GB card as a 22 GB Q6_K file, packed ternary into
+# 6 GB, fits the most common 12 GB card at a fifth of the hourly price.
 #
 # Stock llama.cpp cannot read PTQ1_0 files. The binaries here are sudoingX's prebuilt
 # bundle of the fork's `bonsai2` branch (PrismML-Eng/llama.cpp at 9a9394a plus pull

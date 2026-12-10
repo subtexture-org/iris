@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Deploy the salad-comfy-ltx container group on SaladCloud — ComfyUI + LTX-2.5 on one
-# RTX 5090 or RTX 4090 (GPU=4090, goodlux 2026-11-15: the 5090 rendered a clip only
-# ~15% faster, costs ~37% more, and the 4090 matches clxbox).
+# RTX 5090 or RTX 4090 (GPU=4090: the 5090 rendered a clip only ~15% faster and costs
+# ~37% more).
 #
 # Reached over the tailnet only, as ltx-<machine id> tagged tag:ltx, like the forge,
-# percept and vlm groups: no Salad gateway, so no public address and no password
-# (goodlux, 2026-11-09). comfy-ltx-a had a gateway; a gateway cannot be removed from a
-# group, so it was replaced rather than patched.
+# percept and vlm groups: no Salad gateway, so no public address and no password. A
+# gateway cannot be removed from a group once it has one; create a new group instead.
 #
 # No startup or liveness probe: the models (~46 GB) download after the container starts,
 # and on a slow host that can outrun Salad's 60-minute probe ceiling. If ComfyUI dies the
@@ -14,25 +13,25 @@
 #
 # Environment variables:
 #   SALAD_API_KEY      Salad organization API key (required)
+#   SALAD_ORG          Salad organization name (required)
+#   SALAD_PROJECT      Salad project name (required)
+#   DOCKERHUB_USER     registry account that can pull IMAGE (required)
 #   DOCKERHUB_TOKEN    read token for the private image (required)
 #   HF_TOKEN           Hugging Face token that accepted the LTX-2.5 licence (required)
 #   TS_AUTHKEY         tailnet key tagged tag:ltx (required)
-#   GROUP_NAME         default comfy-ltx-b (deleted names stay reserved: roll the letter)
-#   IMAGE              default docker.io/goodlux/salad-forge:comfy-ltx-v1.3
+#   GROUP_NAME         container group name (required; deleted names stay reserved)
+#   IMAGE              the image built from this folder, e.g. docker.io/<account>/<repo>:<tag> (required)
 #   TRANSFORMER        int8 (default) or nvfp4
-#   MEMORY_MB          default 61440 — Salad's ceiling is 60 GB; clxbox has 62 GB and
-#                      that is what capped clip length there (2026-11-08)
+#   MEMORY_MB          default 61440 — Salad's ceiling is 60 GB; system memory is what
+#                      caps clip length
 #   PRIORITY           default low
 #   GPU                5090 (default) or 4090 — picks the Salad class and the VRAM guard
-#   COMFY_EXTRA_ARGS   default "--reserve-vram 2 --cache-ram 20" (what comfy-ltx-b runs)
+#   COMFY_EXTRA_ARGS   default "--reserve-vram 2 --cache-ram 20" 
 
 set -euo pipefail
 : "${SALAD_API_KEY:?}"; : "${DOCKERHUB_TOKEN:?}"; : "${HF_TOKEN:?}"; : "${TS_AUTHKEY:?}"
-SALAD_ORG="${SALAD_ORG:-repolex-ai}"
-SALAD_PROJECT="${SALAD_PROJECT:-m3rc-magic}"
-DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
-GROUP_NAME="${GROUP_NAME:-comfy-ltx-b}"
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:comfy-ltx-v1.3}"
+: "${SALAD_ORG:?}"; : "${SALAD_PROJECT:?}"; : "${DOCKERHUB_USER:?}"
+: "${GROUP_NAME:?}"; : "${IMAGE:?}"
 TRANSFORMER="${TRANSFORMER:-int8}"
 MEMORY_MB="${MEMORY_MB:-61440}"
 PRIORITY="${PRIORITY:-low}"

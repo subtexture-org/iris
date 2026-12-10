@@ -7,10 +7,10 @@
 #   - merge-patch REPLACES environment_variables wholesale — resend all four keys
 #   - TS_DEBUG_MTU=1150 or every response past one packet vanishes
 #
-#   SALAD_API_KEY=<key> SALAD_ORG=repolex-ai SALAD_PROJECT=m3rc-magic \
-#   DOCKERHUB_USER=goodlux DOCKERHUB_TOKEN=<read-only token> \
+#   SALAD_API_KEY=<key> SALAD_ORG=<org> SALAD_PROJECT=<project> \
+#   DOCKERHUB_USER=<registry account> DOCKERHUB_TOKEN=<read-only token> \
 #   TS_AUTHKEY=<tag:percept key> PERCEPT_API_AUTH=iris:<secret> \
-#   GROUP_NAME=percept IMAGE=docker.io/goodlux/salad-forge:percept-v1.3 \
+#   GROUP_NAME=percept IMAGE=docker.io/<account>/<repo>:<tag> \
 #   REPLICAS=3 ./deploy-salad.sh
 set -euo pipefail
 
@@ -102,7 +102,7 @@ for i in $(seq 1 30); do
 done
 echo
 echo "created — no gateway; watch \`tailscale status\` for percept-* peers, and the door's /health .percept"
-# gpu_classes (org repolex-ai, 2026-09-04), low-priority $/hr:
+# gpu_classes, low-priority $/hr when this was written:
 #   f51baccc-dc95-40fb-a5d1-6d0ee0db31d2 = RTX 3060 12GB       $0.053  the ONLY class in use
 #   65247de0-746f-45c6-8537-650ba613966a = RTX 3080 Ti 12GB    $0.12   not used — same job, 2.3x the price
 #   0798d5aa-2d17-42ee-81b8-ea92e3bc088e = RTX 4070 12GB       $0.12   not used

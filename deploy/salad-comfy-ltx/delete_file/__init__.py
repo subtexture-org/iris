@@ -1,7 +1,7 @@
 """delete_file — one extra ComfyUI route: delete one file from the input or output folder.
 
 ComfyUI has no delete of its own, so uploaded start images and finished videos pile up
-until the disk fills (goodlux, 2026-11-21). This adds exactly one route and no nodes:
+until the disk fills. This adds exactly one route and no nodes:
 
     POST /delete_file   {"filename": str, "subfolder": str (optional), "type": "input" | "output"}
 

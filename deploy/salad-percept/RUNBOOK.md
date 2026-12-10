@@ -61,7 +61,7 @@ so the vectors land in the Pool's existing space — do not "improve" it.
    heredoc — `crane auth login --password-stdin` through the PTY proxy mangles the
    token (401 "incorrect username or password" with a token that works from the Mac).
    Log to `/proc/1/fd/1` as well as a file.
-6. Tag: `goodlux/salad-forge:percept-v1.1` — a second tag in the one private repo the
+6. Tag: `<account>/<repo>:percept-v1.1` — a second tag in the one private repo the
    free plan allows (tags are unlimited; repos are not).
 7. **Two pythons.** The runpod base has `/usr/bin/python3` and `/usr/local/bin/python`
    (the one with torch). A bare `pip` in a build step installed everything on the
@@ -82,9 +82,9 @@ layer from the Mac, at the path the image expects (`/app/percept/app.py`,
 
     mkdir -p stage/app/percept && cp app.py stage/app/percept/ && chmod 644 stage/app/percept/app.py
     (cd stage && tar --format=ustar --uid 0 --gid 0 -cf ../layer.tar app)
-    crane auth login index.docker.io -u goodlux --password-stdin < ~/.config/arke/dockerhub-push.token
-    crane append -b docker.io/goodlux/salad-forge:percept-v1.4 -f layer.tar -t docker.io/goodlux/salad-forge:percept-v1.5
-    crane config docker.io/goodlux/salad-forge:percept-v1.5 | jq .config.Entrypoint   # ["/entrypoint.sh"]
+    crane auth login index.docker.io -u "$DOCKERHUB_USER" --password-stdin < "$DOCKERHUB_PUSH_TOKEN_FILE"
+    crane append -b "$BASE_IMAGE" -f layer.tar -t "$NEW_IMAGE"
+    crane config "$NEW_IMAGE" | jq .config.Entrypoint   # ["/entrypoint.sh"]
 
 `crane append` keeps the base image's config (entrypoint, env) and pushes only the
 new layer. v1.4 and v1.5 (2026-09-05) were built this way. Verify the result LIVE
@@ -95,8 +95,8 @@ answer (and that /see_pose is a 404), then delete the old.
 ## Deploy
 
 `deploy-salad.sh` — 12 GB classes only (3060 12GB is the workhorse), low priority,
-env `TS_AUTHKEY` (tag:percept key, `~/.config/arke/ts-authkey-percept`),
-`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (`~/.config/arke/percept-api-auth`),
+env `TS_AUTHKEY` (a tailnet key tagged tag:percept),
+`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (user:pass, the same value as `percept.api_auth` in the Iris config),
 `TS_DEBUG_MTU=1150`. Tailscale side: `tag:percept` in tagOwners and a grant
 `autogroup:member → tag:percept tcp:8000`; nothing grants `src: tag:percept`.
 

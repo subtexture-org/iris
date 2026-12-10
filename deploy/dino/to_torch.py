@@ -1,5 +1,5 @@
 """Copy the vit/h+ weights out of the ONNX export into a PyTorch (transformers DINOv3ViTModel)
-folder, for chora's graphics chip. Meta's own repo is gated and our token has no access.
+folder, for an Apple graphics chip (DINO_BACKEND=torch-mps). Meta's own repo is gated.
 
     .venv/bin/python to_torch.py models/vith16plus models/vith16plus-torch
 
@@ -7,7 +7,7 @@ Needs `pip install -r requirements-mps.txt` first. The ONNX file names most weig
 PyTorch ones. The 7 matrices of each of the 32 layers are unnamed, stored transposed, and
 appear in the order q, k, v, o, gate, up, down. The export adds no bias after q and v, so
 those biases are zero here too: this copy computes exactly what the ONNX file computes.
-Checked 2026-11-25 on 4 picture shapes: cosine 1.0000000 against katoptron's ONNX vectors,
+Checked on 4 picture shapes: cosine 1.0000000 against the ONNX Runtime vectors,
 largest difference 5e-7.
 """
 import collections

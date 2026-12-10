@@ -4,33 +4,31 @@
 #
 # Environment variables:
 #   SALAD_API_KEY      Salad organization API key (required)
-#   SALAD_ORG          Default: repolex-ai
-#   SALAD_PROJECT      Default: m3rc-magic
-#   DOCKERHUB_USER     Default: goodlux
+#   SALAD_ORG          Salad organization name (required)
+#   SALAD_PROJECT      Salad project name (required)
+#   DOCKERHUB_USER     registry account that can pull IMAGE (required)
 #   DOCKERHUB_TOKEN    Read-only token for container registry (required)
 #   TS_AUTHKEY         Tailnet auth key with tag:vlm (required)
 #   VLM_API_AUTH       user:pass for node Basic auth (required)
-#   GROUP_NAME         Default: bonsai-a
+#   GROUP_NAME         container group name (required)
 #   MEMORY_MB          Default: 16384
-#   IMAGE              Default: docker.io/goodlux/salad-forge:bonsai-v1.1
+#   IMAGE              the image built from this folder, e.g. docker.io/<account>/<repo>:<tag> (required)
 #   REPLICAS           Default: 1
-#   PRIORITY           Default: low   ($0.053/h on the 3060 12 GB class, 2026-09-22)
+#   PRIORITY           Default: low   (about $0.05/h on the 3060 12 GB class)
 
 set -euo pipefail
 
 : "${SALAD_API_KEY:?}"
-SALAD_ORG="${SALAD_ORG:-repolex-ai}"
-SALAD_PROJECT="${SALAD_PROJECT:-m3rc-magic}"
-DOCKERHUB_USER="${DOCKERHUB_USER:-goodlux}"
+: "${SALAD_ORG:?}"
+: "${SALAD_PROJECT:?}"
+: "${DOCKERHUB_USER:?}"
 : "${DOCKERHUB_TOKEN:?}"
 : "${TS_AUTHKEY:?}"
 : "${VLM_API_AUTH:?}"
 
-# Salad keeps the names of deleted groups reserved; roll to the next letter.
-GROUP_NAME="${GROUP_NAME:-bonsai-a}"
-# v1.0 shipped without libgssapi_krb5 (curl could not run); v1.1 is the first tag whose
-# tools were run INSIDE the pushed image before it left the build pod (2026-09-22).
-IMAGE="${IMAGE:-docker.io/goodlux/salad-forge:bonsai-v1.1}"
+# Salad keeps the names of deleted groups reserved, so a name cannot be reused.
+: "${GROUP_NAME:?}"
+: "${IMAGE:?}"
 REPLICAS="${REPLICAS:-1}"
 MEMORY_MB="${MEMORY_MB:-16384}"
 PRIORITY="${PRIORITY:-low}"
