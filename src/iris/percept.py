@@ -45,6 +45,7 @@ from . import config
 from .salad_heal import Healer
 
 _guard = threading.Lock()
+_refresh_lock = threading.Lock()     # held by the one thread re-reading the tailnet
 _healer = Healer("percept")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 _nodes_at = 0.0
@@ -125,14 +126,32 @@ def refresh(force: bool = False) -> None:
     """Re-read the tailnet and re-probe every tagged node, if the list is older than
     refresh_s (or force). Failures keep the last good list — a flaky `tailscale
     status` must not empty the pool mid-flight; staleness past 3 min does."""
-    global _nodes, _nodes_at
     s = spec()
     if s is None:
         return
+    if not force and not _stale(s):
+        return
+    # One refresh at a time. A refresh runs `tailscale status` and probes every node,
+    # which takes seconds; every request thread and every in-flight call's liveness
+    # poll arrives here while it runs. They use the list as it stands. Only a forced
+    # refresh waits for its turn.
+    if not _refresh_lock.acquire(blocking=force):
+        return
+    try:
+        if force or _stale(s):                    # another thread may have just finished one
+            _refresh(s)
+    finally:
+        _refresh_lock.release()
+
+
+def _stale(s: dict) -> bool:
     with _guard:
         age = time.time() - _nodes_at
-    if not force and age < float(s.get("refresh_s", 20) or 20):
-        return
+    return age >= float(s.get("refresh_s", 20) or 20)
+
+
+def _refresh(s: dict) -> None:
+    global _nodes, _nodes_at
     try:
         found = parse_peers(_status(s), tag=str(s.get("tag") or "tag:percept"),
                             port=int(s.get("port", 8000) or 8000))

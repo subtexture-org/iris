@@ -777,6 +777,23 @@ _VLM_EXAMPLE = {
 }
 
 
+_vlm_pool = None
+
+
+def _vlm_executor():
+    """Threads for /percept/vlm only. A caption can wait a long time on the local
+    server's queue, and each waiting caption holds a thread. On the loop's shared
+    default pool those threads were the same ones the nodes-mode /percept/* routes
+    use, so a slow caption server could stall segment, embed, pose and depth. Sized
+    by vlm.relay_threads; captions beyond that wait here for a thread, in order."""
+    global _vlm_pool
+    if _vlm_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        n = int(config.get("vlm", "relay_threads", default=64) or 64)
+        _vlm_pool = ThreadPoolExecutor(max_workers=max(1, n), thread_name_prefix="iris-vlm")
+    return _vlm_pool
+
+
 @app.post("/percept/vlm", tags=["percept"],
           summary="Forward a chat-completions request to Bonsai 2 27B (Mac first, then Salad) unchanged",
           openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
@@ -792,7 +809,8 @@ async def percept_vlm(request: Request):
     from . import phala, vlm
     body = await request.body()
     try:
-        status, content, ctype, hdrs = await asyncio.to_thread(vlm.forward, body)
+        status, content, ctype, hdrs = await asyncio.get_running_loop().run_in_executor(
+            _vlm_executor(), vlm.forward, body)
     except (vlm.VLMUnavailableError, phala.PhalaError) as e:
         unavail = "phala" if isinstance(e, phala.PhalaError) else "vlm"
         reason = getattr(e, "reason", "backend_down")

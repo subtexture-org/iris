@@ -180,7 +180,8 @@ vlm:
   # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "<path to the Salad API key>"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
   #   80% of its health checks for 15 min (salad_heal.py); unset = never
-  max_in_flight: 2                            # slots per node (its -np): a weight for picking the least busy, never a refusal
+  max_in_flight: 2                            # slots per node (its -np): a node never holds more calls than this while the local server runs
+  relay_threads: 64                           # door threads for /percept/vlm; captions past this wait in the door for a thread
   fallback_to_phala: true
   # local: this Mac's own caption server (src/iris/vlm_local.py: PrismML's llama-server
   # on Metal serving Bonsai 2 27B, the same model as deploy/salad-vlm-bonsai). `iris start`
@@ -207,6 +208,8 @@ vlm:
     min_p: 0.05
     repeat_penalty: 1.05
     max_in_flight: 4                          # relay side: match `parallel` (a weight, never a refusal)
+    # Longest wait for this server's answer, time in its queue included. Past it the
+    # caption is sent to the next backend. 0 = wait without limit.
     timeout_s: 300
   # Bonsai-JEV (iris/vlm_jev.py): calibrated yes/no, 0-5 and choice decisions, relayed at
   # /percept/vlm-jev. A second llama-server on vlm.local's model and mmproj files (macOS

@@ -383,3 +383,146 @@ def test_one_version_everywhere():
     from iris import door
     assert iris.__version__ == "0.3.0"
     assert door.app.version == iris.__version__
+
+
+def test_a_node_never_holds_more_than_its_slots_under_concurrent_callers(monkeypatch):
+    """The slot check and the increment are one step. Sixteen callers that all saw the
+    node with a free slot must not all land on it: at most max_in_flight run there."""
+    import threading
+    from iris import vlm
+    monkeypatch.setattr(vlm, "_inflight", {})
+    monkeypatch.setattr(vlm, "_node_alive", lambda name: True)
+    gate, lock = threading.Event(), threading.Lock()
+    running, peak, results = [0], [0], []
+
+    class R:
+        status_code, content, headers = 200, b"{}", {}
+
+    def slow_post(url, alive, **kw):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        gate.wait(5)
+        with lock:
+            running[0] -= 1
+        return R()
+    monkeypatch.setattr(vlm, "watched_post", slow_post)
+
+    def call():
+        results.append(vlm._try_nodes([("n1", "http://n1:8000")], b"{}", None, 5.0, slots=2))
+    threads = [threading.Thread(target=call) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for _ in range(200):                                    # until the 14 refused have returned
+        if len(results) >= 14:
+            break
+        threading.Event().wait(0.01)
+    assert vlm._inflight["n1"] == 2
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert peak[0] == 2
+    assert sum(r is not None for r in results) == 2 and len(results) == 16
+    assert vlm._inflight["n1"] == 0
+    # with no limit (the local server is down), a full node still takes the call
+    monkeypatch.setitem(vlm._inflight, "n1", 2)
+    gate.set()
+    assert vlm._try_nodes([("n1", "http://n1:8000")], b"{}", None, 5.0, slots=None) is not None
+
+
+def test_overflow_past_a_full_node_still_goes_to_the_local_server(monkeypatch):
+    """A node listed as free whose last slot is taken before this call reserves it is
+    skipped, and the caption goes on to the next backend in order: the local server."""
+    import httpx
+    from iris import vlm
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec(max_in_flight=4))
+    monkeypatch.setattr(vlm, "spec", lambda: _vlm_spec(max_in_flight=2))
+    monkeypatch.setitem(vlm._local, "in_flight", 4)          # local is the fuller one: node first
+    monkeypatch.setattr(vlm, "_candidate_nodes", lambda slots: [(1, "n1", "http://n1:8000")])
+    monkeypatch.setattr(vlm, "_inflight", {"n1": 2})         # ...but its slots filled meanwhile
+    monkeypatch.setattr(vlm, "watched_post", lambda *a, **k: pytest.fail("the full node was used"))
+    posted = []
+
+    class R:
+        status_code, content, headers = 200, b'{"from":"local"}', {}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append(url) or R())
+    status, content, _, _ = vlm.forward(b"{}")
+    assert content == b'{"from":"local"}' and posted == ["http://127.0.0.1:1219/v1/chat/completions"]
+    assert vlm._inflight["n1"] == 2
+
+
+def test_local_read_timeout_comes_from_config(monkeypatch):
+    import httpx
+    from iris import vlm
+    seen = []
+
+    class R:
+        status_code, content, headers = 200, b"{}", {}
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: seen.append(kw["timeout"]) or R())
+    assert vlm._try_local(_local_spec(timeout_s=45), b"{}") is not None
+    assert seen[-1].read == 45 and seen[-1].connect == 1.0
+    assert vlm._try_local(_local_spec(timeout_s=0), b"{}") is not None
+    assert seen[-1].read is None                             # 0 = wait without limit
+    from iris import config
+    assert config.get("vlm", "local", "timeout_s") == 300    # the shipped value
+
+
+def test_a_local_read_timeout_moves_on_to_the_next_backend(monkeypatch):
+    import httpx
+    from iris import vlm, phala
+    monkeypatch.setattr(vlm, "local_spec", lambda: _local_spec())
+    monkeypatch.setattr(vlm, "spec", lambda: None)
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: (_ for _ in ()).throw(httpx.ReadTimeout("t")))
+    monkeypatch.setattr(phala, "spec", lambda: {"enabled": True})
+    monkeypatch.setattr(phala, "forward", lambda body: (200, b'{"ok":1}', "application/json"))
+    assert vlm.forward(b"{}")[1] == b'{"ok":1}'
+    assert vlm._local["in_flight"] == 0
+
+
+@pytest.mark.parametrize("modname", ["vlm", "percept"])
+def test_concurrent_callers_share_one_refresh(monkeypatch, modname):
+    """A stale roster with many callers: one thread reads the tailnet, the rest use the
+    list as it stands and return at once."""
+    import importlib
+    import threading
+    mod = importlib.import_module(f"iris.{modname}")
+    monkeypatch.setattr(mod, "_nodes", {})
+    monkeypatch.setattr(mod, "_nodes_at", 0.0)
+    monkeypatch.setattr(mod, "spec", lambda: {"enabled": True, "tag": "tag:x", "port": 8000, "refresh_s": 20})
+    calls, started, release = [], threading.Event(), threading.Event()
+
+    def slow_status(s):
+        calls.append(1)
+        started.set()
+        release.wait(5)
+        return {"Peer": {}}
+    monkeypatch.setattr(mod, "_status", slow_status)
+    first = threading.Thread(target=mod.refresh)
+    first.start()
+    assert started.wait(5)
+    others = [threading.Thread(target=mod.refresh) for _ in range(20)]
+    for t in others:
+        t.start()
+    for t in others:
+        t.join(2)
+        assert not t.is_alive()                              # none of them waited on the tailnet
+    release.set()
+    first.join(5)
+    assert len(calls) == 1
+    mod.refresh()                                            # fresh now: no second read
+    assert len(calls) == 1
+
+
+def test_percept_vlm_runs_on_its_own_threads(monkeypatch):
+    """/percept/vlm must not use the loop's default thread pool, which the nodes-mode
+    /percept/* routes share: a slow caption server would stall them."""
+    import threading
+    from fastapi.testclient import TestClient
+    from iris import door, vlm
+    monkeypatch.setattr(door, "_vlm_pool", None)
+    names = []
+    monkeypatch.setattr(vlm, "forward", lambda body: (
+        names.append(threading.current_thread().name) or (200, b"{}", "application/json", {})))
+    r = TestClient(door.app).post("/percept/vlm", content=b"{}")
+    assert r.status_code == 200
+    assert names and names[0].startswith("iris-vlm")
