@@ -422,6 +422,21 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
     )
 
 
+def _unconfigured(capability: str, key: str, detail: str) -> JSONResponse:
+    """503 for a capability this install has not turned on. The body says so in a form
+    a program can act on: `error` is "capability_unconfigured", `capability` names it
+    and `hint` names the config key to set. The older fields (`unavailable`, `reason`,
+    `scope`, `detail`) and Retry-After are still there for callers that read them."""
+    from . import paths
+    where = str(paths.config_dir() / "iris" / "config.toml").replace(str(Path.home()), "~", 1)
+    r = _unavailable(503, detail)
+    body = {"error": "capability_unconfigured", "capability": capability,
+            "hint": f"set {key} in {where}"}
+    import json
+    return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                        content=body | json.loads(r.body))
+
+
 def _node_form(props: dict, required: list[str]) -> dict:
     """OpenAPI for a route that relays a multipart body verbatim.
 
@@ -458,11 +473,13 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
     from . import percept
     m = percept.mode()
     if m == "off":
-        return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
+        return _unconfigured(gaze, "percept.enabled = true",
+                             "percept is disabled in iris.yml (percept.enabled)")
     if m == "local":
         if gaze not in _LOCAL_PERCEPT:
-            return _unavailable(503, f"no local {gaze} model; percept.mode is local "
-                                     f"(set it to nodes to use remote percept nodes)")
+            return _unconfigured(gaze, 'percept.mode = "nodes"',
+                                 f"no local {gaze} model; percept.mode is local "
+                                 f"(set it to nodes to use remote percept nodes)")
         return await _forward(_LOCAL_PERCEPT[gaze], request)
     body = await request.body()
     ctype = request.headers.get("content-type", "application/octet-stream")
@@ -570,7 +587,8 @@ async def percept_vlm_jev(request: Request):
     from . import vlm_jev
     s = vlm_jev.settings()
     if not s["enabled"]:
-        return _unavailable(503, "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
+        return _unconfigured("vlm.jev", "vlm.jev.enabled = true (and vlm.jev.dir)",
+                             "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
     url = f"http://{s['host']}:{s['port']}/v1/decide"
     return await _relay(url, request, label="vlm-jev", timeout=600, default_ctype="application/json")
 
@@ -608,7 +626,8 @@ async def percept_video_embed(request: Request):
     from . import video_embed
     s = video_embed.settings()
     if not s["enabled"]:
-        return _unavailable(503, "video-embed is disabled in iris.yml (video_embed.enabled)")
+        return _unconfigured("video_embed", "video_embed.enabled = true",
+                             "video-embed is disabled in iris.yml (video_embed.enabled)")
     url = f"http://{s['host']}:{s['port']}/embed"
     return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
 
@@ -621,7 +640,8 @@ async def _apple_vision(route: str, request: Request):
     from . import apple_vision
     s = apple_vision.settings()
     if not s["enabled"]:
-        return _unavailable(503, "apple-vision is disabled in iris.yml (apple_vision.enabled)")
+        return _unconfigured("apple_vision", "apple_vision.enabled = true",
+                             "apple-vision is disabled in iris.yml (apple_vision.enabled)")
     url = f"http://{s['host']}:{s['port']}/{route}"
     return await _relay(url, request, label="apple-vision", timeout=120, default_ctype="", stream=True)
 
@@ -712,7 +732,8 @@ async def gliner2_decide(request: Request):
     from . import gliner
     s = gliner.settings()
     if not s["enabled"]:
-        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/classify"
     return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
@@ -766,7 +787,8 @@ async def gliner2_extract(request: Request):
     from . import gliner
     s = gliner.settings()
     if not s["enabled"]:
-        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/extract"
     return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
@@ -783,7 +805,8 @@ async def percept_face(request: Request):
     Its answer is forwarded unchanged; unreachable → 503 backend_down."""
     s = config.get("face", default=None)
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
-        return _unavailable(503, "face is disabled in iris.yml (face.enabled, face.url)")
+        return _unconfigured("face", "face.enabled = true and face.url",
+                             "face is disabled in iris.yml (face.enabled, face.url)")
     url = str(s["url"]).rstrip("/") + "/face"
     return await _relay(url, request, label="face server", timeout=float(s.get("timeout_s", 60)),
                         default_ctype="application/octet-stream")
@@ -804,7 +827,8 @@ async def percept_dino(request: Request):
     unchanged; unreachable → 503 backend_down."""
     s = config.get("dino", default=None)
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
-        return _unavailable(503, "dino is disabled in iris.yml (dino.enabled, dino.url)")
+        return _unconfigured("dino", "dino.enabled = true and dino.url",
+                             "dino is disabled in iris.yml (dino.enabled, dino.url)")
     url = str(s["url"]).rstrip("/") + "/embed"
     return await _relay(url, request, label="dino server", timeout=float(s.get("timeout_s", 60)),
                         default_ctype="application/octet-stream")
@@ -888,6 +912,12 @@ async def percept_vlm(request: Request):
     except (vlm.VLMUnavailableError, phala.PhalaError) as e:
         unavail = "phala" if isinstance(e, phala.PhalaError) else "vlm"
         reason = getattr(e, "reason", "backend_down")
+        if vlm.spec() is None and vlm.local_spec() is None and phala.spec() is None:
+            import json
+            r = _unconfigured("vlm", "vlm.local.enabled, vlm.enabled or phala.enabled",
+                              "no caption backend is configured (vlm.local, vlm, phala)")
+            return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                                content=json.loads(r.body) | {"unavailable": "vlm"})
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
                             content={"unavailable": unavail, "reason": reason, "scope": "fleet",
                                      "detail": str(e)[:300]})

@@ -225,3 +225,60 @@ def test_auth_mode_resolution(monkeypatch, env, file_text, expect):
         assert paths.auth_mode() == expect
     finally:
         f.unlink(missing_ok=True)
+
+
+def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeypatch):
+    """Every disabled route answers 503 with error capability_unconfigured, the
+    capability's name and the config key to set, and keeps the older fields."""
+    from iris import door
+    c = TestClient(door.app)
+    img = {"image": ("a.png", b"PNG", "image/png")}
+    cases = [("/percept/depth", {"files": img}, "depth", "percept.mode"),
+             ("/percept/vlm-jev", {"json": {}}, "vlm.jev", "vlm.jev.enabled"),
+             ("/percept/video-embed", {"files": {"video": ("a.mp4", b"x")}}, "video_embed", "video_embed.enabled"),
+             ("/percept/ocr", {"files": img}, "apple_vision", "apple_vision.enabled"),
+             ("/gliner2-extract", {"json": {}}, "gliner", "gliner.enabled"),
+             ("/gliner2-decide", {"json": {}}, "gliner", "gliner.enabled"),
+             ("/percept/face", {"files": img}, "face", "face.enabled"),
+             ("/percept/dino", {"files": img}, "dino", "dino.enabled"),
+             ("/percept/vlm", {"json": {}}, "vlm", "phala.enabled")]
+    for route, kw, capability, key in cases:
+        r = c.post(route, **kw)
+        body = r.json()
+        assert r.status_code == 503 and r.headers["retry-after"], route
+        assert body["error"] == "capability_unconfigured" and body["capability"] == capability, route
+        assert key in body["hint"] and "iris/config.toml" in body["hint"], route
+        assert body["reason"] == "backend_down" and body["scope"] == "fleet" and body["detail"], route
+    assert c.post("/percept/vlm", json={}).json()["unavailable"] == "vlm"
+    from iris import percept
+    monkeypatch.setattr(percept, "mode", lambda: "off")
+    body = c.post("/percept/embed", data={"text": "x"}).json()
+    assert body["error"] == "capability_unconfigured" and body["capability"] == "embed"
+    assert "percept.enabled" in body["hint"]
+
+
+def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
+    """config.example.toml loads, turns local models and percept off, leaves captions
+    to the one remote API, and health is ok with irisd up and models off."""
+    from pathlib import Path
+    from iris import config, paths
+    example = Path(__file__).resolve().parents[1] / "config.example.toml"
+    monkeypatch.setenv("IRIS_CONFIG", str(example))
+    config.reload()
+    assert str(example) in config.source()
+    assert config.get("models", "load_at_boot") is False
+    assert config.get("phala", "enabled") is True
+    assert config.get("server", "port") == 1215               # everything else: the packaged default
+    key = paths.secret_file("phala-api-key")
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("k\n")
+    key.chmod(0o600)
+    try:
+        from iris import phala
+        assert phala._api_key(phala.spec()) == "k"
+        from iris import door
+        assert door._configured_capabilities() == ["vlm"]
+        assert door._models_off() is True
+        assert door._down(True, NONE, {}) == []                # irisd up, models off: ok
+    finally:
+        key.unlink()
