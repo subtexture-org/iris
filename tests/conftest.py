@@ -114,6 +114,12 @@ def _isolated(monkeypatch):
     from iris import door, secrets
     monkeypatch.setattr(door, "_aclient", None)
     secrets._said.clear()                             # each test sees its own warnings
+    # A fresh gate, so no test sees another's cached auth mode or key list; and no
+    # test runs git-lex to mint a service token.
+    from iris import service_token, subtexture_auth
+    monkeypatch.setattr(door, "gate", subtexture_auth.Gate())
+    service_token.reset()
+    monkeypatch.setattr(service_token, "_mint", lambda: None)
     _violations.clear()
     yield
     config.reload()

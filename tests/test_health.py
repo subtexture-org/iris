@@ -214,7 +214,7 @@ def test_a_sidecar_is_up_only_when_its_model_reports_loaded(monkeypatch, status,
     ("  ", 'auth_mode = "enforced"\n', "enforced"),             # blank variable = unset
 ])
 def test_auth_mode_resolution(monkeypatch, env, file_text, expect):
-    from iris import paths
+    from iris import paths, subtexture_auth
     if env is not None:
         monkeypatch.setenv("SUBTEXTURE_AUTH_MODE", env)
     f = paths.global_config_file()
@@ -222,7 +222,7 @@ def test_auth_mode_resolution(monkeypatch, env, file_text, expect):
     try:
         if file_text is not None:
             f.write_text(file_text)
-        assert paths.auth_mode() == expect
+        assert subtexture_auth.Gate().mode() == expect
     finally:
         f.unlink(missing_ok=True)
 

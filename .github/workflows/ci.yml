@@ -41,7 +41,7 @@ jobs:
         run: |
           uv venv
           uv pip install "fastapi>=0.136,<0.138" "httpx>=0.28,<0.29" \
-                         pyyaml python-multipart pillow pytest
+                         pyyaml python-multipart pillow "cryptography>=42" pytest
 
       - name: Byte-compile source
         run: uv run --no-project python -m compileall -q src/

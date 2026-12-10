@@ -27,6 +27,7 @@ dependencies = [
     # (starlette 1.2.1 + fastapi 0.136.3 coexist with mlx-vlm 0.6.1). An older fastapi
     # pins starlette<0.51 → conflict.
     "fastapi>=0.136,<0.138",   # the HTTP front
+    "cryptography>=42",        # Ed25519 for the Subtexture token check (subtexture_auth.py)
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)

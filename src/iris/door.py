@@ -58,7 +58,8 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, config, proc, sidecars
+from . import __version__, config, proc, service_token, sidecars
+from . import subtexture_auth as auth
 from . import server as _mlx
 from . import telemetry
 from .eye import RenderUnavailableError, SeePassError
@@ -87,6 +88,95 @@ async def _count(request: Request, call_next):
     finally:
         telemetry.last2h.record(telemetry.kind_of(request.url.path), status < 500,
                                 (time.monotonic() - t0) * 1000)
+
+
+# ── who may call what ────────────────────────────────────────────────────────────
+# The rules are Subtexture's and live in subtexture_auth; this block only sorts the
+# door's routes into classes and applies the gate to every request.
+#   open  GET /iris/health, /health, /iris/whoami, /openapi.json: never checked.
+#   use   everything else. Permissive (the default): no Authorization header is fine;
+#         a header that is sent and is not a valid token is 401. Enforced: a valid
+#         token is required; an identity's own token passes (the machine owner's
+#         included), a service's token needs the scope iris:use in its grant.
+# The mode is read again at most every two seconds, so it changes without a restart.
+#
+# Onward hops. irisd and the sidecars listen on loopback only and check nothing; the
+# caller's Authorization header is dropped before a request goes to them. Remote
+# percept and vlm nodes and the caption API get their own credentials and never the
+# caller's token. Arke runs the same check as this door: /gen passes the caller's
+# header through, and calls with no caller's header to pass (the render lane, the
+# door's own reads) present Iris's service token in enforced mode (service_token.py).
+SCOPE = "iris:use"
+_OPEN = {"/iris/health", "/health", "/iris/whoami", "/openapi.json"}
+gate = auth.Gate()
+
+
+def route_class(method: str, path: str) -> str:
+    return "open" if method == "GET" and path in _OPEN else "use"
+
+
+def _denied(denial: auth.Denial) -> JSONResponse:
+    body = {"error": denial.reason, "origin": "iris",
+            "reason": "unauthorized" if denial.status == 401 else "forbidden"}
+    if denial.required_scope:
+        body["scope_required"] = denial.required_scope
+    headers = {"WWW-Authenticate": denial.www_authenticate} if denial.www_authenticate else {}
+    return JSONResponse(status_code=denial.status, content=body, headers=headers)
+
+
+@app.middleware("http")
+async def _authorize(request: Request, call_next):
+    """The gate, outermost: a refused request reaches no handler and is not counted
+    as work in last2h."""
+    kind = route_class(request.method, request.url.path)
+    if kind != "open":
+        try:
+            gate.check(kind, request.headers.get("authorization"), SCOPE)
+        except auth.Denial as denial:
+            return _denied(denial)
+    return await call_next(request)
+
+
+async def _refuse_local_path(request: Request) -> JSONResponse | None:
+    """In enforced mode a caller may not name a file on this machine. irisd's routes
+    (/see, /aes, /vl, /see_embed, /embed, /segment, /see_pose, reached through the
+    relay below and through /percept/segment|embed|pose in local mode) accept an
+    `image_path` form field and open that path themselves; with it, anyone holding a
+    token could have the server read any image file the service user can. Enforced,
+    such a request is refused here and the caller uploads the bytes as `image`.
+    Permissive, nothing changes. Returns the refusal, or None to go on."""
+    if gate.mode() != auth.ENFORCED:
+        return None
+    ctype = request.headers.get("content-type", "").lower()
+    if not ctype.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        return None
+    await request.body()                              # cached: the handler reads it again
+    try:
+        form = await request.form()
+    except Exception:                                 # noqa: BLE001 — not a form irisd will accept either
+        return None
+    if not str(form.get("image_path") or "").strip():
+        return None
+    return JSONResponse(status_code=403, content={
+        "error": "image_path is refused in enforced mode: upload the image bytes in the "
+                 "`image` field instead of naming a file on this machine",
+        "origin": "iris", "reason": "forbidden", "field": "image_path"})
+
+
+# Arke requests made by the shared render code go through one function. In the door
+# process it is wrapped so that, in enforced mode, a request with no Authorization
+# header carries Iris's service token.
+from . import neoforge_proxy as _np                   # noqa: E402
+
+_arke_request = _np._request
+
+
+def _arke_request_with_token(upstream_path: str, *, headers: dict | None = None, **kw):
+    return _arke_request(upstream_path, headers=service_token.headers(gate.mode(), headers), **kw)
+
+
+_np._request = _arke_request_with_token
+
 app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
 app.exception_handler(SeePassError)(_mlx._see_pass_handler)
 app.on_event("startup")(_mlx._assert_timeout_ordering)
@@ -252,6 +342,18 @@ def _upstream_last_answer(side: dict) -> dict:
     return out
 
 
+@app.get("/iris/whoami", tags=["health"], summary="Who the door takes the caller to be")
+def iris_whoami(request: Request) -> dict:
+    """No Authorization header: `caller` and `actor` are null. A valid token: the
+    caller's address, and the service acting for it when it is a service token. A
+    token that is not accepted: 401, in either mode. Never needs a token itself."""
+    try:
+        caller = gate.identify(request.headers.get("authorization"))
+    except auth.Denial as denial:
+        return _denied(denial)
+    return auth.whoami_body(caller, service="iris", authMode=gate.mode())
+
+
 @app.get("/iris/health", tags=["health"],
          summary="The door's health from memory only: alarms, sidecars, two-hour counts")
 def iris_health():
@@ -263,7 +365,9 @@ def iris_health():
     irisd_up, ready = _irisd_cached(side)
     down = _down(irisd_up, ready, side)
     body = {"ok": not down, "service": "iris", "role": "door", "version": __version__,
-            "port": _door_port(), "startedAt": _STARTED_AT, "authMode": paths.auth_mode()}
+            "port": _door_port(), "startedAt": _STARTED_AT, "authMode": gate.mode()}
+    if gate.mode_error:
+        body["authModeError"] = gate.mode_error       # the setting is malformed: enforced
     if down:
         body["down"] = down
     return body | {
@@ -949,7 +1053,8 @@ def _gen_summary() -> dict | None:
     if base is None:
         return None
     try:
-        r = httpx.get(base, timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
+        r = httpx.get(base, headers=service_token.headers(gate.mode()),
+                      timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
         kinds = r.json()["kinds"]
     except Exception as e:                            # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"[:160]}
@@ -964,6 +1069,7 @@ async def _gen(request: Request, path: str = ""):
         return JSONResponse(status_code=404, content={
             "error": "generation routes are off: gen.url is not set in iris.yml", "origin": "iris"})
     body = await request.body()
+    # The caller's Authorization header goes on to Arke, which checks it again.
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
     url = f"{base}/{path}" if path else base
     if request.url.query:
@@ -992,8 +1098,12 @@ async def _forward(path: str, request: Request):
     /docs and /openapi.json are registered by FastAPI at construction and win too.
     The multipart boundary rides in content-type, so headers pass through untouched
     save the hop-by-hop set httpx must own."""
+    refusal = await _refuse_local_path(request)
+    if refusal is not None:
+        return refusal
     body = await request.body()
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in _HOP_BY_HOP and k.lower() != "authorization"}
     url = f"{_mlx_base()}/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
