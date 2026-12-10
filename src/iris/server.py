@@ -62,7 +62,8 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Reques
 from fastapi.responses import JSONResponse, Response
 
 from . import config
-from .eye import Eye, ModelsOffError, SeePassError, RenderUnavailableError
+from .eye import (Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
+                  RenderUnavailableError)
 
 app = FastAPI(
     title="Iris",
@@ -255,12 +256,12 @@ def eye() -> Eye:
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/iris/dummy.png"))
         # NO `or <default>` HERE — it clobbers a deliberate 0. `reload_every: 0`
-        # MEANS "disable the state-creep reload", and `0 or 40` is 40, so the
+        # MEANS "disable the state-creep reload", and `0 or <n>` is <n>, so the
         # feature ran anyway: it fired ~250 times on 2026-08-23 and the last one
         # HUNG mid-reload, taking Iris off the air for six hours.
         # config.get already returns `default` when the key is absent, so the
         # fallback is pure redundancy that can only do harm. Same for `timeout`.
-        reload_every = int(config.get("reload_every", default=40))
+        reload_every = int(config.get("reload_every", default=0))
         timeout = int(config.get("timeout", default=180))
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
                    timeout=timeout, embed_model=embed_model, text_model=text_model,
@@ -507,13 +508,18 @@ def _eye_owned_tempfile(data: bytes, suffix: str = ".png"):
         p.unlink(missing_ok=True)
 
 
-# A gaze asked for while models.load_at_boot is false is not an error in the request
-# and not a crash: this server is holding nothing on purpose. 503 with the reason the
-# rest of the rig already speaks, so a caller backs off instead of retrying into a wall.
-@app.exception_handler(ModelsOffError)
-async def _models_off_handler(request: Request, exc: ModelsOffError):
+# A route asked for something this install is not configured to do (models.load_at_boot
+# false, or an optional engine with no path set). Not an error in the request and not a
+# crash: 503 with the capability and the config key to set, so a caller stops retrying.
+# `error`, `capability` and `hint` are the contract; the remaining keys are the body
+# this answer carried before and stay for callers that read them.
+@app.exception_handler(CapabilityUnconfiguredError)
+async def _capability_unconfigured_handler(request: Request,
+                                           exc: CapabilityUnconfiguredError):
     return JSONResponse(status_code=503,
-                        content={"unavailable": "models", "reason": "backend_down",
+                        content={"error": "capability_unconfigured",
+                                 "capability": exc.capability, "hint": exc.hint,
+                                 "unavailable": "models", "reason": "backend_down",
                                  "scope": "irisd", "detail": str(exc)})
 
 
@@ -619,13 +625,22 @@ def meminfo(note: Optional[str] = None, append: bool = False):
 
 
 @app.post("/warmup")
-def warmup():
+async def warmup():
     """Load ALL heavy models into memory NOW and keep them resident. Boot already
     does this (_boot_load_models); /warmup is the manual/idempotent re-trigger a
-    supervisor can call to re-assert hot state (e.g. after a state-creep reload, or
-    if a model's boot-load failed and the dep is now available). Best-effort per
-    model; returns post-warmup readiness. Loading an already-resident model is a
-    no-op (the _load_* guards short-circuit)."""
+    supervisor can call to re-assert hot state (e.g. if a model's boot-load failed
+    and the dep is now available). Best-effort per model; returns post-warmup
+    readiness. Loading an already-resident model is a no-op.
+
+    `async def` on purpose: it runs on the event-loop thread, the one the boot load
+    ran on. MLX binds a model to the thread that loaded it, so a load on a worker
+    thread would abort the first gaze that used it. With models.load_at_boot false
+    it loads nothing and answers 503 capability_unconfigured."""
+    if config.get("models", "load_at_boot", default=True) is False:
+        raise ModelsOffError(
+            "models", "models.load_at_boot",
+            "warmup is unavailable: models.load_at_boot is false, so this server loads "
+            "no MLX models. Set models.load_at_boot: true and restart irisd.")
     e = eye()
     warmed = {}
     for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
@@ -791,6 +806,8 @@ async def move(text: str = Form(...), frames: int = Form(60),
     try:
         return eye().move(text, frames=frames, rewrite_host=rewrite_host,
                           out_dir=out_dir)
+    except CapabilityUnconfiguredError:
+        raise                         # paths.hy_motion_spike unset: 503, not a 500
     except Exception as e:
         raise HTTPException(500, f"move failed: {type(e).__name__}: {e}")
 

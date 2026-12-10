@@ -422,14 +422,23 @@ def _is_degenerate(text: str) -> bool:
 # local Qwen is. Silent when it is not running: compose falls back to the resident
 # model, which is the behaviour that existed before (goodlux, 2026-09-20).
 
-class ModelsOffError(RuntimeError):
-    """A gaze was asked for while models.load_at_boot is false.
+class CapabilityUnconfiguredError(RuntimeError):
+    """A route was asked for something this install is not configured to do. The server
+    answers 503 {"error": "capability_unconfigured", "capability", "hint"}; `hint` names
+    the config key to set."""
 
-    The switch means the machine belongs to something else — the Mac's Qwen server
-    holding ~24 GB — so loading a 15 GB MLX roster beside it is not a fallback, it is
-    the failure. Skipping the eager load alone was not enough: the first gaze from a
-    caller pulled every model back in through the lazy guards and the Mac went to
-    29 GB of swap (goodlux, 2026-09-20). Refusing is the point."""
+    def __init__(self, capability: str, hint: str, detail: str):
+        super().__init__(detail)
+        self.capability = capability
+        self.hint = hint
+
+
+class ModelsOffError(CapabilityUnconfiguredError):
+    """A model was asked for while models.load_at_boot is false.
+
+    The switch means the machine's memory belongs to something else, so loading the MLX
+    roster beside it on the first request is the failure the switch exists to prevent.
+    Refusing is the point."""
 
 
 def _models_off() -> bool:
@@ -437,11 +446,12 @@ def _models_off() -> bool:
     return config.get("models", "load_at_boot", default=True) is False
 
 
-def _refuse(kind: str):
+def _refuse(kind: str, capability: str):
     raise ModelsOffError(
-        f"{kind} is unavailable: models.load_at_boot is false, so this server holds no "
-        f"MLX models. /compose still works (it writes through the local Qwen server). "
-        f"Set models.load_at_boot true and restart to serve gazes again.")
+        capability, "models.load_at_boot",
+        f"{kind} is unavailable: models.load_at_boot is false, so this server loads no "
+        f"MLX model for it. Set models.load_at_boot: true and restart irisd.")
+
 
 def _compose_via_qwen_spec():
     from . import config
@@ -535,14 +545,14 @@ class Eye:
     ----------
     model : str           the mlx-vlm model id (Qwen3.5-9B-MLX-8bit)
     dummy_image : Path    1x1 placeholder for text-continuation use of the VL model
-    reload_every : int    state-creep guard (mlx_vlm goes empty after ~50 calls); 0 disables
+    reload_every : int    reload the resident VL every N calls; 0 (default) disables
     timeout : int         per-call subprocess timeout (seconds)
     embed_model : str     the resident embedding model (Qwen3-VL-Embedding-2B-8bit)
     text_model : str      the plain-text LLM (Qwen3.5-9B-MLX-8bit) for generate_text
     """
 
     def __init__(self, model: str, dummy_image: Path,
-                 reload_every: int = 40, timeout: int = 180,
+                 reload_every: int = 0, timeout: int = 180,
                  embed_model: str = "mlx-community/Qwen3-VL-Embedding-2B-8bit",
                  text_model: str = "mlx-community/Qwen3.5-9B-MLX-8bit",
                  sam3_checkpoint: str | None = None):
@@ -593,7 +603,7 @@ class Eye:
     def _load_vl(self):
         if self._resident is None:
             if _models_off():
-                _refuse("the resident VL (see/caption)")
+                _refuse("the resident VL (see/caption)", "vlm")
             from mlx_vlm import load as _vl_load  # lazy: heavy import
             print(f"  iris: loading RESIDENT VL {self.model} ...", file=sys.stderr)
             self._resident = _vl_load(self.model)
@@ -744,6 +754,9 @@ class Eye:
         if not image_path.exists():
             print(f"iris.see: no such image {image_path}", file=sys.stderr)
             return {}
+        if _models_off():
+            # the subprocess loads the whole VL: a model load like any other
+            _refuse("see (a VL subprocess per call)", "vlm")
         self._maybe_reload()
         cmd = [
             "mlx_vlm.generate",
@@ -798,10 +811,9 @@ class Eye:
         if not image_path.exists():
             print(f"iris.see_resident: no such image {image_path}", file=sys.stderr)
             return {}
-        # Count-based reload (2026-07-07): probably superfluous since enable_thinking=False
-        # fixed the "!!!!" degeneration; disabled via reload_every: 0 in config. The
-        # reactive degenerate-reload below is the real safety net. Remove this branch
-        # and _maybe_reload if the reactive net stays quiet over a long run.
+        # Count-based reload: off unless reload_every is set above 0 (the shipped default
+        # is 0). The reload on collapsed output further down is the safety net and is
+        # always on.
         if self.reload_every and self._call_count >= self.reload_every:
             self._reload_resident()
         model, processor = self._load_vl()
@@ -1041,7 +1053,7 @@ class Eye:
     def _load_embed(self):
         if self._embed is None:
             if _models_off():
-                _refuse("the embedding model")
+                _refuse("the embedding model", "embed")
             from mlx_embeddings.utils import load  # lazy: heavy import
             print(f"  iris: loading embed model {self.embed_model} ...",
                   file=sys.stderr)
@@ -1105,7 +1117,7 @@ class Eye:
     def _load_sam3(self):
         if self._sam3 is None:
             if _models_off():
-                _refuse("SAM3 (segment)")
+                _refuse("SAM3 (segment)", "segment")
             from sam3.model_builder import build_sam3_image_model  # lazy: heavy
             # sam3_checkpoint is a HF REPO ID (e.g. "mlx-community/sam3-8bit"), so it
             # rides `hf_repo` — NOT `checkpoint_path`, which is a literal file PATH
@@ -1166,8 +1178,8 @@ class Eye:
         if isinstance(prompts, str):
             prompts = [prompts]
         try:
+            model = self._load_sam3()     # first: refuses here when models are off
             from sam3.model.sam3_image_processor import Sam3Processor  # lazy
-            model = self._load_sam3()
             image = _Image.open(str(image_path)).convert("RGB")
             proc = Sam3Processor(model, confidence_threshold=confidence)
             state = proc.set_image(image)
@@ -1243,9 +1255,10 @@ class Eye:
         if self._spike_root_cached is None:
             root = config.get("paths", "hy_motion_spike")
             if not root:
-                raise FileNotFoundError(
-                    "iris.move: paths.hy_motion_spike is not set in iris config (point it "
-                    "at the HY-Motion-1.0 dir with local_infer.py + .venv + ckpts/).")
+                raise CapabilityUnconfiguredError(
+                    "move", "paths.hy_motion_spike",
+                    "move is unavailable: paths.hy_motion_spike is not set (point it at "
+                    "the HY-Motion-1.0 dir with local_infer.py + .venv + ckpts/).")
             p = Path(str(root)).expanduser()
             if not (p / "local_infer.py").exists():
                 raise FileNotFoundError(
@@ -1349,7 +1362,7 @@ class Eye:
     def _load_text_llm(self):
         if self._text_llm is None:
             if _models_off():
-                _refuse("the text LLM")
+                _refuse("the text LLM", "text")
             from mlx_lm import load as _lm_load  # lazy: heavy import
             print(f"  iris: loading TEXT LLM {self.text_model} ...", file=sys.stderr)
             self._text_llm = _lm_load(self.text_model)
@@ -1379,9 +1392,9 @@ class Eye:
         if _compose_via_qwen_spec() is not None:
             return _strip_think(_compose_via_qwen(system, prompt, max_tokens,
                                                   thinking=not no_think))
+        model, tok = self._load_text_llm()   # first: refuses here when models are off
         from mlx_lm import generate as _lm_generate
         from mlx_lm.sample_utils import make_sampler, make_logits_processors
-        model, tok = self._load_text_llm()
         if system is not None and getattr(tok, "chat_template", None):
             messages = [{"role": "system", "content": system},
                         {"role": "user", "content": prompt}]
@@ -1934,6 +1947,9 @@ class Eye:
         # chat template (system+user) here too so the experimental model gets the
         # SYSTEM-role instruction, not a concatenated blob it would echo back.
         if compose_model and compose_model != self.text_model:
+            if _models_off():
+                # /compose2 is the route that loads a named model on demand
+                _refuse("compose with a compose_model override", "text")
             from mlx_lm import load as _lm_load, generate as _lm_generate
             from mlx_lm.sample_utils import make_sampler, make_logits_processors
             print(f"  iris.compose: experimental model {compose_model}",

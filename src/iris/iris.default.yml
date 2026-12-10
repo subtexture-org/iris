@@ -46,8 +46,12 @@ server:
 
 # --- models: what the model process holds resident ---
 # load_at_boot false = serve the routes but load nothing, for when another local model
-# (vlm.local) needs the whole machine. The gaze routes (see/embed/segment/pose) then fail
-# loudly on use with 503 backend_down naming this key; they never lazy-load. Default true.
+# (vlm.local) needs the whole machine. /see, /see_embed, /vl, /embed, /segment, /warmup,
+# and /generate_text and /compose when vlm.local is not enabled, then answer 503
+# {"error": "capability_unconfigured", "capability": ..., "hint": "models.load_at_boot"}
+# and never load a model. Three routes load on demand whatever this says, because that
+# is their purpose: /see_pose (a small CPU model), /aes (about 16 GB) and /compose2
+# (the model the caller names). Default true.
 models:
   load_at_boot: true
 
@@ -73,7 +77,10 @@ mlx:
   proxy_read_timeout_secs: 900
 
 # --- lifecycle ---
-reload_every: 40      # reload mlx_vlm state every N calls (it degrades over ~50); 0 disables
+# reload_every: drop and reload the resident VL every N in-process calls. 0 (the default)
+# turns the count-based reload off: a reload that hangs takes every gaze down with it.
+# The reload that fires when the VL emits collapsed output is always on.
+reload_every: 0
 timeout:      180     # per-call subprocess timeout (seconds)
 
 # --- memory logger ---
