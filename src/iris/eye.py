@@ -153,11 +153,7 @@ def _mx_settle(x, *, where: str):
                 f"{where}: MLX GPU allocator exhausted ({msg[:160]}) — Iris needs a "
                 f"bounce; see task #45"
             ) from e
-        raise
-    except Exception:
-        # Anything else at eval time is a real compute error — let it surface as-is
-        # rather than being mistranslated into a transient.
-        raise
+        raise          # any other compute error surfaces as it is
     return x
 
 
@@ -604,7 +600,9 @@ class Eye:
             _refuse("see (a VL subprocess per call)", "vlm")
         self._maybe_reload()
         cmd = [
-            "mlx_vlm.generate",
+            # this interpreter, not a script found on PATH: irisd may be started
+            # without its venv's bin directory on PATH
+            sys.executable, "-m", "mlx_vlm.generate",
             "--model", self.model,
             "--image", str(image_path),
             "--prompt", self._SEE_PROMPT,
@@ -1119,6 +1117,17 @@ class Eye:
             self._spike_root_cached = p
         return self._spike_root_cached
 
+    @staticmethod
+    def _move_timeout() -> float:
+        """Seconds each move subprocess may run: paths.hy_motion_timeout_secs, default
+        900. subprocess.run kills the child and raises TimeoutExpired past it."""
+        v = config.get("paths", "hy_motion_timeout_secs")
+        try:
+            v = float(v) if v else 900.0
+        except (TypeError, ValueError):
+            v = 900.0
+        return v if v > 0 else 900.0
+
     def generate_motion(self, text: str, frames: int = 60, *,
                         rewrite_host: str | None = None,
                         out_dir: "Path | str | None" = None,
@@ -1156,7 +1165,7 @@ class Eye:
         print(f"  iris.move: generating {frames}f motion "
               f"({frames/30:.1f}s), text {len(text)} chars", file=sys.stderr)
         r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
-                           env={**os.environ, **env})
+                           env={**os.environ, **env}, timeout=self._move_timeout())
         npz = out / "clip" / "00000001_000.npz"
         if r.returncode != 0 or not npz.exists():
             raise RuntimeError(
@@ -1181,7 +1190,8 @@ class Eye:
             cmd.append("--json")
         if preview:
             cmd.append("--preview")
-        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
+        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                           timeout=self._move_timeout())
         n_frames = len(list(out_dir.glob("frame_*.png"))) if out_dir.exists() else 0
         if r.returncode != 0 or n_frames == 0:
             raise RuntimeError(
@@ -1646,12 +1656,12 @@ class Eye:
             if _models_off():
                 # /compose2 is the route that loads a named model on demand
                 _refuse("compose with a compose_model override", "text")
-            from mlx_lm import load as _lm_load, generate as _lm_generate
+            from mlx_lm import generate as _lm_generate
             from mlx_lm.sample_utils import make_sampler, make_logits_processors
             print(f"  iris.compose: experimental model {compose_model}",
                   file=sys.stderr)
             model_used = compose_model
-            model, tok = _lm_load(compose_model)
+            (model, tok), _ = self._load_compose_model(compose_model)
             if getattr(tok, "chat_template", None):
                 text = tok.apply_chat_template(
                     [{"role": "system", "content": self._COMPOSE_SYSTEM},
@@ -1686,15 +1696,38 @@ class Eye:
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": model_used}
 
-    # ── compose2: the EXPERIMENT bench (Day 81) ───────────────────────────────
+    # ── compose2: the experiment bench ────────────────────────────────────────
     #
-    # A SEPARATE compose path for A/B-ing which LLM writes the best scene prompt,
-    # kept off the live compose() so the headless loop is never at risk. Same brief
-    # assembly (the only variable is the MODEL), always loads via mlx_lm (plain text
-    # LLMs — Qwen3-8B baseline, Qwen3.5-4B upgrade probe). Experimental models are
-    # CACHED in _compose_cache so the bench doesn't reload gigabytes per call, and
-    # it returns the metrics the bench table wants: tok/s + the loaded prompt.
-    _compose_cache: dict = {}
+    # A separate compose path for comparing which LLM writes the best scene prompt,
+    # kept off compose() so that path is never at risk. Same brief assembly (the only
+    # variable is the model), always loaded with mlx_lm, and it returns the metrics a
+    # comparison table wants.
+    #
+    # The model a caller names is kept loaded so a run over many briefs loads it once.
+    # ONE is kept: naming another drops the first before the new one loads, so the
+    # memory held here is one model, however many ids callers try.
+    _compose_model: tuple | None = None       # (model id, (model, tokenizer))
+
+    def _load_compose_model(self, model_id: str):
+        """((model, tokenizer), load_seconds) for a caller-named mlx_lm model, shared
+        by compose(compose_model=...) and compose2(). load_seconds is 0.0 when it was
+        already the one loaded."""
+        import gc
+        import time
+        held = self._compose_model
+        if held is not None and held[0] == model_id:
+            return held[1], 0.0
+        from mlx_lm import load as _lm_load
+        if held is not None:
+            print(f"  iris.compose: dropping {held[0]} for {model_id}", file=sys.stderr)
+            self._compose_model = held = None
+            gc.collect()
+        print(f"  iris.compose: loading {model_id} ...", file=sys.stderr)
+        t0 = time.perf_counter()
+        loaded = _lm_load(model_id)
+        load_s = time.perf_counter() - t0
+        self._compose_model = (model_id, loaded)
+        return loaded, load_s
 
     def _build_compose_prompt(self, brief: dict) -> str:
         """The shared brief→system+sections assembly, factored so compose() and
@@ -1745,20 +1778,12 @@ class Eye:
         metrics. compose_model is REQUIRED (the whole point is to name the model).
         Returns {prompt, loras, dims, compose_model, tok_per_s, gen_tokens,
         load_s, gen_s} so the bench can fill the {model × speed × quality} table.
-        Loaded models are cached across calls (bench loops over briefs, not loads)."""
+        The named model stays loaded for the next call; one model at a time."""
         import time
-        from mlx_lm import load as _lm_load, generate as _lm_generate
+        from mlx_lm import generate as _lm_generate
 
         compose_prompt = self._build_compose_prompt(brief)
-
-        load_s = 0.0
-        if compose_model not in self._compose_cache:
-            print(f"  iris.compose2: loading {compose_model} ...",
-                  file=sys.stderr)
-            t0 = time.perf_counter()
-            self._compose_cache[compose_model] = _lm_load(compose_model)
-            load_s = time.perf_counter() - t0
-        model, tok = self._compose_cache[compose_model]
+        (model, tok), load_s = self._load_compose_model(compose_model)
 
         # chat template (system+user) so the bench model gets the SYSTEM-role
         # instruction — matches compose()'s live path (Day-82 fix).
@@ -1790,16 +1815,6 @@ class Eye:
                 "compose_model": compose_model,
                 "tok_per_s": tok_per_s, "gen_tokens": gen_tokens,
                 "load_s": round(load_s, 2), "gen_s": round(gen_s, 2)}
-
-    def text_hidden_states(self, text: str):
-        """STUB — the 4096-d last-layer hidden states (the conditioning HY-Motion's
-        DiT + FLUX.2's TE consume). Plain Qwen3-8B == base encoder; the VL tower
-        MUTES motion, so this MUST be the plain text model. Wire model.model(ids)
-        → hidden_states[-1] crop when built out."""
-        raise NotImplementedError(
-            "iris.text_hidden_states — motion/TE encoder job; loader is ready "
-            "(_load_text_llm), wire the model.model(ids)->hidden_states[-1] crop "
-            "when built out.")
 
     # ── gaze: SEE_POSE (image → skeleton PNG + COCO-WholeBody-133 keypoints) ────
     #

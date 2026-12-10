@@ -37,7 +37,7 @@ Routes:
     POST /compose    (brief)      -> {prompt, loras, dims}
     POST /compose2   (brief)      -> {prompt, ..., tok_per_s, ...}  (A/B experiment bench)
     POST /render     (req)        -> {png_b64, width, height, provenance}
-    POST /upscale    (req)        -> {png_b64, width, height}
+    POST /upscale    ({image_b64}) -> {png_b64, width, height}
 
 Image input convention (all image routes): EITHER an uploaded file (multipart
 field `image`) OR a server-readable `image_path` (form/JSON field). Upload is saved
@@ -46,6 +46,7 @@ signatures unchanged (copy-and-prove: zero engine rewrite).
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -680,16 +681,24 @@ async def segment(prompts: str = Form(...),
 
 
 @app.post("/move")
-async def move(text: str = Form(...), frames: int = Form(60),
-               rewrite_host: Optional[str] = Form(None),
-               out_dir: Optional[str] = Form(None)):
+def move(text: str = Form(...), frames: int = Form(60),
+         rewrite_host: Optional[str] = Form(None),
+         out_dir: Optional[str] = Form(None)):
     """text → OpenPose skeleton frames. Returns artifact PATHS (frames live on the
-    server's disk; the caller fetches/streams them as needed)."""
+    server's disk; the caller fetches/streams them as needed).
+
+    A sync `def`, so it runs on a worker thread: the work is two subprocesses in
+    HY-Motion's own environment and touches no MLX model, and it takes minutes, which
+    on the event loop would block every gaze. Each subprocess is limited to
+    paths.hy_motion_timeout_secs (default 900); past it the answer is 504."""
     try:
         return eye().move(text, frames=frames, rewrite_host=rewrite_host,
                           out_dir=out_dir)
     except CapabilityUnconfiguredError:
         raise                         # paths.hy_motion_spike unset: 503, not a 500
+    except subprocess.TimeoutExpired as e:
+        raise HTTPException(504, f"move timed out after {e.timeout:g}s "
+                                 f"(paths.hy_motion_timeout_secs)")
     except Exception as e:
         raise HTTPException(500, f"move failed: {type(e).__name__}: {e}")
 
@@ -916,27 +925,62 @@ def render(req: dict = Body(...)):
 
 @app.post("/upscale")
 def upscale(req: dict = Body(...)):          # NETWORK LANE — sync `def`, see /render
-    """PNG → upscaled PNG via the forge's learned upscaler (no diffusion). Fills the
-    idle GPU window the PoolRenderQueue freed up (Day 81). Body: {image_path, scale?,
-    upscaler?}. Same-box: pass a path, the eye reads it. Returns {png_b64, width, height}
-    of the upscaled image. The CALLER writes the sidecar (the eye returns, the caller
-    writes — the /embed contract). The active render server is resolved by neoforge_proxy
-    (THE ONE sdapi interface) — no per-call URL override."""
+    """PNG → upscaled PNG via the render server's learned upscaler (no diffusion).
+
+    Body: {image_b64, scale?, upscaler?}: the image itself, base64. Returns {png_b64,
+    width, height} of the upscaled image.
+
+    {image_path} instead of image_b64 is honoured only for a file inside
+    paths.upscale_root, which is empty by default: this route returns the pixels of
+    what it reads, so it does not read a path a request names unless the operator has
+    said which folder is fair game. Outside it, or with no root set: 403."""
     import base64 as _b64
-    from PIL import Image
+    import binascii
     import io as _io
-    image_path = req["image_path"]
-    src = open(image_path, "rb").read()
-    # INLINE on the main thread (see /render + /run): not offloaded — the render/upscale
-    # path shares the one-GPU lock and the see tail is MLX (main-thread-only).
-    out = eye().upscale(
-        src,
-        scale=float(req.get("scale", 2.0)),
-        upscaler=req.get("upscaler", "ESRGAN"),
-    )
+    from PIL import Image
+    if not isinstance(req, dict):
+        raise HTTPException(422, "upscale needs a JSON object")
+    image_b64, image_path = req.get("image_b64"), req.get("image_path")
+    if isinstance(image_b64, str) and image_b64:
+        try:
+            src = _b64.b64decode(image_b64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(422, "upscale: `image_b64` is not base64")
+    elif isinstance(image_path, str) and image_path:
+        src = _read_under_upscale_root(image_path)
+    else:
+        raise HTTPException(422, "upscale needs `image_b64` (the image, base64)")
+    try:
+        scale = float(req.get("scale", 2.0))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "upscale: `scale` must be a number")
+    upscaler = req.get("upscaler", "ESRGAN")
+    if not isinstance(upscaler, str):
+        raise HTTPException(422, "upscale: `upscaler` must be a string")
+    # A sync `def`: runs on a worker thread. HTTP to the render server, no model.
+    out = eye().upscale(src, scale=scale, upscaler=upscaler)
     w, h = Image.open(_io.BytesIO(out)).size
     return {"png_b64": _b64.b64encode(out).decode("ascii"),
             "width": int(w), "height": int(h)}
+
+
+def _read_under_upscale_root(image_path: str) -> bytes:
+    """The bytes of `image_path` if it resolves to a file inside paths.upscale_root.
+    403 when no root is configured or the path is outside it; 404 when it is inside
+    and not there. Symlinks and `..` are resolved before the comparison."""
+    root = str(config.get("paths", "upscale_root") or "").strip()
+    if not root:
+        raise HTTPException(
+            403, "upscale: reading `image_path` is off (paths.upscale_root is not set); "
+                 "send the image as `image_b64`")
+    root_p = Path(root).expanduser().resolve()
+    p = Path(image_path).expanduser().resolve()
+    if not p.is_relative_to(root_p):
+        raise HTTPException(403, "upscale: `image_path` is outside paths.upscale_root")
+    if not p.is_file():
+        raise HTTPException(404, "upscale: `image_path` not found")
+    with open(p, "rb") as f:
+        return f.read()
 
 
 def _port() -> int:

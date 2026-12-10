@@ -14,8 +14,6 @@ tier: max                                                   # max | medium
 # model:        "mlx-community/Qwen3.5-9B-MLX-8bit"          # see / caption VL
 # embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"   # embed recall vector
 # text_model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # generate_text + compose
-# text_hidden_states() expects a plain-text encoder with 4096-wide hidden states. Pin a
-# dedicated plain-text 8B if it is used; a VL model's hidden size may differ.
 
 # 1x1 placeholder image (mlx_vlm wants an --image even for text continuation).
 # If missing, the server writes one here at startup.
@@ -103,6 +101,12 @@ paths:
   # HY-Motion (move gaze): its own torch venv, driven by subprocess. Point it at the
   # HY-Motion-1.0 directory (local_infer.py, .venv, ckpts/). Empty = /move is unavailable.
   hy_motion_spike: ""
+  # How long each of /move's two subprocesses may run before it is killed and the
+  # request answers 504.
+  hy_motion_timeout_secs: 900
+  # /upscale takes the image itself (image_b64). It reads a file a request names
+  # (image_path) only inside this folder. Empty = it reads no file paths at all.
+  upscale_root: ""
 
 render:
   # Base URL of the render server's sdapi (render, upscale), normally Arke on :1216.
