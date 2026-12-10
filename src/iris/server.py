@@ -942,14 +942,6 @@ def render(req: dict = Body(...)):
     scheduler  = _pick("scheduler")                              # native-only, NEW
     n_iter     = _pick("n_iter")                                 # native-only, NEW
 
-    # TEMP DIAG (steps-not-honored / respec proof, 2026-07-11): dump the resolved sdapi values so
-    # a real UI render shows steps flip None→8 + the sdapi object byte-identical. Remove with the
-    # dual-read fallbacks once proven.
-    print(f"render: keys={sorted(req.keys())} steps={steps!r} cfg_scale={cfg_scale!r} "
-          f"distilled={guidance!r} sampler={sampler!r} scheduler={scheduler!r} "
-          f"w={width!r} h={height!r} seed={seed!r} batch={batch_size!r} n_iter={n_iter!r}",
-          file=sys.stderr)
-
     # ON A WORKER THREAD (2026-08-26) — this route is sync `def`, see the block above it.
     # eye.render is pure HTTP to the render box with zero MLX, so it is safe off the main thread
     # and has no business blocking it for ~18s while another machine does the work.
@@ -1196,15 +1188,6 @@ async def run(pkg: dict = Body(...)):
                             "set_id")
                 if pkg.get(k)]
     print(f"run: mode={mode!r} origin={origin!r} fields={_present}", file=sys.stderr)
-    # TEMP DIAG (render_payload dual-read, 2026-07-11): show the FULL top-level pkg keys, the
-    # RAW render_payload (sdapi-native, as it arrived off the wire), and the NORMALIZED
-    # render_opts the handlers will consume. This is the eye-verified oracle for ticket
-    # 9690's RED repro: proves the native {steps:8, cfg_scale:1, sampler_name:Euler,
-    # scheduler:Simple, width/height} arrives AND lands in render_opts (not dropped to
-    # sdapi defaults). `payload=None` → old flat path took over.
-    print(f"run: pkg_keys={sorted(pkg.keys())} payload={pkg.get('render_payload')!r} "
-          f"render_opts={render_opts!r}", file=sys.stderr)
-
     if not mode:
         print("run: REJECT 400 — missing `mode`", file=sys.stderr)
         raise HTTPException(400, "package missing required `mode` (the dispatch verb)")

@@ -409,6 +409,30 @@ def release_gpu_slot() -> None:
     _render_in_flight.release()
 
 
+# String fields that are settings, not text a caller wrote: logged as they are.
+_LOGGABLE_STRINGS = frozenset({"sampler_name", "scheduler", "upscaler_1", "upscaler_2",
+                               "hr_upscaler", "hr_scheduler", "hr_sampler_name"})
+
+
+def loggable(payload: dict) -> dict:
+    """What of an outbound payload may go in the log: numbers, booleans and the setting
+    names above as they are, everything else as its type and size. The prompt and any
+    other text or image a caller sent never reach the log."""
+    out: dict = {}
+    for k, v in payload.items():
+        if v is None or isinstance(v, (bool, int, float)):
+            out[k] = v
+        elif isinstance(v, str):
+            out[k] = v if k in _LOGGABLE_STRINGS and len(v) <= 64 else f"<str {len(v)} chars>"
+        elif isinstance(v, (list, tuple)):
+            out[k] = f"<list {len(v)}>"
+        elif isinstance(v, dict):
+            out[k] = f"<object {len(v)} keys>"
+        else:
+            out[k] = f"<{type(v).__name__}>"
+    return out
+
+
 def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
                    timeout: float | None = None) -> dict:
     """THE ONE FUNNEL for every GPU-bound forge call — render, img2img, upscale.
@@ -436,20 +460,9 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
         body_bytes = _json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
 
-        # LOG THE EXACT OUTBOUND PAYLOAD (2026-08-08). The old `render:` diag printed
-        # the CALLER's pre-fill values, so what actually went on the wire — after the
-        # /options family fill overlaid steps/cfg/sampler/scheduler/dims — was never
-        # recorded anywhere. Every past crash is unreconstructable because of that gap.
-        # This prints the real thing. Base64 blobs are replaced by their size so an
-        # init_image can't bury the line.
-        _loggable = {k: (f"<b64 {len(v[0]) if isinstance(v, list) and v else len(v)} chars>"
-                         if k in ("init_images", "image", "mask") else v)
-                     for k, v in payload.items()}
-        _prompt = _loggable.get("prompt")
-        if isinstance(_prompt, str) and len(_prompt) > 2000:
-            _loggable["prompt"] = _prompt[:2000] + f"…<+{len(_prompt)-2000} chars>"
-        print(f"neoforge-send {what} {endpoint.strip('/')} payload={_json.dumps(_loggable, sort_keys=True)}",
-              file=sys.stderr)
+        # Log what went on the wire after the recipe fill, settings only (see loggable).
+        print(f"neoforge-send {what} {endpoint.strip('/')} "
+              f"payload={_json.dumps(loggable(payload), sort_keys=True)}", file=sys.stderr)
 
         result: dict = {}
         error: list[BaseException] = []

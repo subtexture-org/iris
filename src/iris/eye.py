@@ -1223,11 +1223,13 @@ class Eye:
                     raise SeePassError(
                         f"segment: MLX GPU allocator exhausted in sam3 grounding "
                         f"({str(e)[:160]}) — Iris needs a bounce; see task #45") from e
-                print(f"iris.segment: prompt {prompt!r} failed "
+                print(f"iris.segment: prompt #{prompts.index(prompt)} "
+                      f"({len(prompt)} chars) failed "
                       f"(RuntimeError: {str(e)[:120]})", file=sys.stderr)
                 continue
             except Exception as e:
-                print(f"iris.segment: prompt {prompt!r} failed "
+                print(f"iris.segment: prompt #{prompts.index(prompt)} "
+                      f"({len(prompt)} chars) failed "
                       f"({type(e).__name__}: {str(e)[:120]})", file=sys.stderr)
                 continue
             for i in range(len(masks)):
@@ -1307,7 +1309,7 @@ class Eye:
         env = {"HF_HUB_DISABLE_XET": "1", "USE_HF_MODELS": "1",
                "HY_MOTION_DEVICE": "cpu"}
         print(f"  iris.move: generating {frames}f motion "
-              f"({frames/30:.1f}s): {text[:60]!r}", file=sys.stderr)
+              f"({frames/30:.1f}s), text {len(text)} chars", file=sys.stderr)
         r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
                            env={**os.environ, **env})
         npz = out / "clip" / "00000001_000.npz"
@@ -1569,8 +1571,7 @@ class Eye:
         # than a single event, which is what makes a STALL distinguishable from a
         # slow render: a sent line with no outcome line is a render still in flight.
         _t0 = _time.monotonic()
-        _sent = {k: v for k, v in payload.items()
-                 if k not in ("prompt", "negative_prompt", "init_images")}
+        _sent = neoforge_proxy.loggable(payload)
         print(f"  iris.render: → {endpoint} {_sent} "
               f"loras={len(norm)} backend={neoforge_proxy.active_url()}",
               file=sys.stderr)
