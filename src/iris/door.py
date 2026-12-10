@@ -57,7 +57,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, config
+from . import __version__, config, proc, sidecars
 from . import server as _mlx
 from . import telemetry
 from .eye import RenderUnavailableError, SeePassError
@@ -289,12 +289,12 @@ def _alarm_loop() -> None:
         now = time.time()
         try:
             port = _mlx_port()                    # watched whether or not this door manages it
-            kind = _alarm.observe("irisd", _mlx._listener_pid(port) is not None, now)
+            kind = _alarm.observe("irisd", proc.listener_pid(port) is not None, now)
             if kind:
                 _shout(kind, "irisd", port)
             managed = _mlx._managed_arke()
             if managed:
-                kind = _alarm.observe("arke", _mlx._listener_pid(managed[1]) is not None, now)
+                kind = _alarm.observe("arke", proc.listener_pid(managed[1]) is not None, now)
                 if kind:
                     _shout(kind, "arke", managed[1])
         except Exception as ex:                          # noqa: BLE001 — the alarm never dies
@@ -318,9 +318,26 @@ def _client() -> httpx.AsyncClient:
         read = float(config.get("mlx", "proxy_read_timeout_secs", default=900) or 900)
         _aclient = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=2.0, read=read, write=60.0, pool=10.0),
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            limits=httpx.Limits(max_connections=256, max_keepalive_connections=32),
         )
     return _aclient
+
+
+async def _relay(url: str, request: Request, *, label: str, timeout: float,
+                 default_ctype: str, stream: bool = False) -> Response:
+    """POST the caller's body to `url` and return the answer unchanged: status, body
+    and content-type. The body is read whole, or passed through as it arrives when
+    `stream` is set (large uploads). A transport failure is 503 backend_down. Every
+    relay shares the one pooled client; `timeout` applies to this request only."""
+    content = request.stream() if stream else await request.body()
+    try:
+        r = await _client().post(url, content=content, timeout=httpx.Timeout(timeout),
+                                 headers={"content-type": request.headers.get("content-type",
+                                                                              default_ctype)})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"{label} {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
 
 
 def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSONResponse:
@@ -481,15 +498,7 @@ async def percept_vlm_jev(request: Request):
     if not s["enabled"]:
         return _unavailable(503, "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
     url = f"http://{s['host']}:{s['port']}/v1/decide"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"vlm-jev {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="vlm-jev", timeout=600, default_ctype="application/json")
 
 
 _VIDEO_EMBED_DOC = {
@@ -527,14 +536,7 @@ async def percept_video_embed(request: Request):
     if not s["enabled"]:
         return _unavailable(503, "video-embed is disabled in iris.yml (video_embed.enabled)")
     url = f"http://{s['host']}:{s['port']}/embed"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=request.stream(),
-                             headers={"content-type": request.headers.get("content-type", "")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"video-embed {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
 
 
 async def _apple_vision(route: str, request: Request):
@@ -547,14 +549,7 @@ async def _apple_vision(route: str, request: Request):
     if not s["enabled"]:
         return _unavailable(503, "apple-vision is disabled in iris.yml (apple_vision.enabled)")
     url = f"http://{s['host']}:{s['port']}/{route}"
-    try:
-        async with httpx.AsyncClient(timeout=120) as c:
-            r = await c.post(url, content=request.stream(),
-                             headers={"content-type": request.headers.get("content-type", "")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"apple-vision {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="apple-vision", timeout=120, default_ctype="", stream=True)
 
 
 @app.post("/percept/aesthetics", tags=["percept"],
@@ -645,14 +640,7 @@ async def gliner2_decide(request: Request):
     if not s["enabled"]:
         return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/classify"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type", "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
 
 _GLINER_EXTRACT_DOC = {
@@ -706,14 +694,7 @@ async def gliner2_extract(request: Request):
     if not s["enabled"]:
         return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/extract"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type", "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
 
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (face.url); affect=true adds facial expression",
@@ -730,15 +711,8 @@ async def percept_face(request: Request):
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
         return _unavailable(503, "face is disabled in iris.yml (face.enabled, face.url)")
     url = str(s["url"]).rstrip("/") + "/face"
-    try:
-        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/octet-stream")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"face server {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="face server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
 
 
 @app.post("/percept/dino", tags=["percept"],
@@ -758,15 +732,8 @@ async def percept_dino(request: Request):
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
         return _unavailable(503, "dino is disabled in iris.yml (dino.enabled, dino.url)")
     url = str(s["url"]).rstrip("/") + "/embed"
-    try:
-        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/octet-stream")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"dino server {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="dino server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
 
 
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
@@ -950,7 +917,7 @@ def _ensure_irisd() -> None:
               file=sys.stderr)
         return
     port = _mlx_port()
-    pid = _mlx._listener_pid(port)
+    pid = proc.listener_pid(port)
     if pid is not None:
         print(f"  iris.boot: irisd already listening on :{port} (pid {pid})", file=sys.stderr)
         return
@@ -958,176 +925,6 @@ def _ensure_irisd() -> None:
                      stdin=subprocess.DEVNULL, start_new_session=True)
     print(f"  iris.boot: irisd not listening on :{port} — spawned `{' '.join(cmd)}` "
           f"(log: {_mlx._log_path()})", file=sys.stderr)
-
-
-def _vlm_local_port() -> int | None:
-    """The port of the Mac's own caption server, or None when vlm.local is disabled."""
-    from . import vlm, vlm_local
-    if vlm.local_spec() is None:
-        return None
-    return vlm_local.settings()["port"]
-
-
-def _ensure_vlm_local() -> None:
-    """Spawn the local llama-server (iris.vlm_local) detached if vlm.local is enabled
-    and nothing listens on its port. Since 2026-09-22 it is part of the rig: `iris
-    start` raises it and `iris stop` takes it down, so a restart does not leave
-    captions dead. Its output is appended to ~/.local/state/iris/vlm_local.log."""
-    import os
-    import subprocess
-    port = _vlm_local_port()
-    if port is None:
-        print("  iris.boot: vlm.local disabled — no llama-server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: llama-server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    from . import vlm_local
-    err = vlm_local.config_error()
-    if err:
-        print(f"  iris.boot: llama-server NOT started: {err}", file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/vlm_local.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.vlm_local"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: llama-server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _vlm_jev_ports() -> tuple[int, int] | None:
-    """(wrapper port, llama-server port) of Bonsai-JEV (iris.vlm_jev), or None when
-    vlm.jev is disabled."""
-    from . import vlm_jev
-    s = vlm_jev.settings()
-    return (s["port"], s["llama_port"]) if s["enabled"] else None
-
-
-def _ensure_vlm_jev() -> None:
-    """Spawn Bonsai-JEV's llama-server and its /v1/decide wrapper detached if vlm.jev is
-    enabled and nothing listens on their ports (since 2026-11-07). Both append to
-    ~/.local/state/iris/vlm_jev.log."""
-    import os
-    import subprocess
-    ports = _vlm_jev_ports()
-    if ports is None:
-        print("  iris.boot: vlm.jev disabled — no Bonsai-JEV to raise", file=sys.stderr)
-        return
-    from . import vlm_jev
-    err = vlm_jev.config_error()
-    if err:
-        print(f"  iris.boot: Bonsai-JEV NOT started: {err}", file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/vlm_jev.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    for port, args, label in ((ports[1], ["llama"], "Bonsai-JEV llama-server"),
-                              (ports[0], [], "Bonsai-JEV wrapper")):
-        pid = _mlx._listener_pid(port)
-        if pid is not None:
-            print(f"  iris.boot: {label} already listening on :{port} (pid {pid})", file=sys.stderr)
-            continue
-        cmd = [sys.executable, "-m", "iris.vlm_jev"] + args
-        with open(log, "ab") as lf:
-            subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                             start_new_session=True)
-        print(f"  iris.boot: {label} not listening on :{port} — spawned "
-              f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _video_embed_port() -> int | None:
-    """Port of the video embed server (iris.video_embed), or None when disabled."""
-    from . import video_embed
-    s = video_embed.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_video_embed() -> None:
-    """Spawn the video embed server detached if video_embed is enabled and nothing
-    listens on its port (since 2026-11-13). Appends to ~/.local/state/iris/video_embed.log."""
-    import os
-    import subprocess
-    port = _video_embed_port()
-    if port is None:
-        print("  iris.boot: video_embed disabled — no video embed server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: video embed server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/video_embed.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.video_embed"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: video embed server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _apple_vision_port() -> int | None:
-    """Port of the Apple Vision server (iris.apple_vision), or None when disabled."""
-    from . import apple_vision
-    s = apple_vision.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_apple_vision() -> None:
-    """Spawn the Apple Vision server detached if apple_vision is enabled and nothing
-    listens on its port (since 2026-11-17). Appends to ~/.local/state/iris/apple_vision.log."""
-    import os
-    import subprocess
-    port = _apple_vision_port()
-    if port is None:
-        print("  iris.boot: apple_vision disabled — no Apple Vision server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: Apple Vision server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/apple_vision.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.apple_vision"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: Apple Vision server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _gliner_port() -> int | None:
-    """Port of the GLiNER server (iris.gliner), or None when disabled."""
-    from . import gliner
-    s = gliner.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_gliner() -> None:
-    """Spawn the GLiNER server detached if gliner is enabled and nothing listens on its
-    port (since 2026-11-24). Appends to ~/.local/state/iris/gliner.log."""
-    import os
-    import subprocess
-    port = _gliner_port()
-    if port is None:
-        print("  iris.boot: gliner disabled — no GLiNER server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: GLiNER server already listening on :{port} (pid {pid})", file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/gliner.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.gliner"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: GLiNER server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
 def _warm_rosters() -> None:
@@ -1162,31 +959,12 @@ def _boot():
     except Exception as ex:
         print(f"  iris.boot: irisd ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
-    try:
-        _ensure_vlm_local()
-    except Exception as ex:
-        print(f"  iris.boot: llama-server ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_vlm_jev()
-    except Exception as ex:
-        print(f"  iris.boot: Bonsai-JEV ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_video_embed()
-    except Exception as ex:
-        print(f"  iris.boot: video embed ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_apple_vision()
-    except Exception as ex:
-        print(f"  iris.boot: Apple Vision ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_gliner()
-    except Exception as ex:
-        print(f"  iris.boot: GLiNER ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
+    for sc in sidecars.SIDECARS:
+        try:
+            sidecars.ensure(sc)
+        except Exception as ex:
+            print(f"  iris.boot: {sc.label} ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
     try:
         from . import neoforge_proxy
         neoforge_proxy.refresh_recipes(force=True)
@@ -1202,59 +980,8 @@ def _door_log_path() -> str:
 
 
 def _stop_port(port: int, label: str, drain_s: int) -> bool:
-    """SIGTERM whoever listens on `port`, then WAIT for the OS to free it (uvicorn's
-    graceful shutdown lets an in-flight request finish first — for irisd that can be
-    a whole gaze, hence the longer drain). Same gate as server._stop and for the
-    same reason: starting into a port that is still draining fails to bind."""
-    import os
-    import signal
-    pid = _mlx._listener_pid(port)
-    if pid is None:
-        print(f"iris: {label} — nothing listening on :{port}")
-        return True
-    print(f"iris: stopping {label} pid {pid} on :{port}...")
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return True
-
-    # WAIT FOR THE PROCESS, NOT THE PORT. uvicorn drops its listener the instant
-    # SIGTERM lands and keeps the process alive until every in-flight request
-    # finishes; a port check says "free" while a zombie keeps draining and the door's
-    # admission slots stay pinned to it. Give it `drain_s` to finish real work, then
-    # SIGKILL — a request that cannot finish inside the drain is a hung one, and the
-    # caller's bounce contract already covers a lost render.
-    def _alive() -> bool:
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
-    for waited in range(drain_s):
-        if not _alive():
-            print(f"iris: {label} pid {pid} exited after {waited}s")
-            break
-        time.sleep(1)
-    else:
-        print(f"iris: {label} pid {pid} still draining after {drain_s}s — SIGKILL "
-              f"(whatever it was waiting on was not going to finish)", file=sys.stderr)
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        for _ in range(10):
-            if not _alive():
-                break
-            time.sleep(0.5)
-    for waited in range(10):
-        if _mlx._listener_pid(port) is None:
-            return True
-        time.sleep(1)
-    print(f"iris: ERROR — {label} still holds :{port} after SIGKILL", file=sys.stderr)
-    return False
+    """One stop rule for the whole rig; see proc.stop_port."""
+    return proc.stop_port(port, label, drain_s)
 
 
 def _stop(*, door_only: bool = False) -> bool:
@@ -1268,32 +995,12 @@ def _stop(*, door_only: bool = False) -> bool:
     # the one request that died.
     ok = _stop_port(_door_port(), "iris", 5)
     if door_only:
-        print("iris: --door-only — llama-server, irisd and arke left running")
+        print("iris: --door-only — the sidecars, irisd and arke left running")
         return ok
-    # The Mac's own caption server (llama-server on vlm.local.url, port 1219). It
-    # holds the Q6_K weights — about 34 GB — and until 2026-09-22 nothing stopped it:
-    # `iris stop` took the door, irisd and Arke down and left it resident. A caption
-    # in flight takes 10–15 s; 30 s to drain, then SIGKILL.
-    lp = _vlm_local_port()
-    if lp is not None:
-        ok = _stop_port(lp, "llama-server (vlm.local)", 30) and ok
-    else:
-        print("iris: vlm.local disabled — no llama-server to stop")
-    jp = _vlm_jev_ports()
-    if jp is not None:
-        ok = _stop_port(jp[0], "Bonsai-JEV wrapper (vlm.jev)", 15) and ok
-        ok = _stop_port(jp[1], "Bonsai-JEV llama-server (vlm.jev)", 30) and ok
-    vp = _video_embed_port()
-    if vp is not None:
-        # one embed is ~6 s; a long clip's decode adds a few more
-        ok = _stop_port(vp, "video embed server (video_embed)", 30) and ok
-    ap = _apple_vision_port()
-    if ap is not None:
-        ok = _stop_port(ap, "Apple Vision server (apple_vision)", 15) and ok
-    gp = _gliner_port()
-    if gp is not None:
-        # a batch of 32 short texts is ~2 s
-        ok = _stop_port(gp, "GLiNER server (gliner)", 15) and ok
+    for sc in reversed(sidecars.SIDECARS):
+        port = sc.port()
+        if port is not None:
+            ok = _stop_port(port, sc.stop_label(), sc.drain_s) and ok
     if _irisd_cmd() is not None:
         ok = _stop_port(_mlx_port(), "irisd", 150) and ok
     else:
@@ -1317,7 +1024,7 @@ def _serve() -> None:
     except ValueError as e:
         print(f"iris: {e}", file=sys.stderr)
         raise SystemExit(2)
-    pid = _mlx._listener_pid(port)
+    pid = proc.listener_pid(port)
     if pid is not None:
         print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`",
               file=sys.stderr)
@@ -1345,7 +1052,7 @@ def _status() -> None:
     import json
     import urllib.request
     port = _door_port()
-    pid = _mlx._listener_pid(port)
+    pid = proc.listener_pid(port)
     if pid is None:
         print(f"iris: DOWN — nothing listening on :{port}")
         raise SystemExit(1)

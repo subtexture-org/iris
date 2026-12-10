@@ -99,26 +99,20 @@ def kind_of(path: str) -> str:
 
 # ── sidecars ──────────────────────────────────────────────────────────────────────
 def sidecar_specs() -> dict[str, dict]:
-    """name → {enabled, url, path}: every process the door relays to, from config."""
-    vlm = config.section("vlm")
-    local = vlm.get("local") if isinstance(vlm.get("local"), dict) else {}
-    jev = vlm.get("jev") if isinstance(vlm.get("jev"), dict) else {}
+    """name → {enabled, url, path}: every process the door relays to, from config.
+    The local sidecars come from the one table (sidecars.SIDECARS); irisd and the
+    fixed remote servers are added here because the door never starts them from it."""
+    from . import sidecars
     host = config.get("mlx", "host") or "127.0.0.1"
     port = int(config.get("mlx", "port", default=1218) or 1218)
 
-    def spec(section: dict, path: str) -> dict:
-        return {"enabled": bool(section.get("enabled")), "url": section.get("url"), "path": path}
+    def remote(name: str) -> dict:
+        section = config.section(name)
+        return {"enabled": bool(section.get("enabled")), "url": section.get("url"), "path": "/healthz"}
 
-    return {
-        "irisd": {"enabled": True, "url": f"http://{host}:{port}", "path": "/health"},
-        "vlm.local": spec(local, "/health"),
-        "vlm.jev": spec(jev, "/health"),
-        "video_embed": spec(config.section("video_embed"), "/health"),
-        "apple_vision": spec(config.section("apple_vision"), "/health"),
-        "gliner": spec(config.section("gliner"), "/health"),
-        "face": spec(config.section("face"), "/healthz"),
-        "dino": spec(config.section("dino"), "/healthz"),
-    }
+    return ({"irisd": {"enabled": True, "url": f"http://{host}:{port}", "path": "/health"}}
+            | sidecars.probe_specs()
+            | {"face": remote("face"), "dino": remote("dino")})
 
 
 _sidecars: dict[str, dict] = {}

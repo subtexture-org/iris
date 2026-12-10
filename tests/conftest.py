@@ -108,6 +108,10 @@ def _isolated(monkeypatch):
         raise RuntimeError("tests have no tailnet")
     monkeypatch.setattr(percept, "_status", no_tailnet)
     monkeypatch.setattr(vlm, "_status", no_tailnet)
+    # The door keeps one pooled HTTP client for the life of the process. Each test
+    # client runs its own event loop, so a pooled connection must not outlive a test.
+    from iris import door
+    monkeypatch.setattr(door, "_aclient", None)
     _violations.clear()
     yield
     config.reload()
