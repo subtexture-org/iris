@@ -1,31 +1,22 @@
-"""Iris — the seeing eye, as a standalone class.
+"""Eye: Iris's perception engine, as a standalone class.
 
-Extracted from CoPIA's `copia.iris.Iris` (Day 66). This is the ENGINE layer: the
-model lifecycles + the raw gazes that take bytes/paths/text and return generic,
-application-agnostic data (captions, vectors, regions, skeleton frames, poses).
+This is the ENGINE layer: the model lifecycles and the raw gazes that take bytes,
+paths or text and return generic, application-agnostic data (captions, vectors,
+regions, skeleton frames, poses). It answers "what is in this image", "move this
+text", "where is this pose"; the caller decides what to do with the answer. It
+contains no web code: server.py maps its results and exceptions to HTTP.
 
-What it does NOT contain — by design, the CoPIA "art director" half stays in CoPIA:
-  - watch/read  (conversation → 15-element copia Scene + chevron precedence)
-  - blink/stamp (writing copia: EXIF fields)
-  - the qwen_scene taxonomy + transcript reading
-Those are application logic. Iris answers "what is in this image / move this
-text / where is this pose" generically; the consumer decides what to DO with it.
+Config-driven (no env vars) through iris.config.
 
-Config-driven (no env vars), via Iris's OWN config (iris.config), NOT
-copia.config.json. The two paths it needs — the HY-Motion spike root and the forge
-render url — read from there.
-
-BACKEND POLICY: mlx-FIRST, on-device, Apple-Silicon-opinionated. Qwen3.5-9B
-(mlx-vlm) drives see/watch-class captioning AND generate_text (the Day-9
-centralized rig — one model for see + text); embed is Qwen3-VL-Embedding-2B (the
-embedding-head sibling); SAM3 (mlx) grounds segment; HY-Motion (own venv,
-subprocess) drives move. ONE exception: with vlm.local.enabled, compose and
-generate_text write through the local model server (vlm.local.url) instead of the
-resident text model. There is no fallback between the two: with vlm.local enabled and
-its server down, both answer 503.
-
-The four gazes are the *seeing*. In CoPIA there was a fifth verb (blink) that
-*recorded* — that lives in the consumer now, because recording is application-shaped.
+BACKEND POLICY: MLX first, on-device, for Apple Silicon. One vision-language model
+(mlx-vlm, chosen by `tier`) writes captions; the text model (mlx-lm, the same model id
+on both tiers) serves generate_text and compose; the embed model is
+Qwen3-VL-Embedding-2B; SAM3 (mlx) grounds segment; RTMW (onnxruntime, CPU) finds
+poses; HY-Motion (its own venv, a subprocess) drives move; ERNIE-Image-Aes (torch)
+scores aesthetics. One exception to on-device MLX for text: with vlm.local.enabled,
+compose and generate_text write through the local model server (vlm.local.url)
+instead of the resident text model. There is no fallback between the two: with
+vlm.local enabled and its server down, both answer 503.
 """
 from __future__ import annotations
 
@@ -38,42 +29,31 @@ from . import config
 
 
 class RenderUnavailableError(RuntimeError):
-    """The RENDER backend (forge) or a required model is UNAVAILABLE — transient,
-    NOT a bad request. The render-side twin of SeePassError; same load-bearing split
-    (the Day-93 render-unavailable bounce contract with @w4r3z):
+    """The render server is UNAVAILABLE: transient, not a bad request.
 
-      - backend UNREACHABLE (connection refused / DNS / timeout) or forge 5xx →
-        raise THIS → /render maps it to 503 Retry-After → the Pool worker
-        REQUEUES with NO attempt burn (the render server is bounced/swapped/OOM;
-        the same ticket renders fine once the operator brings it back).
-      - the REQUEST is wrong (forge 4xx — bad prompt, unknown model) → a plain
-        RuntimeError → 4xx → the worker FAILS it toward `dead`.
+      - unreachable (connection refused, DNS, timeout) or answering 5xx → raise THIS
+        → /render answers 503 Retry-After → a caller retries without counting it
+        against the job; the same request renders once the server is back.
+      - the REQUEST is wrong (the render server answers 4xx) → a plain RuntimeError.
 
-    The one rule (W4R3Z's spec): down ≠ bad. Backend's the problem → 503; request's
-    the problem → 4xx. Detection keys off config.render.url (the sole forge talker),
-    never a hardcoded host.
+    The one rule: down is not bad. The backend is the problem → 503; the request is
+    the problem → not a 503.
 
-    `admission` (2026-08-29, @nomia's ask): when the refusal is ADMISSION CONTROL
-    rather than a dead backend, the raiser attaches {"max_in_flight": N,
-    "current_in_flight": M} and the 503 handler copies it into the body. Reason:
-    Horae discovers our concurrency ceiling by probing — one refusal used to teach
-    it exactly one bit ("that was too deep"), so climbing 2→6 cost four separate
-    successful probes and 5-15 min of partly-idle fleet after every change. With
-    the ceiling stated in the refusal, one probe teaches the whole number.
-    This is ENRICHMENT of an answer we already send, never a feed anyone
-    subscribes to — Horae keeps exactly one scheduler, and the concurrency number
-    stays a reading it takes, never a setting we push."""
+    `admission`: when the refusal is admission control rather than a dead backend, the
+    raiser attaches {"max_in_flight": N, "current_in_flight": M} and the 503 handler
+    copies it into the body, so a caller that finds the concurrency ceiling by probing
+    learns the whole number from one refusal. It is a fact stated in an answer Iris
+    already sends, never a setting pushed to anyone."""
 
     #: Set ONLY on an admission refusal — {max_in_flight, current_in_flight}.
     admission: dict | None = None
 
     #: The DISCRIMINATOR, always emitted as an explicit value in the 503 body, never
-    #: inferred from which keys are present (@nomia's ruling, 2026-08-29: an absent
-    #: key cannot be told apart from one a serializer dropped or an old version never
-    #: sent — it fails silently and in the safe-LOOKING direction):
-    #:   "admission"    — Iris is full. The fleet is fine; come back in seconds.
-    #:   "busy"         — a box exists that could do this, none is free right now.
-    #:   "backend_down" — no reachable box, or the chosen one failed. Somebody look.
+    #: inferred from which keys are present (an absent key cannot be told apart from
+    #: one a serializer dropped or an older version never sent):
+    #:   "admission"    Iris is full. The render servers are fine; come back in seconds.
+    #:   "busy"         a server exists that could do this, none is free right now.
+    #:   "backend_down" no reachable server, or the chosen one failed.
     #: Default is the conservative reading, so a path that forgets to set it never
     #: quietly downgrades a real outage into "just busy".
     reason: str = "backend_down"
@@ -81,53 +61,45 @@ class RenderUnavailableError(RuntimeError):
 
 
 class SeePassError(RuntimeError):
-    """A see-pass FAILED for an INFRA reason (timeout / nonzero exit / cold model),
-    NOT because the image was un-seeable. The distinction is load-bearing (#117):
+    """A see-pass FAILED for an infrastructure reason (a timeout, a cold or busy model,
+    an exhausted GPU allocator), NOT because the image could not be seen. The two
+    must stay distinct:
 
-      - INFRA failure  → raise THIS → /see_embed maps to 503 Retry-After → the worker
-        RETRIES (the eye was cold/busy; the same image will see fine warm).
-      - genuinely empty (non-image, truly degenerate) → return {} → /see_embed 422 →
-        the worker SKIPS (re-seeing a non-image is pointless).
+      - infrastructure failure → raise THIS → 503 Retry-After → a caller RETRIES (the
+        same image will see fine once the model is warm).
+      - nothing to see (not an image, collapsed output) → return {} → /see_embed 422
+        → a caller SKIPS (seeing a non-image again is pointless).
 
-    THE BUG THIS FIXES (Day 88, the cold-VL strand): see() used to return {} on a
-    timeout too, indistinguishable from a real empty. Combined with #116's 422-on-{},
-    a render that landed while the VL was cold (e.g. right after an eye restart) got
-    PERMANENTLY stranded — PNG on disk, no vector, never in the gallery (2,664 such
-    blobs found Day 88). A timeout is a FAILURE, not a result; it must be loud +
-    retryable, never a silent empty. See also: the worker should warmup-gate the
-    see-pass so a cold call never happens (W4R3Z's half), and there is NO central
-    error log yet — these failures only land in scattered per-daemon stderr, which is
-    why this went unnoticed until the gallery gap (TODO: a shared failure sink)."""
+    A timeout answered as {} would be indistinguishable from a real empty result, and
+    a caller that treats empty as final would drop an image that only arrived while
+    the model was cold. A timeout is a failure, not a result."""
 
 
 # ── THE ABORT GUARD: always mx.eval() BEFORE numpy touches an MLX array ──────────
 def _mx_settle(x, *, where: str):
     """Force MLX evaluation before handing `x` to numpy. Returns `x` unchanged.
 
-    WHY THIS EXISTS — the Day-20 crash (2026-08-20), which killed Iris four times in
-    five days and took the whole server down each time, mid-request:
+    WHY THIS EXISTS:
 
     MLX is LAZY. `np.asarray(mlx_array)` is what actually runs the GPU work, and it
-    runs it from inside CPython's buffer-protocol slot — a C boundary with no C++
+    runs it from inside CPython's buffer-protocol slot, a C boundary with no C++
     handler above it. When MLX's allocator throws in there (Metal resource limit,
-    oversize buffer, …) the exception finds NO CATCH, hits std::terminate, and
-    SIGABRTs the entire process. Calling mx.eval() first moves the identical throw
-    into a nanobind-wrapped call, which translates it into a normal Python
-    RuntimeError. Same failure; survivable instead of fatal.
+    oversize buffer, ...) the exception finds NO CATCH, hits std::terminate, and
+    SIGABRTs the entire process, mid-request. Calling mx.eval() first moves the
+    identical throw into a nanobind-wrapped call, which translates it into a normal
+    Python RuntimeError. Same failure; survivable instead of fatal.
 
-    MEASURED BOTH WAYS on the same over-limit allocation (scratchpad/catch3.py):
-        mx.eval(a)     -> RuntimeError("[metal::malloc] …")   process lives
+    Measured both ways on the same over-limit allocation:
+        mx.eval(a)     -> RuntimeError("[metal::malloc] ...")   process lives
         np.array(a)    -> libc++abi: terminating due to uncaught exception  ABORT
 
     READ THIS BEFORE DELETING A `_mx_settle` CALL: wrapping the numpy conversion in
-    `try/except Exception` does NOT protect it. It cannot — the process dies at the
-    C++ level and no Python exception is ever raised. eye.py's segment() had exactly
-    such a try/except around `np.array(state["masks"])` and it caught nothing. The
-    guard has to be the eval, not the except. Eval first, always.
+    `try/except Exception` does NOT protect it. It cannot: the process dies at the
+    C++ level and no Python exception is ever raised. The guard has to be the eval,
+    not the except. Eval first, always.
 
-    This does NOT fix the underlying buffer leak (task #45) — it converts a total
-    outage into one failed request, which the Pool worker requeues without burning
-    an attempt (confirmed with @th34 against ticket 30228).
+    This does not fix whatever exhausted the allocator. It turns a dead process into
+    one failed request that a caller can retry.
     """
     # Only MLX arrays need settling. SAM3/embed sometimes hand back plain numpy or a
     # list already — evaluating those is a no-op at best and a surprise at worst, so
@@ -147,11 +119,11 @@ def _mx_settle(x, *, where: str):
     except RuntimeError as e:
         msg = str(e)
         if "metal::malloc" in msg or "Resource limit" in msg:
-            # The buffer ceiling (or an oversize request). A bounce clears it, so this
-            # is transient by the worker's contract: 503, requeue, no attempt burned.
+            # The buffer ceiling (or an oversize request). A restart clears it, so
+            # this is transient: 503, and the caller retries.
             raise SeePassError(
-                f"{where}: MLX GPU allocator exhausted ({msg[:160]}) — Iris needs a "
-                f"bounce; see task #45"
+                f"{where}: MLX GPU allocator exhausted ({msg[:160]}); irisd needs a "
+                f"restart"
             ) from e
         raise          # any other compute error surfaces as it is
     return x
@@ -329,12 +301,10 @@ def _compose_via_qwen(system: str | None, user: str, max_tokens: int,
             f"that is not a chat completion ({type(e).__name__})") from e
 
 def _strip_think(text: str) -> str:
-    """Drop any thinking-model scaffolding from a generated prompt. Qwen3 is a
-    thinking model; even with /no_think it sometimes emits a stray `<think>...`
-    block or a bare closing `</think>` before the real answer. Strip a leading
-    think block, any orphan tags, and surrounding whitespace so the prompt that
-    reaches the renderer is clean prose (render-tells-the-truth: caught this on the
-    first /compose call, Day 79)."""
+    """Drop any thinking-model scaffolding from generated text. Qwen3 is a thinking
+    model; even with thinking off it sometimes emits a stray `<think>...` block or a
+    bare closing `</think>` before the real answer. Strip a leading think block, any
+    orphan tags, and surrounding whitespace, so what comes back is clean prose."""
     s = (text or "").strip()
     # a full <think>...</think> block: keep only what's after it
     if "</think>" in s:
@@ -344,19 +314,18 @@ def _strip_think(text: str) -> str:
     return s.strip()
 
 
-# Map a model name → its model-keyed caption field. The model is encoded IN the
-# field name so a re-caption by a different model writes its OWN keyed field and
-# never overwrites. Generic here (no copia ontology assumption) — the consumer maps
-# these to whatever ontology it likes.
+# Map a model name → its model-keyed caption field. The model is encoded IN the field
+# name, so a caption written later by a different model lands in its own field and
+# never overwrites this one. What the fields mean downstream is the consumer's
+# business.
 _MODEL_CAPTION_FIELD = {
     "Qwen3-VL-8B": "qwenvl8bCaption",
     "Qwen3-VL-8B-Instruct-8bit": "qwenvl8bCaption",
     "Qwen3-VL-8B-Instruct": "qwenvl8bCaption",
-    # Qwen3.5-9B (the Day-7 centralized rig). Explicit entry → a STABLE slug decoupled
-    # from the config string: the bare sanitizer would yield "qwen359bmlx8bit" (carries the
-    # quant suffix, brittle to a reconfig). copia:qwen35vl9bCaption was homed in v0.18
-    # (1523f68); this map makes the eye emit that exact predicate name (kit-copia walk,
-    # 2026-06-30). copia:caption stays canonical; this is the model-keyed RAW copy.
+    # An explicit entry gives a stable name that does not depend on the config
+    # string: the sanitizer below would yield "qwen359bmlx8bit", which carries the
+    # quantization suffix and changes with it. `caption` stays the canonical field;
+    # this is the model-keyed raw copy.
     "Qwen3.5-9B-MLX-8bit": "qwen35vl9bCaption",
 }
 
@@ -374,22 +343,20 @@ def _caption_fields(seen: str, model: str) -> dict:
 
 
 class Eye:
-    """Iris's perception engine — the seeing eye.
+    """Iris's perception engine.
 
-    Owns the model lifecycles in ONE place (mlx_vlm state-creep guard included).
-    The gazes: see / embed / segment / move / see_pose / generate_text.
-
-    Parameters mirror the original Iris constructor so the CoPIA art-director (which
-    will call this over HTTP) sees no behavior change.
+    Owns the model lifecycles in one place. The gazes: see / vl / embed / segment /
+    see_pose / aes / move, plus generate_text, compose, render and upscale.
 
     Parameters
     ----------
-    model : str           the mlx-vlm model id (Qwen3.5-9B-MLX-8bit)
-    dummy_image : Path    1x1 placeholder for text-continuation use of the VL model
+    model : str           the mlx-vlm model id that writes captions
+    dummy_image : Path    1x1 placeholder for text-only use of the VL model
     reload_every : int    reload the resident VL every N calls; 0 (default) disables
-    timeout : int         per-call subprocess timeout (seconds)
-    embed_model : str     the resident embedding model (Qwen3-VL-Embedding-2B-8bit)
-    text_model : str      the plain-text LLM (Qwen3.5-9B-MLX-8bit) for generate_text
+    timeout : int         per-call subprocess timeout for see() (seconds)
+    embed_model : str     the resident embedding model
+    text_model : str      the plain-text LLM for generate_text and compose
+    sam3_checkpoint : str | None   a hub repo id for SAM3; None = the builder's default
     """
 
     def __init__(self, model: str, dummy_image: Path,
@@ -401,25 +368,23 @@ class Eye:
         self.dummy_image = Path(dummy_image)
         self.reload_every = reload_every
         self.timeout = timeout
-        self._call_count = 0  # since last (re)load — drives the state-creep guard
+        self._call_count = 0  # calls since the last (re)load; drives the count-based reload
         self.embed_model = embed_model
         self._embed = None        # (model, processor) tuple once loaded
-        # SAM3 checkpoint: None → hub-default (full-precision sam3-image); a repo id
-        # (e.g. "mlx-community/sam3-8bit") → that variant. Read by _load_sam3 (the
-        # override hook, now wired through from the tier config). The tier switch uses
-        # this to run the lighter 8bit SAM3 on the `medium` tier.
+        # SAM3 checkpoint: None → the builder's default (full-precision sam3-image); a
+        # hub repo id → that variant. Read by _load_sam3; set from the tier config.
         self.sam3_checkpoint = sam3_checkpoint
         self._sam3 = None         # the built SAM3 image model once loaded
         self._pose_rtmw = None    # rtmlib Wholebody (RTMW, ONNX) once loaded — local pose
-        self._spike_root_cached = None  # resolved hy-motion-spike/HY-Motion-1.0 path
+        self._spike_root_cached = None  # the resolved paths.hy_motion_spike
         self.text_model = text_model
         self._text_llm = None     # (model, tokenizer) tuple once loaded
         self._aes = None          # (model, tokenizer, model_id, device) once loaded — ERNIE-Image-Aes
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def reload(self) -> None:
-        """Reset the state-creep counter. (Subprocess gazes get a clean process each
-        call; resident gazes drop+reload weights in their own guard.)"""
+        """Reset the call counter. (A subprocess gaze gets a clean process each call;
+        the resident gazes drop and reload weights in _reload_resident.)"""
         self._call_count = 0
 
     def _maybe_reload(self) -> None:
@@ -451,7 +416,7 @@ class Eye:
         return self._resident
 
     def _reload_resident(self):
-        """Drop + reload the resident weights to clear in-process state-creep."""
+        """Drop and reload the resident weights, to clear a bad in-process state."""
         print(f"  iris: state-creep guard — reloading RESIDENT VL "
               f"after {self._call_count} calls", file=sys.stderr)
         self._resident = None
@@ -460,21 +425,18 @@ class Eye:
 
     # ── the describe prompt (literal, anti-flattery) ──────────────────────────
     _SEE_PROMPT = (
-        # /no_think: Qwen3/3.5 is a thinking model — without this it prefixes the
-        # caption with a <think>...</think> block (Day 89, after the VL swap to
-        # Qwen3.5-9B). The directive turns thinking OFF so the caption is clean prose.
+        # /no_think: Qwen3/3.5 is a thinking model; without this it prefixes the
+        # caption with a <think>...</think> block. (Qwen3 honours the directive; for
+        # Qwen3.5 the chat template's enable_thinking flag does the work.)
         "/no_think\n"
         "Describe ONLY what you actually see in this image — do not guess intent "
         "or backstory. In 2-3 sentences cover: framing, camera angle, lighting, "
         "who/what is depicted, posture, expression, attire, location, mood, and "
         "especially the MEDIUM (photo / oil / charcoal / 3D-render) and visual "
         "STYLE. Be literal. If the subject looks hunched, sad, or distorted, SAY SO."
-        # POSITIVE NOUN STEER (Day 92, #figure): deleting "figure" from THIS prompt
-        # didn't stop Qwen3.5 from reaching for it in free generation — "a figure" /
-        # "a humanoid figure" is the model's default word for an unnamed person, so
-        # it surfaced ~half the time post-fix (a coin-flip, not a fix). The cure is a POSITIVE redirect of
-        # the default noun, not a deletion. Keep the fork general — share/ingest
-        # captions arbitrary people, so woman/man/person all matter.
+        # A positive steer for the default noun: left alone, the model calls an
+        # unnamed person "a figure" about half the time, and deleting the word from
+        # this prompt does not stop it. Naming the word to use instead does.
         " When a person is the main subject, name them naturally as 'the woman', "
         "'the man', or 'the person' — NEVER 'a figure' or 'a humanoid figure'."
         "\n\nThen, on a final line by itself, output:\n"
@@ -482,12 +444,9 @@ class Eye:
         "segmentable things visible — concrete nouns a segmentation model could "
         "outline (person, hand, eye, hair, harp, rock, doorway, sky). EXCLUDE "
         "abstract/style words like lighting, mood, medium, composition, style.>"
-        # SCENE TAGS (Day 88, #119): the see-stage twin of the compose checklist —
-        # tag the rendered image with the same scene* fields the UI shows. Short
-        # values (a phrase each), one per line, blank if not applicable. The parser
-        # is forgiving (missing/extra lines are fine); these enrich the Moment so the
-        # gallery's scene* fields come from PERCEPTION (what's actually in the pixels),
-        # not only the compose-stage prompt narrative.
+        # SCENE tags: short values (a phrase each), one per line, omitted if not
+        # applicable. The parser is forgiving (missing or extra lines are fine).
+        # They describe what is in the pixels, as perceived.
         "\nThen, after OBJECTS, output a SCENE block — each on its own line, "
         "'key: value', value a short phrase (omit a line if truly N/A):\n"
         "SCENE:\n"
@@ -505,7 +464,7 @@ class Eye:
         "sceneLocation: <where — e.g. studio, cliffside, server room>"
     )
 
-    # the scene* tags the SEE prompt emits, parsed into Moment fields (Day 88, #119).
+    # the scene* tags the see prompt asks for, parsed into fields of the result
     _SCENE_TAG_KEYS = (
         "sceneCamera", "sceneFraming", "scenePosture", "sceneGaze",
         "sceneExpression", "sceneAction", "sceneEnergy", "sceneMood",
@@ -514,15 +473,13 @@ class Eye:
 
     @staticmethod
     def _strip_footer(text: str) -> str:
-        """Strip mlx_vlm's banner WRAPPER off the generated text. Newer mlx_vlm
+        """Strip mlx_vlm's banner wrapper off the generated text. Newer mlx_vlm
         prints to STDOUT both a LEADING header ('==========\\nFiles: [...]\\n\\n
         Prompt: <echoed chat-template ending in <|im_start|>assistant>\\n\\n') AND a
         TRAILING stats footer ('\\n==========\\nPrompt: <n> tokens ...'). The real
-        model output is BETWEEN them. (Day 83 fix: only the trailing footer was
-        stripped before, so the leading 'Files:/Prompt:' banner survived into raw →
-        _is_degenerate flagged it → see() silently returned {}. Caught when every
-        conv see-pass derived zero nouns.) Handles old output (no banner) unchanged.
-        (In CoPIA this lived in qwen_scene.strip_qwen_footer; inlined here.)"""
+        model output is BETWEEN them, and both must go: a surviving 'Files:/Prompt:'
+        banner looks like collapsed output and the caption is thrown away. Output
+        with no banner passes through unchanged."""
         if not text:
             return text
         # 1. trailing footer: cut at the LAST '===' divider (stats live after it).
@@ -566,9 +523,9 @@ class Eye:
 
     @classmethod
     def _parse_scene_tags(cls, raw: str) -> dict:
-        """Pull the SCENE block's 'sceneX: value' lines into a {sceneX: value} dict
-        (Day 88, #119). Forgiving: only known _SCENE_TAG_KEYS are kept, blank/N/A
-        values dropped, values trimmed + length-capped. Missing block → {}."""
+        """Pull the SCENE block's 'sceneX: value' lines into a {sceneX: value} dict.
+        Forgiving: only known _SCENE_TAG_KEYS are kept, blank/N/A values dropped,
+        values trimmed and length-capped. Missing block → {}."""
         out = {}
         for key in cls._SCENE_TAG_KEYS:
             mm = _re.search(rf"(?im)^\s*{key}\s*:\s*(.+?)\s*$", raw)
@@ -583,13 +540,15 @@ class Eye:
 
     # ── gaze: SEE (image → honest caption + segmentable objects) ──────────────
     def see(self, image_path: Path | str, max_tokens: int = 460) -> dict:
-        """A Qwen-VL pass describing what is ACTUALLY in the image — the honest
-        mirror. ONE pass yields TWO things: the anti-flattery DESCRIPTION (the
-        embedding source) AND a clean list of segmentable OBJECTS (the segment()
-        query list). Subprocess-per-call (clean process, immune to state-creep).
+        """A VL pass describing what is actually in the image. ONE pass yields the
+        literal DESCRIPTION, a list of segmentable OBJECTS (a query list for
+        segment()) and the scene tags. Subprocess per call: a clean process that loads
+        the model, runs once and exits, so no bad state carries over.
 
-        Returns {"caption": <desc>, "<model>Caption": <desc>, "sceneObjects": [..]}
-        (sceneObjects omitted if none parsed); {} on timeout / nonzero exit.
+        Returns {"caption": <desc>, "<model>Caption": <desc>, "sceneObjects": [..],
+        scene*...} (sceneObjects omitted if none parsed); {} when the image cannot be
+        seen (missing file, nonzero exit, collapsed output). Raises SeePassError on a
+        timeout and ModelsOffError when models.load_at_boot is false.
         """
         image_path = Path(image_path)
         if not image_path.exists():
@@ -614,21 +573,17 @@ class Eye:
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            # #117: a TIMEOUT is UNAMBIGUOUSLY transient (cold/busy model) — the image
-            # would see fine warm. Raise loud + retryable, never a silent {} that strands
-            # the render. (This is THE cold-VL strand bug; timeout is the only see-failure
-            # that's always transient.)
+            # A timeout is unambiguously transient (a cold or busy model): the image
+            # would see fine warm. Raise, retryable; never a silent {}.
             print("iris.see: pass TIMED OUT (transient)", file=sys.stderr)
             raise SeePassError(f"see timed out after {self.timeout}s (cold/busy VL)")
         finally:
             self._call_count += 1
         if result.returncode != 0:
-            # NONZERO EXIT is AMBIGUOUS (verified Day 88 by running it): a non-image makes
-            # mlx_vlm exit 1 with a ValueError (PERMANENT — skip is right), and so would a
-            # rare model crash (transient). We do NOT raise here: treating nonzero as
-            # transient would make the worker RETRY a non-image forever. Return {} → 422 →
-            # skip, the safe default. (A genuine crash recovers on the NEXT render anyway;
-            # only a timeout is worth the retry, and that's handled above.)
+            # A nonzero exit is ambiguous: a non-image makes mlx_vlm exit 1 (permanent,
+            # skipping is right) and so would a rare model crash (transient). Treating
+            # it as transient would make a caller retry a non-image forever, so return
+            # {} → 422 → skip. Only a timeout is worth the retry, handled above.
             print(f"iris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
                   f"{result.stderr[-500:]}", file=sys.stderr)
             return {}
@@ -642,14 +597,14 @@ class Eye:
         fields = _caption_fields(seen, self.model)
         if objects:
             fields["sceneObjects"] = objects
-        fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
+        fields.update(self._parse_scene_tags(raw))   # scene* tags from the SCENE block
         return fields
 
     def see_resident(self, image_path: "Path | str", max_tokens: int = 460) -> dict:
-        """Resident-model twin of see() — same output, but the model stays loaded
-        between calls (the backfill / high-volume fast-path). In-process state-creep
-        guard drops+reloads weights every reload_every calls; degenerate output
-        forces a reload (the model is in a bad state, not just this image)."""
+        """Resident-model twin of see(): same output, but the model stays loaded
+        between calls (the fast path for volume). Collapsed output forces a reload of
+        the weights (the model is in a bad state, not just this image); reload_every
+        above 0 also reloads every that many calls."""
         image_path = Path(image_path)
         if not image_path.exists():
             print(f"iris.see_resident: no such image {image_path}", file=sys.stderr)
@@ -662,17 +617,13 @@ class Eye:
         model, processor = self._load_vl()
         if self._see_template is None:
             from mlx_vlm.prompt_utils import apply_chat_template
-            # enable_thinking=False: Qwen3.5 is a thinking model. WITHOUT this the
+            # enable_thinking=False: Qwen3.5 is a thinking model. Without this the
             # template primes the turn with an OPEN `<think>` block, so the model
-            # dumps its full chain-of-thought ("The user wants...", "1. **Analyze**")
-            # as the caption AND runs out of max_tokens before it ever emits the
-            # OBJECTS / SCENE block (so scene* tags came back empty). The text /no_think
-            # in _SEE_PROMPT does NOT control the template and was being ignored (Day 90).
-            # enable_thinking=False emits a pre-closed empty think block → the model goes
-            # straight to clean prose + the full structured block. The subprocess see()
-            # path already gets this for free (mlx_vlm.generate CLI defaults thinking OFF);
-            # only this resident path — the LIVE conversational see — was leaking. This
-            # mirrors compose()/compose2() which already pass enable_thinking=False.
+            # writes its chain of thought as the caption and runs out of max_tokens
+            # before the OBJECTS / SCENE block. The /no_think text in _SEE_PROMPT does
+            # not control the template. With the flag the template emits a pre-closed
+            # empty think block and the model goes straight to the answer. (The
+            # subprocess see() gets this from the mlx_vlm.generate CLI's default.)
             self._see_template = apply_chat_template(
                 processor, model.config, self._SEE_PROMPT, num_images=1,
                 enable_thinking=False)
@@ -684,12 +635,9 @@ class Eye:
             raw = (r.text if hasattr(r, "text") else str(r))
             raw = _strip_think(self._strip_footer(raw)).strip()
         except Exception as e:
-            # #117: a generate() exception here is AMBIGUOUS (a non-image raises, so would
-            # a crash) — same call as see()'s nonzero-exit: do NOT raise (would retry a
-            # non-image forever). Return {} → 422 → skip. The resident path is the
-            # high-volume backfill; a real crash recovers on the next item. (The one
-            # unambiguously-transient failure — a hard timeout — isn't reachable here:
-            # in-process generate() has no subprocess timeout; that's see()'s territory.)
+            # A generate() exception here is ambiguous (a non-image raises, and so
+            # would a crash): the same call as see()'s nonzero exit. Return {} → 422 →
+            # skip rather than have a caller retry a non-image forever.
             print(f"iris.see_resident: qwen FAILED ({type(e).__name__}: "
                   f"{str(e)[:160]}) — treating as un-seeable", file=sys.stderr)
             return {}
@@ -706,7 +654,7 @@ class Eye:
         fields = _caption_fields(seen, self.model)
         if objects:
             fields["sceneObjects"] = objects
-        fields.update(self._parse_scene_tags(raw))   # #119: scene* tags from the SCENE block
+        fields.update(self._parse_scene_tags(raw))   # scene* tags from the SCENE block
         return fields
 
     # ── gaze: AES (image → ERNIE-Image-Aes aesthetic score, 0–100) ────────────
@@ -770,9 +718,9 @@ class Eye:
             # transformers-5 tied-weights API (`all_tied_weights_keys`, a dict, is read
             # during load: modeling_utils._move_missing_keys_from_meta_to_device), and
             # this venv is pinned UP by mlx-vlm (transformers>=5.5) so we can't pin down.
-            # Safe here because the checkpoint has NO tied weights (lm_head is present +
-            # tie_word_embeddings=false top and llm — verified 2026-07-21) → the honest
-            # answer for this model is the empty mapping.
+            # Safe here because the checkpoint has NO tied weights (lm_head is present
+            # and tie_word_embeddings is false at the top level and in the llm config),
+            # so the empty mapping is the true answer for this model.
             cls = get_class_from_dynamic_module(
                 "modeling_internvl_chat.InternVLChatModel", model_id)
             if not hasattr(cls, "all_tied_weights_keys"):
@@ -845,31 +793,27 @@ class Eye:
     # ── gaze: VL (image + ARBITRARY prompt → raw text) — the dumb model-runner ─
     def vl(self, image_path: "Path | str", prompt: str, *, max_tokens: int = 320,
            temperature: float = 0.3) -> dict:
-        """DUMB MODEL-RUNNER (2026-07-16):
-        run the resident VL over ONE image with the CALLER'S prompt and return the
-        raw text. No parsing, no schema, no scene-tag extraction, no orchestration —
-        the caller owns the prompt AND the parse. /see stays the fixed anti-flattery
-        caption contract; this is the bare model. First consumer: Selkie's aesthetic
-        scoring pass (technical/appeal 1–10 over the Pool corpus, 2026-07-21).
+        """Run the resident VL over ONE image with the CALLER'S prompt and return the
+        raw text. No parsing, no schema, no scene tags: the caller owns the prompt and
+        the parse. see() is the fixed caption contract; this is the bare model.
 
-        Returns {"text": <raw>, "model": <id>} — text may be "" (unreadable image /
-        model error). The resident-model degenerate net stays armed: garbage output
-        triggers the reactive VL reload (protects the SHARED resident model), but the
-        raw text is returned regardless — a failed parse on the caller's side is
-        their retry signal, and the retry lands on the freshly reloaded model."""
+        Returns {"text": <raw>, "model": <id>}; text may be "" (unreadable image or
+        model error). Collapsed output triggers a reload of the resident VL, which
+        every caller shares, but the raw text is returned all the same: a failed parse
+        on the caller's side is its signal to retry, and the retry lands on the
+        reloaded model."""
         image_path = Path(image_path)
         if not image_path.exists():
             print(f"iris.vl: no such image {image_path}", file=sys.stderr)
             return {"text": "", "model": self.model}
         model, processor = self._load_vl()
-        # Per-prompt chat template, cached: a 50k-image batch reuses ONE prompt, so
-        # templating it once matters; the dict stays tiny (bounded: cleared at 32).
+        # Per-prompt chat template, cached: a large batch reuses ONE prompt, so
+        # templating it once matters; the dict stays tiny (cleared at 32 entries).
         tmpl = self._vl_prompt_templates.get(prompt)
         if tmpl is None:
             from mlx_vlm.prompt_utils import apply_chat_template
-            # enable_thinking=False — same law as see_resident/compose: Qwen3.5 is a
-            # thinking model; without this the template opens a <think> block and the
-            # chain-of-thought eats the answer (Day 90).
+            # enable_thinking=False, as in see_resident and compose: without it the
+            # template opens a <think> block and the chain of thought eats the answer.
             tmpl = apply_chat_template(processor, model.config, prompt, num_images=1,
                                        enable_thinking=False)
             if len(self._vl_prompt_templates) >= 32:
@@ -904,10 +848,9 @@ class Eye:
         return self._embed
 
     def embed(self, item):
-        """A retrieval-trained MULTIMODAL embedding — image<->text shared space.
-        Model: Qwen3-VL-Embedding-2B-8bit (the embedding-head sibling of the see
-        eye). Returns a 1-D, L2-normalized float32 numpy vector (2048-d for this
-        model; unit-norm → cosine == dot product).
+        """A retrieval-trained MULTIMODAL embedding: images and text in one space.
+        Returns a 1-D, L2-normalized float32 numpy vector (2048-d for the default
+        Qwen3-VL-Embedding-2B; unit-norm, so cosine == dot product).
 
         `item` : a path (image suffix → {"image": path}; else {"text": s}), or the
         dict form explicitly. Uses the canonical `model.embed([{...}], processor)`.
@@ -925,27 +868,22 @@ class Eye:
 
     def see_embed(self, image_path: "Path | str", max_tokens: int = 320,
                   resident: bool = False) -> dict:
-        """The ATOMIC see+embed — one image, both perceptions, returned together (or
-        neither). This is the SINGLE SOURCE OF the see-pass classification contract
-        (#116/#117): the see-pass has THREE outcomes and a downstream caller treats
-        this result as TERMINAL, so they MUST be distinguished (conflating them
-        stranded 2,664 renders — the cold-VL bug):
+        """See and embed one image, and return both or neither. The see-pass has THREE
+        outcomes, and a caller treats this result as final, so they must be told
+        apart:
 
-          1. INFRA FAILURE (timeout / model crash) → RAISES SeePassError. Transient:
-             the same image sees fine once the VL is warm. Caller retries (the route
-             maps this → 503 Retry-After). The #117 fix — a cold-VL race is never a
-             silent skip.
-          2. GENUINELY UN-SEEABLE (non-image, truly degenerate) → returns {}. The
-             caller skips (route maps → 422); re-seeing a non-image is pointless. #116.
-          3. OK → returns {caption, …see fields…, "vector": [...], "dim": N}. Embed
-             runs ONLY after the see-gate passes, so the caller writes BOTH the caption
-             and the .npy or NEITHER (the #111 atomicity: no orphan caption-no-vector).
+          1. INFRASTRUCTURE FAILURE (a timeout, an exhausted allocator) → RAISES
+             SeePassError. Transient: the same image sees fine once the VL is warm.
+             The route answers 503 Retry-After and the caller retries.
+          2. NOTHING TO SEE (not an image, collapsed output) → returns {}. The route
+             answers 422 and the caller skips; seeing a non-image again is pointless.
+          3. OK → returns {caption, ...see fields..., "vector": [...], "dim": N}.
+             Embed runs only after the see-pass succeeds, so there is never a caption
+             without its vector.
 
-        The HTTP mapping of these three outcomes lives at the ROUTE edge
-        (/see_embed) — this method stays
-        web-layer-free so the contract is one tested Python unit, not duplicated route
-        prose. `resident` picks the in-process VL (backfill) vs the subprocess see()
-        (state-creep-immune, the default).
+        The HTTP mapping lives at the route (/see_embed); this method has no web
+        code. `resident` picks the in-process VL or the subprocess see() (the
+        default).
         """
         fn = self.see_resident if resident else self.see
         result = dict(fn(image_path, max_tokens=max_tokens))  # may raise SeePassError
@@ -962,7 +900,7 @@ class Eye:
             if _models_off():
                 _refuse("SAM3 (segment)", "segment")
             from sam3.model_builder import build_sam3_image_model  # lazy: heavy
-            # sam3_checkpoint is a HF REPO ID (e.g. "mlx-community/sam3-8bit"), so it
+            # sam3_checkpoint is a hub REPO ID (e.g. "mlx-community/sam3-8bit"), so it
             # rides `hf_repo` — NOT `checkpoint_path`, which is a literal file PATH
             # (build_sam3_image_model does load_checkpoint(model, checkpoint_path) →
             # a repo id there fails "could not infer file format from extension").
@@ -1030,11 +968,11 @@ class Eye:
             raise                     # the server holds nothing on purpose — say so
         except RuntimeError as e:
             if "metal::malloc" in str(e) or "Resource limit" in str(e):
-                # GPU allocator exhausted inside the sam3 backbone — transient,
-                # must surface as 503, never a silent empty result (task #45)
+                # GPU allocator exhausted inside the sam3 backbone: transient, must
+                # surface as 503, never a silent empty result
                 raise SeePassError(
                     f"segment: MLX GPU allocator exhausted in sam3 setup "
-                    f"({str(e)[:160]}) — Iris needs a bounce; see task #45") from e
+                    f"({str(e)[:160]}); irisd needs a restart") from e
             print(f"iris.segment: setup failed (RuntimeError: "
                   f"{str(e)[:160]})", file=sys.stderr)
             return []
@@ -1060,12 +998,11 @@ class Eye:
             except RuntimeError as e:
                 if "metal::malloc" in str(e) or "Resource limit" in str(e):
                     # allocator exhausted INSIDE sam3 (set_text_prompt runs the
-                    # grounding pass; its mx.eval — the death-#5 fix in
-                    # sam3_image_processor — raises this catchably now). Same
-                    # transient contract as the _mx_settle sites above.
+                    # grounding pass and evaluates there, so it raises catchably).
+                    # Same transient contract as the _mx_settle sites above.
                     raise SeePassError(
                         f"segment: MLX GPU allocator exhausted in sam3 grounding "
-                        f"({str(e)[:160]}) — Iris needs a bounce; see task #45") from e
+                        f"({str(e)[:160]}); irisd needs a restart") from e
                 print(f"iris.segment: prompt #{prompts.index(prompt)} "
                       f"({len(prompt)} chars) failed "
                       f"(RuntimeError: {str(e)[:120]})", file=sys.stderr)
@@ -1093,9 +1030,9 @@ class Eye:
         return regions
 
     # ── gaze: MOVE (text → OpenPose skeleton frames) ──────────────────────────
-    # HY-Motion pins torch-2.5/py3.12 with its own venv; this package is mlx-first.
-    # Cannot co-import, so we drive the DiT via SUBPROCESS into the spike venv. The
-    # spike root is config-resolved (iris.config: paths.hy_motion_spike).
+    # HY-Motion pins torch-2.5/py3.12 in its own venv and cannot be imported beside
+    # MLX, so it is driven by SUBPROCESS in that venv. Its directory comes from config
+    # (paths.hy_motion_spike).
     def _spike_root(self) -> Path:
         if self._spike_root_cached is None:
             root = config.get("paths", "hy_motion_spike")
@@ -1215,7 +1152,7 @@ class Eye:
         return {"npz": str(npz), "frames_dir": str(frames_dir),
                 "n_frames": n, "seconds": round(n / 30, 2)}
 
-    # ── text LLM (MLX Qwen3.5-9B — the centralized rig) ───────────────────────
+    # ── text LLM (mlx-lm; the model id comes from the tier) ───────────────────
     def _load_text_llm(self):
         if self._text_llm is None:
             if _models_off():
@@ -1227,20 +1164,18 @@ class Eye:
 
     def generate_text(self, prompt: str, *, system: str | None = None,
                       max_tokens: int = 256, no_think: bool = True) -> str:
-        """Plain text generation via the resident text LLM (Qwen3.5-9B).
+        """Plain text generation via the resident text LLM.
 
-        SAMPLING (Day 9): Qwen3.5 needs its OWN params or it degenerates — with bare
-        mlx_lm defaults (presence_penalty=0) it runs away into looping tag-soup, and it
-        does NOT honor Qwen3's /no_think soft-switch token (that's a Qwen3-only convention
-        Qwen3.5 ignores). So: instruct-mode general-task sampling (temp=0.7, top_p=0.8,
-        top_k=20) + presence_penalty=1.5 to stop the loops, and thinking is suppressed via
-        the TEMPLATE flag (enable_thinking=False), never the dead /no_think prepend.
+        SAMPLING: Qwen3.5 needs its own parameters or it degenerates. With bare mlx_lm
+        defaults (presence_penalty=0) it runs away into looping output, and it does
+        not honour Qwen3's /no_think directive. So: instruct-mode sampling (temp=0.7,
+        top_p=0.8, top_k=20) with presence_penalty=1.5 to stop the loops, and thinking
+        is switched off through the chat template (enable_thinking=False).
 
         `system` set → apply the model's CHAT TEMPLATE with a system+user split, so
-        an instruction-heavy prompt (the composer) is understood as a role, not
-        continued as text. Without this the model echoes 'output only the prompt,
-        no lists…' back instead of writing the scene (the Day-82 compose regression).
-        Falls back to the raw-string path if the tokenizer has no chat template.
+        an instruction-heavy prompt is understood as a role, not continued as text.
+        Without this the model echoes the instructions back instead of following
+        them. Falls back to the raw-string path if the tokenizer has no chat template.
 
         With vlm.local.enabled this goes to the local model server instead, the same
         writer compose() uses, and the resident text model is not touched. That
@@ -1259,8 +1194,9 @@ class Eye:
                 messages, add_generation_prompt=True, tokenize=False,
                 enable_thinking=not no_think)
         else:
-            # no chat template: best-effort raw path. /no_think is INERT on Qwen3.5
-            # (kept only for a non-3.5 fallback model); thinking is template-gated above.
+            # no chat template: best-effort raw path. /no_think does nothing on
+            # Qwen3.5 (it is here for other models); the template flag above is what
+            # switches thinking off.
             text = ("/no_think\n" + prompt) if no_think else prompt
         sampler = make_sampler(temp=0.7, top_p=0.8, top_k=20, min_p=0.0)
         logits_processors = make_logits_processors(presence_penalty=1.5)
@@ -1268,21 +1204,11 @@ class Eye:
                             verbose=False, sampler=sampler,
                             logits_processors=logits_processors)
 
-    # ── forge sdapi POST: the ONE talker + the load-bearing error taxonomy ─────
+    # ── RENDER: prompt + loras → PNG bytes ────────────────────────────────────
     #
-    # ── RENDER: prompt + loras → PNG bytes (the headless-Moments paint pass) ───
-    #
-    # SPIKE (Day 79): the render that used to live in copia (MomentPipeline._render
-    # → scripts/copia-gen). Pulled into Iris because THERE IS NO MomentPipeline
-    # for everyone else — a squaddie with just git-lex + Pool + Iris has no copia
-    # package. So the eye that already SEES also RENDERS. Self-contained forge sdapi
-    # client (ported from copia-gen's proven wire protocol), ZERO copia imports.
-    #
-    # CRITICAL (the bug that drove this, Day 79): LoRAs come ONLY from the `loras`
-    # arg (the brief). This NEVER reads CoPIA's UI armed tray (.armed_lora.json) —
-    # that coupling is exactly what leaked 5 UI-armed LoRAs into a "base"
-    # conversational render. Conversational passes loras=[] → genuinely base. CoPIA's
-    # creative armed tray stays CoPIA's business, fully decoupled.
+    # A self-contained sdapi client, so a caller needs nothing but Iris to render.
+    # LoRAs come ONLY from the `loras` argument: nothing is read from any other
+    # state, so a request with no loras renders with none.
     def render(self, prompt: str, *,
                loras: list | None = None,
                width: int | None = None, height: int | None = None, steps: int | None = None,
@@ -1293,29 +1219,26 @@ class Eye:
                reference_b64: str | None = None,
                reference_strength: float | None = None,
                extra: dict | None = None) -> tuple[list[bytes], dict]:
-        """prompt (+ explicit loras) → (PNG bytes, provenance) via NeoForge sdapi.
+        """prompt (+ explicit loras) → ([PNG bytes, ...], provenance) via sdapi.
 
-        loras: list of {"name","strength"} OR "name:strength" strings. Empty/None →
-        BASE (no lora tags). Ride INLINE in the prompt as <lora:name:wt> (the forge
-        wire protocol).
+        loras: list of {"name","strength"} or "name:strength" strings. Empty/None →
+        none. They ride INLINE in the prompt as <lora:name:strength>, which is how
+        the render server takes them.
 
-        NO CODE-MINTED DEFAULTS: every render param (width/height/steps/
-        sampler/guidance/cfg_scale/reference_strength) is OMITTED from the sdapi payload
-        when its arg is None → the FORGE's own configured value wins. The eye never invents
-        a value the caller didn't pass — a value on the wire means someone asked for it.
-        (For Klein, guidance rides as distilled_cfg_scale; if the caller wants the distilled
-        model's guidance they pass it, else the forge decides.) reference_b64 set → img2img.
-        Raises on failure (the worker decides retry/dead). The active render server is
-        resolved by neoforge_proxy (THE ONE sdapi interface) — no per-call URL override.
+        NO DEFAULTS INVENTED HERE: every render parameter (width/height/steps/
+        sampler/guidance/cfg_scale/reference_strength) is OMITTED from the sdapi
+        payload when its argument is None, so the render server's own value (or its
+        recipe, see neoforge_proxy.apply_family_defaults) wins. A value on the wire
+        means someone asked for it. `guidance` is sent as distilled_cfg_scale.
+        reference_b64 set → img2img. `extra` carries any other sdapi fields, sent
+        as given. Raises on failure. The render server is resolved by neoforge_proxy.
 
-        Returns (png, provenance). provenance = THE RECEIPT (#135), read from forge's
-        own `info` JSON so it's the RESOLVED truth (the seed forge actually rolled,
-        the model it actually loaded — 'flux-2-klein-4b', NOT the 'schnell' the UI was
-        falling back to). Keyed in copia's CANONICAL gather_provenance names so /blink
-        stamps read straight back into the gallery: genModel, genSteps, seed (NB:
-        copia names the seed 'seed', not 'genSeed'), width, height, genLoras (list of
-        name:strength). genModelHash/genGuidance/genSampler are extra honesty (no
-        dedicated copia: property — they ride as-is for the headless receipt)."""
+        Returns (pngs, provenance). provenance is the receipt, read from the render
+        server's own `info` JSON so it holds what was actually used (the seed it
+        rolled, the model it had loaded): genModel, genModelHash, seed, genSteps,
+        genGuidance, genSampler, genLoras (name:strength), width, height, plus
+        renderPrompt, renderRequest and renderTimestamp, and `_forge_info` (the info
+        blob itself)."""
         import base64
         import datetime as _dt
         import json as _json          # info-blob parsing (submit itself is neoforge_proxy)
@@ -1324,29 +1247,23 @@ class Eye:
         norm = normalize_loras(loras)
         lora_tags = "".join(" <lora:%s:%s>" % (l["name"], l["strength"]) for l in norm)
 
-        # NO CODE-MINTED DEFAULTS: the eye NEVER invents a render param the
-        # caller didn't pass — INCLUDING batch_size. Every field is OMITTED from the sdapi
-        # payload when unset → the forge's OWN configured value wins. A value on the wire
-        # means the caller asked for it, full stop — one place to look when behavior
-        # surprises you. The prompt is the only unconditional field (there is no render
-        # without it). If the forge's batch default yields >1 image, the return path below
-        # surfaces it LOUD rather than silently keeping [0] (no silent drop, no hidden 1).
-        # DEFUSE FORGE'S PROMPT KEYWORDS (2026-08-23 — the OOM that looked like
-        # everything else). In A1111/forge, a STANDALONE UPPERCASE `AND` is the
-        # composable-diffusion operator: it splits the prompt into separate
-        # conditionings that are each sampled and then combined, so one AND roughly
-        # DOUBLES the conditioning batch. `BREAK` is the same family — it pads to a
-        # fresh 75-token chunk. On a card already holding ~18GB of models at
-        # 1536x1536, that extra conditioning is exactly the few hundred MB that turns
-        # a working render into `torch.OutOfMemoryError`. Worse than a clean failure:
-        # forge partially unloads weights and KEEPS SAMPLING, so the image that comes
-        # back is quietly garbage rather than an error.
+        # No parameter is invented here, batch_size included: every field is omitted
+        # from the payload when unset, so a value on the wire means the caller asked
+        # for it. The prompt is the only unconditional field.
         #
-        # Ordinary prose triggers it — "SUBJECT: a woman AND a man" is a control
-        # sequence to forge and a sentence to everyone else. So neutralise the case
-        # (forge only honors these uppercase; "And"/"Break" are plain words) and say
-        # so out loud — a silent rewrite of someone's prompt would be its own trap.
-        # \b keeps HANDS / GRAND / ANDROID / BREAKFAST untouched.
+        # DEFUSE THE RENDER SERVER'S PROMPT KEYWORDS. In A1111/forge, a STANDALONE
+        # UPPERCASE `AND` is the composable-diffusion operator: it splits the prompt
+        # into separate conditionings that are each sampled and then combined, so one
+        # AND roughly DOUBLES the conditioning batch. `BREAK` is the same family: it
+        # pads to a fresh 75-token chunk. On a card that is nearly full, that extra
+        # conditioning turns a working render into an out-of-memory error; and the
+        # server may then partially unload weights and keep sampling, so the image
+        # that comes back is quietly garbage rather than an error.
+        #
+        # Ordinary prose triggers it: "a woman AND a man" is a control sequence to the
+        # server and a sentence to everyone else. So change the case (only the
+        # uppercase forms are operators; "And"/"Break" are plain words) and say so in
+        # the log. \b keeps HANDS / GRAND / ANDROID / BREAKFAST untouched.
         clean_prompt, n_defused = _re.subn(
             r"\b(AND|BREAK)\b", lambda m: m.group(1).capitalize(), prompt)
         if n_defused:
@@ -1365,13 +1282,13 @@ class Eye:
         if sampler is not None:
             payload["sampler_name"] = sampler
         if guidance is not None:
-            payload["distilled_cfg_scale"] = float(guidance)   # Klein carries guidance here
+            payload["distilled_cfg_scale"] = float(guidance)   # where distilled models take guidance
         if cfg_scale is not None:
             payload["cfg_scale"] = float(cfg_scale)
         if batch_size is not None:
             payload["batch_size"] = int(batch_size)
         if scheduler is not None:
-            payload["scheduler"] = scheduler                   # sdapi-native (respec) — separate from sampler_name
+            payload["scheduler"] = scheduler                   # separate from sampler_name
         if n_iter is not None:
             payload["n_iter"] = int(n_iter)
         if negative:
@@ -1391,13 +1308,11 @@ class Eye:
             if reference_strength is not None:            # unset → forge's own denoise default
                 payload["denoising_strength"] = float(reference_strength)
             endpoint = "/sdapi/v1/img2img"
-            # i2i DIMS = the SOURCE image's NATIVE size (Day 93 fix, the i2i-path wedge):
-            # if the requested width/height differ from the init_image's actual dims, forge
-            # must resize + RE-ENCODE the latent on top of the denoise — a heavy path that
-            # times out the quant-encoder-constrained forge (3-for-3 i2i timeouts while
-            # txt2img conv sailed through). Measuring the source + rendering AT its native
-            # dims removes the resize entirely. (Eye reads the bytes it already holds — no
-            # forge contact.) Falls back to the requested w/h if the source can't be read.
+            # img2img renders at the SOURCE image's own size. If the requested size
+            # differs, the render server must resize and re-encode the latent on top
+            # of the denoise, a much heavier path that can time out. Measuring the
+            # bytes already in hand removes the resize. Falls back to the requested
+            # size if the source cannot be read.
             try:
                 from PIL import Image as _Image
                 import io as _io
@@ -1410,16 +1325,14 @@ class Eye:
                 print(f"iris.render: i2i source-dims read failed ({type(_e).__name__}); "
                       f"using requested {width}x{height} (resize-wedge risk)", file=sys.stderr)
 
-        # Render: POST + wait for the image. NeoForge's sdapi is synchronous — the POST
-        # blocks in the server's queue_lock (which FIFO-round-robins us against UI tabs +
-        # other renders), then returns the image. No progress poll; the wait is bounded
-        # by render.read_timeout_secs. The proxy resolves the ACTIVE render server itself. Same 503-bounce taxonomy: an
-        # unreachable/5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
+        # Render: POST and wait for the image. sdapi is synchronous: the POST waits in
+        # the render server's own queue with its other callers, then returns the
+        # image. No progress poll; the wait is bounded by render.read_timeout_secs.
+        # An unreachable or 5xx backend → RenderUnavailableError; a 4xx → RuntimeError.
         from . import neoforge_proxy
-        # Metadata-only outbound log — the params, never the prompt. Paired with the
-        # OK/FAIL line below so a render is legible as a span (sent → outcome) rather
-        # than a single event, which is what makes a STALL distinguishable from a
-        # slow render: a sent line with no outcome line is a render still in flight.
+        # The outbound log line: settings, never the prompt. Paired with the OK/FAIL
+        # line below, so a render reads as a span (sent → outcome): a sent line with
+        # no outcome line is a render still in flight.
         _t0 = _time.monotonic()
         _sent = neoforge_proxy.loggable(payload)
         print(f"  iris.render: → {endpoint} {_sent} "
@@ -1428,12 +1341,10 @@ class Eye:
         try:
             body = neoforge_proxy.submit_render(endpoint, payload, what="render")
         except Exception as _ex:
-            # NEVER DISCARD AN UPSTREAM ERROR (the 1,246-HTTP-500 lesson): log the
-            # failure WITH the outbound params at the moment it happens. Relaying the
-            # exception to the caller is NOT logging — the caller may swallow it, and
-            # then the only record of what we sent is gone. The exception text carries
-            # the upstream's own body (neoforge_proxy attaches it); this line carries
-            # what we sent, and the pair is what makes a failure diagnosable later.
+            # Never discard an upstream error: log the failure with the outbound
+            # settings when it happens. Raising it to the caller is not logging; the
+            # caller may swallow it. The exception text carries the upstream's own
+            # body, this line carries what was sent.
             print(f"  iris.render: FAIL after {_time.monotonic() - _t0:.1f}s "
                   f"{type(_ex).__name__}: {_ex} "
                   f"| sent {_sent} endpoint={endpoint} "
@@ -1443,15 +1354,11 @@ class Eye:
         images = body.get("images") or []
         if not images:
             raise RuntimeError(f"forge returned no images (keys={list(body.keys())})")
-        # BATCH (2026-08-26): the eye returns EVERY image the forge produced, in
-        # forge's own order. This used to RAISE on len>1 — the contract was one PNG, and
-        # silently keeping [0] would have hidden a forge batch default nobody asked for.
-        # Horae now sends deliberate batch requests (batch_size / n_iter) and splits the
-        # result itself before handing images to Pool, so >1 is an expected outcome rather
-        # than a misconfiguration. The list is ALWAYS the shape; single-image callers
-        # take [0]. NB the two knobs differ in cost: batch_size renders simultaneously
-        # (multiplies VRAM — the scarce thing on the render box), n_iter renders sequentially
-        # (costs wall-clock only). The eye passes both through and pins neither.
+        # Every image the render server produced is returned, in its order. A batch
+        # request (batch_size / n_iter) yields more than one; a caller that wants one
+        # takes [0]. The two knobs differ in cost: batch_size renders simultaneously
+        # (it multiplies VRAM), n_iter renders one after another (it costs time only).
+        # Both pass through as sent.
         pngs = []
         for i, b64 in enumerate(images):
             raw = base64.b64decode(b64)
@@ -1459,11 +1366,9 @@ class Eye:
                 raise RuntimeError(f"forge image[{i}] not a PNG ({len(raw)} bytes)")
             pngs.append(raw)
 
-        # ── THE RECEIPT (#135): read forge's own `info` JSON for resolved truth ──
-        # forge returns info as a JSON-encoded STRING. The resolved seed lives here
-        # (we sent none → forge rolled one), as does the model name it actually
-        # loaded. We re-key into copia's gen* names so the worker can /blink a
-        # receipt the gallery reads instead of forge's embedded 'schnell' fallback.
+        # ── the receipt: the render server's own `info` JSON ──
+        # It returns info as a JSON-encoded STRING. The seed it rolled (when none was
+        # sent) and the model it had loaded are in there.
         info = {}
         raw_info = body.get("info")
         if isinstance(raw_info, str):
@@ -1476,59 +1381,44 @@ class Eye:
         provenance = {
             "genModel": info.get("sd_model_name"),
             "genModelHash": info.get("sd_model_hash"),
-            "seed": info.get("seed"),                       # copia's name is 'seed'
-            # provenance = the forge's RESOLVED truth (what it actually rendered with),
-            # never a code-minted default. info carries the resolved value; fall back to the
-            # caller's request only if present, else None (unknown, not invented).
+            "seed": info.get("seed"),
+            # what the render server reports it used, never a value made up here;
+            # the caller's request is the fallback only where noted, else None
             "genSteps": info.get("steps"),
             "genGuidance": info.get("distilled_cfg_scale",
                                     float(guidance) if guidance is not None else None),
             "genSampler": info.get("sampler_name"),
             "genLoras": ["%s:%s" % (l["name"], l["strength"]) for l in norm],
-            # forge's RESOLVED dims (it echoes what it actually rendered, incl. its own
-            # default when we sent none); fall back to the requested value only if present.
+            # the size it reports (its own default included, when none was sent)
             "width": info.get("width", int(width) if width is not None else None),
             "height": info.get("height", int(height) if height is not None else None),
-            # ── v0.17 render-side facts the eye owns (copia.ttl homes these) ──
-            # renderPrompt = the FULL assembled diffusion string actually sent (prompt +
-            # the inline lora tags) — distinct from copia:promptFragment (the UI append
-            # channel) and copia:sceneNarrative (the pre-render wish-prose). This is the
-            # realized prompt, the audit-truth of what the forge actually saw.
+            # renderPrompt: the full prompt string actually sent (the prompt plus the
+            # inline lora tags).
             "renderPrompt": payload["prompt"],
-            # renderRequest = the full sdapi request blob, verbatim. The eye knows exactly
-            # what it sent; stamping it makes a render re-creatable from its own Moment.
+            # renderRequest: the full sdapi request, verbatim, so a render can be
+            # made again from its own receipt.
             "renderRequest": _json.dumps(payload),
-            # renderTimestamp = when this render landed (single-valued). The eye is the
-            # only place that knows the real render time.
+            # renderTimestamp: when this render came back.
             "renderTimestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         }
-        # drop None so a sparse forge response never stamps blank receipt fields
+        # drop None so a sparse answer leaves no blank receipt fields
         provenance = {k: v for k, v in provenance.items() if v is not None}
 
-        # ── FORGE'S OWN INFO BLOB, VERBATIM (2026-08-26) ──────────────────────────
-        # Handed over unchanged. Not split, not reordered, nothing derived from it.
-        # A batch reports one seed per image in here (all_seeds); reading that is the
-        # caller's job. A gateway that edits the payload is not a gateway.
-        #
-        # The leading underscore marks it as not one of the receipt's own fields.
+        # The render server's own info blob, unchanged: not split, not reordered,
+        # nothing derived from it. A batch reports one seed per image in it
+        # (all_seeds); reading that is the caller's job. The leading underscore marks
+        # it as not one of the receipt's own fields.
         provenance["_forge_info"] = info
 
-        # ── THE RENDER LOG (2026-08-26): METADATA, never CONTENTS ─────────────
-        # Iris is the one door every render leaves through, so it is the only place a
-        # complete performance record can be kept — this line is that record.
+        # ── the render log line: settings and timings, never contents ──
+        # Every render leaves through here, so this line is the performance record.
+        # No prompt text: the caller has the prompt and the render server writes it
+        # into the PNG's own `parameters` chunk; `renderPrompt` and `renderRequest`
+        # are returned to the caller, which is a different thing from a log.
         #
-        # PARAMETERS ONLY, NO PROMPT TEXT. Deliberate, and the reason is not privacy:
-        # the prompt is already stored in THREE places that outlive this log — Horae's
-        # ticket, the Pool Moment, and forge's own `parameters` chunk inside the PNG.
-        # A fourth copy in a log file is duplication that ages badly (logs rotate, the
-        # Moment does not) and it buries the numbers we actually read this line for.
-        # `renderPrompt` / `renderRequest` still ride in the RETURNED provenance — that
-        # is data for Pool to stamp, a different thing from an operator log.
-        #
-        # WHAT'S HERE AND WHY: elapsed + steps + dims + batch are the throughput
-        # numbers (seconds-per-image is the figure that tells us whether a config change
-        # helped); backend names WHICH box served it, which becomes load-bearing the day
-        # capacity is more than one machine; bytes catches a silently-truncated image.
+        # Elapsed, steps, size and batch are the throughput numbers (seconds per
+        # image says whether a config change helped); backend says which server
+        # answered; bytes catches a truncated image.
         _elapsed = _time.monotonic() - _t0
         _n = len(pngs)
         print(f"  iris.render: OK {_n} image(s) in {_elapsed:.1f}s "
@@ -1543,23 +1433,18 @@ class Eye:
               file=sys.stderr)
         return pngs, provenance
 
-    # ── UPSCALE: the forge sits idle between 3s renders — fill it (Day 81) ──────
+    # ── UPSCALE: a learned upscale on the render server, no diffusion ───────────
     #
-    # A landed render is 1024×1536 native. ESRGAN 2× → 2048×3072 in ~4s, fits in the
-    # idle GPU window the PoolRenderQueue freed up. This is NOT a re-render: the
-    # forge's Extras pass (extra-single-image) feeds the PNG through the learned
-    # upscaler with no diffusion. The eye owns all forge contact — the worker never
-    # learns the forge URL — so upscale lives next to render(), same URL resolution.
+    # The render server's Extras pass (extra-single-image) feeds the PNG through a
+    # learned upscaler such as ESRGAN: seconds, not a re-render.
     def upscale(self, png_bytes: bytes, *,
                 scale: float = 2.0, upscaler: str = "ESRGAN") -> bytes:
-        """PNG bytes → upscaled PNG bytes via NeoForge sdapi extra-single-image.
-        Learned upscale (no diffusion), so it fits the idle window between renders.
-        Raises on failure — the worker treats a miss as best-effort (a landed render is
-        never lost).
+        """PNG bytes → upscaled PNG bytes via sdapi extra-single-image. Raises on
+        failure.
 
-        Goes through neoforge_proxy.submit_gpu_job — THE ONE sdapi interface (see that
-        module). Non-blocking guard: an upscale that arrives while a render is in flight is
-        rejected → 503 → Pool requeues, no burn (there's nothing to salvage mid-upscale)."""
+        Goes through neoforge_proxy.submit_gpu_job, so it takes an admission slot
+        like a render: one that arrives with every slot claimed is refused with a 503.
+        Waits at most render.upscale_timeout_secs."""
         import base64
 
         payload = {
@@ -1581,26 +1466,16 @@ class Eye:
             raise RuntimeError(f"forge upscale result not a PNG ({len(out)} bytes)")
         return out
 
-    # ── COMPOSE: brief → render request (the headless-Moments front pass) ──────
+    # ── COMPOSE: brief → render request ────────────────────────────────────────
     #
-    # SPIKE (Day 79): the front half of the render flow that used to live in copia's
-    # MomentPipeline (build_watch_prompt + _project_prompt), pulled into Iris so
-    # any git-lex+Pool agent gets it WITHOUT running CoPIA. Takes the structured
-    # brief (docs/composer/SPEC.md block model) → returns the render request
-    # {prompt, loras, dims} NeoForge expects. compose_model selects WHICH model
-    # writes the scene — the experiment: Qwen3-VL-8B (quality bar) vs Qwen3.5-4B
-    # (new native-multimodal — can it beat the bigger vision-only one?). Same brief
-    # in, compare prompts/images out (render-tells-the-truth).
+    # Takes a structured brief and returns the render request {prompt, loras, dims}.
+    # Text in, text out, through the text model or the local model server.
     #
-    # The 15-element scene taxonomy is Iris-owned now (was copia's
-    # SCENE_SYSTEM_PROMPT). For the spike it's text-in→text-out via generate_text;
-    # the VL path (i2i continuity, #123) is a later swap on the same seam.
-    # The COMPOSER instruction (copia/docs/composer/SPEC.md, revised Day 82). Qwen's
-    # whole job: take the cast/place/things + what MUST be in the shot + the
-    # conversation and write ONE beautiful FLUX prompt. The fifteen elements are a
-    # COMPLETENESS CHECKLIST (the forcing function that stops flat renders), NOT a tag
-    # output — Qwen emits only the prompt; SEE tags the rendered image afterward.
-    # Reads right with almost every block empty (AUGMENT: a bare line → full scene).
+    # The composer instruction below: the model's whole job is to take the cast, the
+    # place, the things, what MUST be in the shot and the conversation, and write ONE
+    # image prompt. The fifteen elements are a COMPLETENESS CHECKLIST (what stops a
+    # flat picture), not a tag output: the model emits only the prompt. It reads right
+    # with almost every block empty (a bare line → a full scene).
     _COMPOSE_SYSTEM = (
         "You are a scene composer for an image renderer. Your whole job: take the "
         "cast, the place, the things, what MUST be in the shot, and the conversation "
@@ -1631,16 +1506,16 @@ class Eye:
     def compose(self, brief: dict, *,
                 compose_model: str | None = None,
                 max_tokens: int = 320) -> dict:
-        """brief → {prompt, loras, dims}. The headless front pass.
+        """brief → {prompt, loras, dims, compose_model}.
 
-        brief (subset of SPEC.md, spike shape):
-            must_have   : list[str] | str   — binding; what WILL be in the image
-            descriptions: str               — appearance reference (NOT gospel)
-            conversation: str               — current-moment context (conv source)
-            chevron     : str | None        — the steering >>...<< body, if any
-            soft_priors : str               — previous-scene / resonance nudge
-            loras       : list[str]         — UI-armed tray (direct mode); passthrough
-            dims        : [w, h]            — NeoForge dims; defaults to portrait
+        brief:
+            must_have   : list[str] | str   binding; what WILL be in the image
+            descriptions: str               appearance reference (how things look)
+            conversation: str               the current moment
+            chevron     : str | None        the author's stated intent, if any
+            graph_other, prev_seen, soft_priors : str   lower-priority context
+            loras       : list[str]         passed through to the result
+            dims        : [w, h]            passed through; defaults to portrait
 
         Who writes the scene, in this order: `compose_model`, when it names a model
         other than the resident text model (loaded with mlx_lm for this call); else the
@@ -1649,9 +1524,9 @@ class Eye:
         the render request; loras/dims pass through."""
         compose_prompt = self._build_compose_prompt(brief)
 
-        # the experiment seam: a different model id → load+generate with it. Apply the
-        # chat template (system+user) here too so the experimental model gets the
-        # SYSTEM-role instruction, not a concatenated blob it would echo back.
+        # A caller-named model: load it and generate with it. The chat template
+        # (system+user) applies here too, so the model gets the instruction as its
+        # system role and not as a blob it would echo back.
         if compose_model and compose_model != self.text_model:
             if _models_off():
                 # /compose2 is the route that loads a named model on demand
@@ -1685,14 +1560,11 @@ class Eye:
             model_used = self.text_model
 
         prompt = _strip_think(prompt)
-        # dims on /compose is the COMPOSER's canvas choice, NOT a render knob — it must
-        # ALWAYS be a valid [w,h] pair (Pool's ComposeResult.dims is required [u32;2];
-        # null breaks strict deserialize). This is a genuine composition decision the eye
-        # OWNS, so it picks the canvas when the brief is silent — distinct from the render
-        # sdapi params, which the eye omits so the forge decides. (Day 10: the omit-when-
-        # unset sweep is for RENDER params; the composer's canvas stays authoritative here.)
-        dims = brief.get("dims") or [1024, 1536]   # NeoForge native portrait (2:3)
-        loras = brief.get("loras") or []          # direct mode (UI tray); passthrough
+        # `dims` in the answer is always a [w, h] pair: the composer picks the canvas
+        # when the brief is silent. That differs on purpose from the render
+        # parameters, which are omitted when unset so the render server decides.
+        dims = brief.get("dims") or [1024, 1536]   # portrait, 2:3
+        loras = brief.get("loras") or []          # passed through
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
                 "compose_model": model_used}
 
@@ -1730,19 +1602,18 @@ class Eye:
         return loaded, load_s
 
     def _build_compose_prompt(self, brief: dict) -> str:
-        """The shared brief→system+sections assembly, factored so compose() and
-        compose2() build the IDENTICAL composer prompt (only the model varies).
+        """The brief → user-turn text, shared so compose() and compose2() build the
+        IDENTICAL composer prompt (only the model varies).
 
-        Blocks in SPEC.md precedence order, each OMITTED when empty (so AUGMENT — a
-        bare must_have line, everything else empty — reads right). DESCRIPTIONS is the
-        graph-expanded cast/place/things canon, framed looks-only so it never fights
-        MUST-HAVE pose/framing."""
+        Blocks in precedence order, each OMITTED when empty (so a bare must_have
+        line with everything else empty reads right). DESCRIPTIONS is framed as
+        looks only, so it never fights MUST-HAVE over pose or framing."""
         mh = brief.get("must_have")
         if isinstance(mh, (list, tuple)):
             mh = "\n".join(str(x) for x in mh if str(x).strip())
         # The blocks ONLY (user content). _COMPOSE_SYSTEM is passed as the chat
-        # template's SYSTEM role by compose()/compose2() — NOT concatenated here, or
-        # the model echoes the instruction instead of writing the scene (Day-82 fix).
+        # template's SYSTEM role by compose()/compose2(), not concatenated here, or
+        # the model echoes the instruction instead of writing the scene.
         parts: list[str] = []
         if mh:
             parts.append(f"MUST-HAVE (binding, never drop):\n{mh}")
@@ -1764,20 +1635,18 @@ class Eye:
         if brief.get("soft_priors"):
             parts.append(f"SOFT PRIORS (lean only where silent): "
                          f"{brief['soft_priors']}")
-        # No "The image prompt:" trailer — the chat template's add_generation_prompt
-        # is the generate cue now. If somehow EVERY block is empty, give the model a
-        # minimal nudge so it still composes (shouldn't happen — must_have is always
-        # set by the worker — but degrade gracefully rather than send an empty user).
+        # No "The image prompt:" trailer: the chat template's add_generation_prompt
+        # is the cue. If every block is empty, give the model a minimal nudge rather
+        # than send an empty user turn.
         if not parts:
             parts.append("Compose a complete, beautiful scene.")
         return "\n".join(parts)
 
     def compose2(self, brief: dict, *, compose_model: str,
                  max_tokens: int = 320) -> dict:
-        """EXPERIMENT bench compose — same brief, swappable mlx_lm model, with
-        metrics. compose_model is REQUIRED (the whole point is to name the model).
-        Returns {prompt, loras, dims, compose_model, tok_per_s, gen_tokens,
-        load_s, gen_s} so the bench can fill the {model × speed × quality} table.
+        """The bench compose: same brief, a caller-named mlx_lm model, with metrics.
+        compose_model is REQUIRED (naming the model is the point). Returns {prompt,
+        loras, dims, compose_model, tok_per_s, gen_tokens, load_s, gen_s}.
         The named model stays loaded for the next call; one model at a time."""
         import time
         from mlx_lm import generate as _lm_generate
@@ -1785,8 +1654,8 @@ class Eye:
         compose_prompt = self._build_compose_prompt(brief)
         (model, tok), load_s = self._load_compose_model(compose_model)
 
-        # chat template (system+user) so the bench model gets the SYSTEM-role
-        # instruction — matches compose()'s live path (Day-82 fix).
+        # chat template (system+user) so the model gets the instruction as its
+        # system role, as in compose()
         if getattr(tok, "chat_template", None):
             bench_text = tok.apply_chat_template(
                 [{"role": "system", "content": self._COMPOSE_SYSTEM},
@@ -1807,8 +1676,7 @@ class Eye:
             gen_tokens = len(raw.split())
         tok_per_s = round(gen_tokens / gen_s, 2) if gen_s > 0 else 0.0
 
-        # composer's canvas choice — ALWAYS a valid [w,h] pair (never null; Pool's
-        # ComposeResult.dims is required). See the note in compose() above.
+        # always a [w, h] pair; see the note in compose() above
         dims = brief.get("dims") or [1024, 1536]
         loras = brief.get("loras") or []
         return {"prompt": prompt, "loras": loras, "dims": list(dims),
@@ -1818,20 +1686,16 @@ class Eye:
 
     # ── gaze: SEE_POSE (image → skeleton PNG + COCO-WholeBody-133 keypoints) ────
     #
-    # LOCAL, in-process (task #28 CLOSED; forge fallback removed 2026-07-16 —
-    # it crashed the render server, so it's gone). Pose runs via RTMW (rtmlib +
-    # onnxruntime), so EVERY gaze is on-device and Iris is fully standalone — no
-    # forge dependency anywhere in the perception path. RTMW-x-l is current open-source
-    # SOTA whole-body (133-kp incl. hands + face + feet, 70.1 COCO-WholeBody AP — better
-    # than the DWPose 66.5 it replaced); ~0.26s/image on Apple-Silicon CPU. NOT MLX (no
-    # MLX-native whole-body pose model exists as of 2026-07) — the ONE non-MLX local
-    # model; onnxruntime CPU is the runtime (CoreML EP available as a future optimization,
-    # config pose.device). Weights auto-download to ~/.cache/rtmlib on first use.
+    # In-process RTMW (rtmlib + onnxruntime), so pose needs no other machine.
+    # RTMW-x-l is whole-body: 133 keypoints including hands, face and feet, about
+    # 0.3 s per image on an Apple Silicon CPU. It is the one ONNX model here (there is
+    # no MLX whole-body pose model); onnxruntime on CPU is the runtime, config
+    # pose.device. Weights download to ~/.cache/rtmlib on first use.
     def see_pose(self, image_path: "Path | str", *,
                  with_keypoints: bool = True) -> dict:
-        """image → {skeleton_png_b64, keypoints?}; {} on failure. Local RTMW whole-body
-        (133-kp). 'Summon don't store' — pose is reconstructable, so failure returns {}
-        (best-effort: a missing skeleton never fails a landed Moment)."""
+        """image → {skeleton_png_b64, keypoints?}; {} on failure. RTMW whole-body
+        (133 keypoints). Best-effort: a pose can be computed again, so a failure is
+        an empty result, not an error."""
         image_path = Path(image_path)
         if not image_path.exists():
             print(f"iris.see_pose: no such image {image_path}", file=sys.stderr)
@@ -1839,9 +1703,10 @@ class Eye:
         return self._see_pose_rtmw(image_path, with_keypoints=with_keypoints)
 
     def _load_pose_rtmw(self):
-        """Lazy-load the RTMW whole-body model (rtmlib + onnxruntime), once. Mirrors the
-        MLX lazy loaders (_load_sam3 etc). mode='performance' selects RTMW-x-l; device
-        'cpu' is the safe default (CoreML EP is a future opt via config pose.device)."""
+        """Lazy-load the RTMW whole-body model (rtmlib + onnxruntime), once. It loads
+        on first use whatever models.load_at_boot says: it is small and runs on the
+        CPU. mode='performance' selects RTMW-x-l; the device is config pose.device
+        (default cpu)."""
         if self._pose_rtmw is None:
             from rtmlib import Wholebody          # lazy: heavy import, onnxruntime
             device = str(config.get("pose", "device") or "cpu")
@@ -1852,8 +1717,8 @@ class Eye:
         return self._pose_rtmw
 
     def _see_pose_rtmw(self, image_path: Path, *, with_keypoints: bool = True) -> dict:
-        """LOCAL pose: run RTMW in-process. Returns the same contract as the forge path.
-        keypoints = one [[x,y,c],…] list per detected person (133 COCO-WholeBody joints)."""
+        """Run RTMW in-process. keypoints = one [[x,y,c],…] list per detected person
+        (133 COCO-WholeBody joints)."""
         import base64
         try:
             import cv2
@@ -1870,7 +1735,7 @@ class Eye:
                   f"{str(e)[:160]})", file=sys.stderr)
             return {}
         result = {}
-        # skeleton PNG on a black canvas (matches the forge skeleton-image contract)
+        # skeleton PNG on a black canvas, the size of the input
         try:
             canvas = np.zeros_like(img)
             canvas = draw_skeleton(canvas, keypoints, scores, kpt_thr=0.3)

@@ -1,61 +1,46 @@
-"""neoforge_proxy — THE ONE AND ONLY interface Iris uses to talk to NeoForge (sdapi).
+"""neoforge_proxy: the one interface Iris uses to talk to the render server (sdapi).
 
-⚠️ THIS IS THE SOLE sdapi INTERFACE FOR THE WHOLE SYSTEM (2026-07-12). ⚠️
-    EVERY call from Iris to the render server — render, img2img, upscale, and every read
-    (options/sd-models/loras/…) — goes THROUGH THIS MODULE. There is no second door.
-    Nothing else in the codebase may open a socket / POST to the forge (no raw urllib, no
-    requests, no `_forge_post`-style per-caller client). This is the structure of the
-    system, not one option among several. (Pose is NO LONGER a forge caller — it runs
-    LOCAL via RTMW/onnxruntime as of 2026-07-16; the forge DWPose path was removed.)
+EVERY call from Iris to the render server goes through this module: render, img2img,
+upscale, and every read (options, sd-models, loras). Nothing else in the codebase may
+open a socket to it.
 
-    WHY it's the only door, and the scar that made it law: pose (/controlnet/detect) used
-    to POST raw urllib, bypassing this module AND the one-GPU guard entirely. A pose could
-    land a 2nd GPU job on the render box concurrently with a render → OOM (a render-box
-    crash, un-diagnosable for ~2 days precisely BECAUSE we believed a guard covered us
-    while a hole let calls around it). A guard you can bypass is a half-wall — worse than
-    none, because it hides the breach. The fix is not "patch the hole" but "remove the
-    ability to make a second door": all forge traffic funnels here, so forgetting the
-    guard / the queue / the URL resolution is no longer a mistake the code can express.
-    (Pose has since moved off the forge ENTIRELY — even better than funneling it.)
+WHY ONE DOOR
+    The admission guard, the URL resolution and the request log all live here. A call
+    that reached the render server some other way would skip all three, and a guard
+    that can be bypassed hides the breach: a second GPU job landing beside a render
+    can run the render server out of memory while everyone believes the guard covers
+    it. With one module there is no way to write that call. If you need to reach the
+    render server and nothing here fits, extend this module.
 
-    THE GPU FUNNEL: every GPU-bound forge call goes through submit_gpu_job() (render/
-    img2img/upscale). The admission guard lives INSIDE it — impossible to bypass.
-    Reads (GET options/sd-models/loras) go through forward(). Both sit on the ONE urllib
-    chokepoint, _request(). If you need to reach the forge and none of these fits, EXTEND
-    this module — do NOT open a socket elsewhere.
+    GPU work goes through submit_gpu_job() (render, img2img, upscale), which holds the
+    admission guard. Reads go through forward(). Both sit on the one urllib call,
+    _request().
 
-WHY THIS EXISTS
-    Pool and CoPIA don't know WHICH NeoForge instance Iris is pointed at (it could
-    be any of several render boxes). Only
-    Iris knows — it's Iris' `render.url` config, not theirs. So every NeoForge sdapi
-    call Iris uses gets a matching Iris endpoint under the `neoforge/` prefix that
-    mirrors the upstream path and routes to the ACTIVE render server. Iris calls its
-    OWN proxy (even for the render POST) rather than reaching a hardcoded host — so the
-    "which server" decision lives in exactly ONE place (`active_url` below). That is
-    what leaves the door open for dynamic render-server switching with zero call-site
-    changes.
+WHICH SERVER
+    Callers do not know which render server Iris points at; that is `render.url` in
+    Iris's config, resolved in exactly one place (active_url). The /neoforge/* routes
+    mirror the upstream paths so a caller can ask the active server what checkpoints
+    and loras it has without knowing where it is.
 
-TRUE PROXY: relay the upstream status code + body VERBATIM whenever the
-    render server answers (200 / 4xx / 5xx alike — NOT remapped). Iris originates a
-    status ONLY when there is no upstream response at all (unreachable/refused/crashed)
-    → RenderUnavailableError → the app's standard 503 bounce Pool already speaks. No
-    interpretation, no added fields, no backpressure. NeoForge works fine when used
-    correctly; this layer just standardizes + centralizes the calls to it.
+TRUE PROXY
+    Whenever the render server answers, forward() relays its status and body verbatim
+    (200, 4xx and 5xx alike). Iris originates a status only when there is no upstream
+    response at all (unreachable, refused, timed out): RenderUnavailableError, which
+    the app answers as its standard 503.
 
-VISIBILITY (internal by default): each proxied path declares a scope in SCOPES. A path
-    is reachable by external callers (Pool/CoPIA) ONLY if explicitly marked "external".
-    Everything else is internal — Iris' own use (e.g. the render task-poll loop). A new
-    proxy route is NOT exposed unless you say so. This is Iris' access policy, distinct
-    from NeoForge's own `/internal/` path naming (a coincidence of words, not the gate).
+VISIBILITY
+    Each proxied path declares a scope in SCOPES. A path is reachable by a caller on
+    another host only if marked "external"; everything else, and anything unlisted, is
+    for Iris's own use. This is Iris's access policy and has nothing to do with the
+    render server's own `/internal/` path naming.
 
-RENDER = ADD-TO-QUEUE + WAIT (2026-07-12): NeoForge's sdapi txt2img/img2img is
-    SYNCHRONOUS — the POST blocks in the server's global `queue_lock` until the render is
-    done, then returns the image. The server does ALL the queueing: it FIFO-round-robins
-    Iris against every other caller (other renders AND open UI tabs) through that one lock.
-    So Iris just POSTs and waits, with no progress poll. The wait is bounded by
-    render.read_timeout_secs (default 900): long enough for a render waiting its turn,
-    short enough that a server which accepts the connection and never answers gives the
-    request thread back. On expiry the caller gets the same 503 as an unreachable server.
+RENDER = POST AND WAIT
+    sdapi txt2img/img2img is synchronous: the POST returns when the image is done, and
+    the render server does the queueing among all its callers. Iris POSTs and waits,
+    with no progress poll. The wait is bounded by render.read_timeout_secs (default
+    900): long enough for a render waiting its turn, short enough that a server which
+    accepts the connection and never answers gives the request thread back. On expiry
+    the caller gets the same 503 as an unreachable server.
 """
 from __future__ import annotations
 
@@ -72,16 +57,16 @@ from . import config
 from .eye import RenderUnavailableError
 
 # ── proxied paths + their visibility scope ──────────────────────────────────────
-# The KEY is the upstream NeoForge path (also the Iris path suffix: neoforge/<key>).
-# "external" → Pool/CoPIA may call it through Iris. "internal" → Iris-only.
+# The KEY is the upstream path (also the Iris path suffix: neoforge/<key>).
+# "external" → a caller on another host may use it through Iris. "internal" → Iris only.
 # INTERNAL IS THE DEFAULT: a path not listed here is treated as internal (see scope()).
 SCOPES: dict[str, str] = {
-    "internal/ping":               "external",  # backend-liveness pre-check for Pool/CoPIA
-    "sdapi/v1/txt2img":            "internal",  # the render POST — Iris submits its own tickets
-    "sdapi/v1/img2img":            "internal",  # i2i render POST — same
-    "sdapi/v1/extra-single-image": "internal",  # upscale (learned, no diffusion) — GPU job, guarded
-    "sdapi/v1/sd-models":          "external",  # checkpoint discovery — CoPIA/Pool ask what the active server has
-    "sdapi/v1/loras":              "external",  # lora discovery — same (sd_forge_lora extension route, same /sdapi ns)
+    "internal/ping":               "external",  # is the render server up
+    "sdapi/v1/txt2img":            "internal",  # the render POST
+    "sdapi/v1/img2img":            "internal",  # the image-to-image render POST
+    "sdapi/v1/extra-single-image": "internal",  # upscale (learned, no diffusion); a GPU job, guarded
+    "sdapi/v1/sd-models":          "external",  # which checkpoints the active server has
+    "sdapi/v1/loras":              "external",  # which loras it has
 }
 
 # No usable answer from the upstream: unreachable, timed out, dropped, or not HTTP.
@@ -96,31 +81,29 @@ def scope(upstream_path: str) -> str:
 
 
 def active_url() -> str:
-    """The render server Iris is CURRENTLY pointed at. The ONE resolution point — a
-    future live switch (dynamic render-server management) hooks HERE and nothing else
-    changes. Reads `render.url` today, same value the render path has always used."""
+    """The render server Iris is pointed at: `render.url`. The one place it is
+    resolved."""
     return (config.get("render", "url") or "http://127.0.0.1:7860").rstrip("/")
 
 
-# ── family-default fill: read the render server's OWN /options recipe, apply to renders ──
+# ── family-default fill: read the render server's own /options recipe, apply to renders ──
 #
-# WHY (2026-07-12): the render server stores per-family default recipes
-# (settable in the NeoForge UI, e.g. "krea t2i = 8 steps / cfg 1 / Euler / Simple / 1024x1536")
-# in /sdapi/v1/options — but the sdapi RENDER path does NOT apply them. It falls back to the
-# pydantic schema defaults (steps=50, cfg=7, distilled=3.5, 512x512) — the "mess" that broke
-# conversational renders (a producer sends only a prompt → gets 50-step garbage). Iris is the
-# ultimate sdapi client + sees the loaded checkpoint + needs no CoPIA running, so IRIS fills
-# the gap: read the family recipe from /options (the render server's OWN authority — we COPY
-# nothing, we read live), overlay the client's render on top. Producers send just a prompt and
-# get a correct render; anyone overrides by sending explicit values (client value wins).
+# The render server stores a default recipe per model family (set in its UI, e.g.
+# "t2i = 8 steps / cfg 1 / Euler / Simple / 1024x1536") in /sdapi/v1/options, but its
+# sdapi render path does not apply them: a request that names no steps gets the schema
+# defaults (50 steps, cfg 7, 512x512), which are wrong for most current models. So
+# Iris reads the loaded family's recipe from /options and puts the caller's request on
+# top of it. A caller can send just a prompt and get a correct render; any value a
+# caller sends wins.
 #
-# PER-SERVER: /options is the ONLY source of truth and it's per-server. A different render
-# server (or a swapped checkpoint) has a different /options → different recipe, automatically.
-# NEVER read the forge SOURCE for the recipe — the render box may run a different fork than any local
-# checkout; only the live /options knows this server's families/values.
+# /options is the only source and it is per server: another server, or another loaded
+# checkpoint, has another recipe. The keys read here (`forge_preset`,
+# `{family}_{t2i|i2i}_<suffix>`) are Forge-Neo's; on a server without them the fill
+# does nothing. Read through a gateway to several servers, /options may be answered by
+# a different server than the one the render lands on.
 #
-# t2i vs i2i: the recipe differs by mode ({family}_t2i_* vs {family}_i2i_* — e.g. krea t2i
-# steps=8, i2i steps=9). A txt2img render fills from t2i; an img2img render fills from i2i.
+# The recipe differs by mode: a txt2img render fills from {family}_t2i_*, an img2img
+# render from {family}_i2i_*.
 
 # /options key suffix (per {family}_{mode}_<suffix>) → sdapi render field name.
 _RECIPE_FIELD_MAP = {
@@ -250,11 +233,9 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
     and info reads pass a small one; a render passes render.read_timeout_secs. None
     waits forever.
 
-    THE ONE LOG SITE + THE ONE SOCKET: every NeoForge request — HTTP-route or in-process,
-    ping/info or render/upscale/pose — funnels through here (this is the single urllib
-    call in the whole system). One grep (`neoforge-req`) shows all backend traffic in one
-    place with elapsed + outcome (the diagnostic we lacked when a wall-clock number was
-    really queue-wait)."""
+    THE ONE LOG SITE + THE ONE SOCKET: every request to the render server, from a
+    route or in-process, funnels through here (the single urllib call in the package).
+    One grep (`neoforge-req`) shows all of it with elapsed time and outcome."""
     import datetime as _dt
     import time as _time
 
@@ -274,13 +255,10 @@ def _request(upstream_path: str, *, method: str = "GET", body: bytes | None = No
             _log(f"HTTP{resp.status}", _time.monotonic() - t0)
             return resp.status, payload, resp.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
-        # NeoForge answered with an error status → proxy its EXACT code + body.
-        # LOG THE BODY (2026-08-08): the render server explains every failure in this
-        # body — errors, tracebacks, the actual reason — and until today Iris read it,
-        # stuffed it in an exception string bound for the CALLER, and never wrote it to
-        # its own log. 1,246 HTTP500s went by with the answer inside them and the log said
-        # only "HTTP500". Debugging blind while the server was talking. Never again: the
-        # upstream's own words land in the log, always, at the moment they arrive.
+        # The upstream answered with an error status: relay its exact code and body.
+        # Its body goes in the log too. The render server explains every failure
+        # there, and a log line that says only "HTTP500" leaves the reason in an
+        # exception string the caller may have thrown away.
         ctype = e.headers.get("Content-Type", "application/json") if e.headers else "application/json"
         raw = e.read()
         try:
@@ -299,26 +277,21 @@ def forward(upstream_path: str, *, method: str = "GET", body: bytes | None = Non
             headers: dict | None = None, timeout: float | None = 5.0
             ) -> tuple[int, bytes, str]:
     """PUBLIC proxy entrypoint for the routes: forward + relay verbatim. Thin wrapper
-    over _request so the route layer stays declarative. Default 5s socket timeout suits
-    the liveness/progress passthroughs; callers that need the no-timeout submit use
-    submit_render instead of forward."""
+    over _request so the route layer stays declarative. The default 5 s socket timeout
+    suits the liveness and discovery reads; a render goes through submit_render."""
     return _request(upstream_path, method=method, body=body, headers=headers, timeout=timeout)
 
 
-# ── the render call: add-task-to-queue + wait for the image (no poll) ─────────────
+# ── the render call: POST and wait for the image ─────────────────────────────────
 
-# N renders in flight, where N = the number of render BOXES (2026-08-26).
-# The original invariant was ONE render at a time — full stop: the task-poll +
-# asyncio.to_thread offload had removed Iris's accidental structural serialism → two
-# renders could stack on the ONE render server's GPU → OOM/crash. That per-BOX
-# invariant still holds absolutely, but it moved to where backend selection happens:
-# ARKE holds a one-job lock per backend (arke.relay, v0.2), so no box ever sees two
-# concurrent GPU jobs no matter what Iris admits. What lives HERE is ADMISSION
-# CONTROL: a semaphore sized `render.max_in_flight` (config; DEFAULT 1 = the old
-# behavior exactly — set it to the pool size when Iris points at Arke). A render
-# arriving with all slots claimed is REJECTED (RenderUnavailableError → 503), and the
-# caller requeues it with no attempt burned (the bounce-without-burn contract). Iris
-# never queues internally — the queue belongs to the drivers + the render servers.
+# ADMISSION CONTROL: a semaphore sized `render.max_in_flight` (default 1) caps how many
+# GPU jobs Iris holds in flight. A job arriving with every slot claimed is refused at
+# once (RenderUnavailableError → 503 reason=admission) and the caller retries; Iris
+# never queues, the queue belongs to the callers and the render servers.
+#
+# One render server runs one job at a time, so 1 is right when render.url is a single
+# server. When it is a gateway to several, the gateway keeps one job per server and
+# this number is how many it has behind it.
 _RENDER_MAX_IN_FLIGHT = int(config.get("render", "max_in_flight", default=1))
 _render_in_flight = threading.BoundedSemaphore(_RENDER_MAX_IN_FLIGHT)
 
@@ -329,14 +302,13 @@ _render_in_flight = threading.BoundedSemaphore(_RENDER_MAX_IN_FLIGHT)
 _in_flight_n = 0
 _in_flight_lock = threading.Lock()
 
-# STALE-SLOT REAPER (2026-09-04). A slot is held for exactly as long as the HTTP call
-# to Arke; that call has a read timeout, so a slot should never outlive it. It did:
-# after an Arke restart whose old process lingered draining ghost renders, all six
-# slots stayed claimed for 47 minutes and every /render was refused with
-# reason=admission while the fleet sat idle (see M3RCUR14L day-25). Whatever kept
-# those calls from returning, admission must not depend on it: a claim older than
-# `render.slot_max_age_s` (default 1200 — past any render timeout) is released by
-# the next arrival, and the late releaser finds its claim gone and does nothing.
+# STALE-SLOT REAPER. A slot is held for as long as the HTTP call behind it, and that
+# call has a read timeout, so a slot should never outlive it. Admission must not
+# depend on that: if calls do fail to return (a gateway restarted under them, say),
+# every slot stays claimed and every render is refused while the render servers sit
+# idle. So a claim older than `render.slot_max_age_s` (default 1200, past the render
+# read timeout) is released by the next arrival, and the late releaser finds its
+# claim gone and does nothing.
 _slot_claims: dict[object, float] = {}  # claim token → claimed-at (monotonic)
 _slot_local = threading.local()          # .token: this thread's live claim, if any
 # (a token, not the thread ident: idents are recycled once a thread exits, and a
@@ -365,14 +337,14 @@ def _reap_stale_slots() -> int:
             pass
     if stale:
         print(f"  iris.render: reaped {len(stale)} admission slot(s) held > {cap:.0f}s — "
-              f"the Arke call behind each never returned; admitting new renders again",
+              f"the call behind each never returned; admitting new renders again",
               file=sys.stderr)
     return len(stale)
 
 
 def admission_state() -> dict:
-    """{max_in_flight, current_in_flight} — what a 503 tells Horae so one probe
-    teaches the whole ceiling instead of one bit."""
+    """{max_in_flight, current_in_flight}: what an admission 503 states, so a caller
+    that probes for the ceiling learns the whole number from one refusal."""
     with _in_flight_lock:
         return {"max_in_flight": _RENDER_MAX_IN_FLIGHT, "current_in_flight": _in_flight_n}
 
@@ -381,14 +353,14 @@ def acquire_gpu_slot(what: str = "render") -> None:
     """Claim an ADMISSION slot (one of render.max_in_flight). MUST be paired with
     release_gpu_slot() in a finally. Non-blocking: slot busy → RenderUnavailableError
     at once (→ 503 reason=admission; the caller requeues the whole job, no attempt
-    burned). The per-BOX one-job invariant lives in Arke's per-backend locks; this
-    semaphore only caps how many jobs Iris holds in flight in total."""
+    burned). This semaphore only caps how many jobs Iris holds in flight in total; one
+    job per render server is the gateway's (or the single server's) own rule."""
     global _in_flight_n
     _reap_stale_slots()
     if not _render_in_flight.acquire(blocking=False):
         err = RenderUnavailableError(
             f"admission full — Iris holds {_RENDER_MAX_IN_FLIGHT} render(s) in flight; "
-            f"{what} rejected (Pool requeues, no burn)")
+            f"{what} rejected (retry shortly)")
         err.reason = "admission"            # we are full; the fleet is fine
         err.admission = admission_state()   # the ceiling rides in the refusal
         raise err
@@ -443,8 +415,7 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
 
     The admission guard lives in exactly ONE place and cannot be bypassed: every
     GPU-bound forge call goes through here, so forgetting the guard is not a mistake
-    the code can express. (A per-call-site guard was once forgotten — an unguarded
-    pose POST stacked a second GPU job on a live render and OOMed the box.)
+    the code can express.
 
     NeoForge's sdapi is synchronous: the POST returns when the job is done. It runs on
     the calling thread, so call this from a worker thread (a sync route), never from
@@ -522,9 +493,9 @@ def render_read_timeout() -> float | None:
 def submit_render(endpoint: str, payload: dict, *, what: str = "render") -> dict:
     """Render lane: apply the /options family recipe, then go through the ONE GPU funnel
     (submit_gpu_job). The family fill is RENDER-SPECIFIC (steps/cfg/sampler/scheduler/dims
-    for txt2img/img2img) and lives HERE, not in the funnel — upscale and pose must NOT get
-    render defaults injected into their payloads. Overlay: caller values win over the recipe;
-    i2i vs t2i by init_images presence. No-ops if /options was unreachable (2026-07-12)."""
+    for txt2img/img2img) and lives HERE, not in the funnel: an upscale must not get
+    render defaults injected into its payload. Caller values win over the recipe; i2i vs
+    t2i by init_images presence. Does nothing if /options could not be read."""
     is_i2i = bool(payload.get("init_images"))
     payload = apply_family_defaults(payload, is_i2i=is_i2i)
     return submit_gpu_job(endpoint, payload, what=what, timeout=render_read_timeout())

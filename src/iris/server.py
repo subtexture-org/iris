@@ -1,48 +1,51 @@
-"""irisd — the MODEL process: the FastAPI skin over the Eye engine, on :1218.
+"""irisd: the MODEL process, the FastAPI skin over the Eye engine (mlx.port, 1218).
 
-THE SPLIT (2026-09-01, see door.py for the measurement and the why): this process
-owns the models and the main thread they are bound to. It is reached ONLY through
-the door (iris, :1215), which serves the render lane itself and forwards every
-gaze here verbatim. A gaze blocking this loop now blocks nothing but other gazes.
-/render, /upscale and /neoforge/* are defined here and registered by the door, which
-is where callers reach them; nothing outside this box should address :1218 directly.
+Iris runs as two processes. This one owns the models and the main thread they are
+bound to. It is reached only through the door (door.py, server.port, 1215), which
+serves the render routes itself and forwards every gaze here verbatim, so a gaze
+blocking this event loop blocks other gazes and nothing else. /render, /upscale and
+/neoforge/* are defined here and registered by the door, which is where callers reach
+them; nothing outside this machine should address this process directly.
 
-ONE Eye singleton per process (models load once, stay resident where they should).
-Each gaze is a route. Input is generic (an uploaded image, or a path the server can
-read, or text); output is generic JSON (captions/objects, a vector, regions, motion
-artifact paths, a pose). NOTHING application-specific — the caller (CoPIA, another
-agent) decides what the perception means and where it goes (its own Pool).
+ONE Eye singleton per process (models load once and stay resident). Each gaze is a
+route. Input is generic (an uploaded image, a path the server can read, or text);
+output is generic JSON (captions and objects, a vector, regions, motion artifact
+paths, a pose). Nothing application-specific: the caller decides what a perception
+means and where it goes.
 
 Run:
-    iris start                 # the DOOR on :1215 — raises Arke and irisd, serves renders
-    irisd start                # THIS process alone, on :1218 (script entry)
+    iris start                 # the door: raises the render gateway and irisd, serves renders
+    irisd start                # THIS process alone (script entry)
     python -m iris.server      # same as irisd start
 
 Routes:
-  perception (generic, application-agnostic):
+  state:
     GET  /health                  -> {ok, config_source, models, ready:{sam3,vl,embed,text}}
+    GET  /meminfo                 -> a memory snapshot
     POST /warmup                  -> {warmed, ready}  (load all models resident now)
-  neoforge/* (proxy to the ACTIVE render server — see neoforge_proxy; visibility per-route):
-    GET  /neoforge/internal/ping        -> upstream verbatim  (external: liveness pre-check)
-    GET  /neoforge/sdapi/v1/sd-models   -> upstream verbatim  (external: checkpoint discovery)
-    GET  /neoforge/sdapi/v1/loras       -> upstream verbatim  (external: lora discovery)
+  perception:
     POST /see        (image)      -> {caption, <model>Caption, sceneObjects?}
-    POST /see_embed  (image)      -> {<see fields>, vector:[...], dim}  (atomic see+embed)
+    POST /see_embed  (image)      -> {<see fields>, vector:[...], dim}  (see and embed, both or neither)
+    POST /vl         (image,prompt) -> {text, model}
     POST /embed      (image|text) -> {vector:[...], dim}
     POST /segment    (image,prompts) -> {regions:[...]}
-    POST /move       (text,frames)-> {npz, frames_dir, n_frames, seconds}
     POST /see_pose   (image)      -> {skeleton_png_b64, keypoints?}
+    POST /aes        (image)      -> {score, scale, model}
+    POST /move       (text,frames)-> {npz, frames_dir, n_frames, seconds}
+  text:
     POST /generate_text (prompt)  -> {text}
-  render (forge sdapi client, the paint pass):
-    POST /compose    (brief)      -> {prompt, loras, dims}
-    POST /compose2   (brief)      -> {prompt, ..., tok_per_s, ...}  (A/B experiment bench)
-    POST /render     (req)        -> {png_b64, width, height, provenance}
+    POST /compose    (brief)      -> {prompt, loras, dims, compose_model}
+    POST /compose2   (brief)      -> {prompt, ..., tok_per_s, ...}  (model comparison bench)
+  render (registered by the door):
+    POST /render     (sdapi body) -> {images, png_b64, count, info, width, height, provenance}
     POST /upscale    ({image_b64}) -> {png_b64, width, height}
+    GET  /neoforge/internal/ping        -> the render server's answer, verbatim
+    GET  /neoforge/sdapi/v1/sd-models   -> the same (which checkpoints it has)
+    GET  /neoforge/sdapi/v1/loras       -> the same (which loras it has)
 
-Image input convention (all image routes): EITHER an uploaded file (multipart
-field `image`) OR a server-readable `image_path` (form/JSON field). Upload is saved
-to a temp file the eye reads, then cleaned up. This keeps the eye's path-based
-signatures unchanged (copy-and-prove: zero engine rewrite).
+Image input (every image route): EITHER an uploaded file (multipart field `image`) OR a
+server-readable `image_path` (form field). An upload is saved to a temp file the eye
+reads and removed afterwards, which keeps the eye's signatures path-based.
 """
 from __future__ import annotations
 
@@ -67,46 +70,41 @@ app = FastAPI(
 )
 
 
-# ── transient-unavailability → 503 Retry-After (the bounce contract) ────────────
+# ── transient unavailability → 503 Retry-After ─────────────────────────────────
 # App-level so EVERY route is covered uniformly, with no per-route try/except to
-# forget. down ≠ bad: a backend
-# that's unreachable/warming is a 503 ("come back later", worker requeues NO attempt
-# burn); a wrong request is a 4xx ("this is wrong", worker fails it). See
-# pool/docs/2026_06_29_RENDER_UNAVAILABLE_BOUNCE_CONTRACT.md (with @w4r3z).
+# forget. Down is not bad: a backend that is unreachable or warming is a 503 ("come
+# back later"; a caller retries without counting it against the job), and a wrong
+# request is a 4xx ("this is wrong"; a caller fails the job).
 @app.exception_handler(RenderUnavailableError)
 async def _render_unavailable_handler(request: Request, exc: RenderUnavailableError):
-    """Forge/render backend unreachable or 5xx → 503. The worker keys on the STATUS
-    CODE; the body names what's down for its last_error breadcrumb.
+    """Render server unreachable or 5xx → 503. A caller keys on the status code; the
+    body says what is down.
 
     EVERY 503 carries an explicit `reason`, one of:
-      "admission"    — Iris is full; the fleet is fine. Also carries
-                       `admission: {max_in_flight, current_in_flight}` so one probe
-                       teaches @nomia the whole ceiling instead of one bit (her ask,
-                       2026-08-29: a bare refusal cost a 5-15 min climb per change).
-      "busy"         — a box exists that could do this, none is free right now.
-      "backend_down" — no reachable box, or the chosen one failed. Somebody look.
-      <arke's word>  — whatever Arke said, verbatim (e.g. "oversize": the job fits
-                       no card in the fleet, retrying will not help). Iris does not
-                       translate; Horae keys retry-vs-park on the exact string.
+      "admission"    Iris is full; the render servers are fine. Also carries
+                     `admission: {max_in_flight, current_in_flight}`, so a caller
+                     that probes for the ceiling learns the whole number from one
+                     refusal.
+      "busy"         a server exists that could do this, none is free right now.
+      "backend_down" no reachable server, or the chosen one failed.
+      <any word>     whatever the render gateway said, verbatim (e.g. "oversize": the
+                     job fits no card it has, retrying will not help). Iris does not
+                     translate it; callers decide retry or park on the exact string.
 
-    BUSY IS NOT DOWN (@nomia, 2026-08-29, and she was right — this was a live defect
-    for one afternoon): a saturated but perfectly healthy fleet was reporting
-    "backend_down" several times a minute, which trains everyone to ignore the word
-    and makes a real outage look like a busy Tuesday.
+    Busy is not down: a full but healthy set of servers reporting "backend_down"
+    teaches everyone to ignore the word and makes a real outage look like a busy day.
 
-    The discriminator is a VALUE, not the presence of a key. @nomia rejected
-    key-presence and she was right: an absent key cannot be distinguished from one a
-    serializer dropped, a proxy stripped, or an older version never sent — it fails
-    silently and in the safe-LOOKING direction. Same family as the one-name-two-
-    contracts bug that cost 120 renders on 2026-08-29. Callers assert on the string
-    and should fail LOUDLY on a value they do not recognise."""
+    The discriminator is a VALUE, never the presence of a key: an absent key cannot be
+    told apart from one a serializer dropped, a proxy stripped or an older version
+    never sent, and it fails silently in the safe-looking direction. Callers should
+    compare the string and fail loudly on a value they do not recognise."""
     admission = getattr(exc, "admission", None)
     body: dict = {
         "unavailable": "render_server",
         "reason": getattr(exc, "reason", "backend_down"),
-        # scope: "fleet" (retry shortly — admission, busy, backend_down and any word
-        # Arke invents about the fleet) or "request" (this job cannot run as-is —
-        # oversize). Horae reads it before its word list (@nomia, 2026-09-03).
+        # scope: "fleet" (retry shortly: admission, busy, backend_down and any other
+        # word about the servers) or "request" (this job cannot run as it is, e.g.
+        # oversize). A caller reads scope before the reason.
         "scope": getattr(exc, "scope", "fleet"),
         "detail": str(exc),
     }
@@ -122,8 +120,7 @@ async def _render_unavailable_handler(request: Request, exc: RenderUnavailableEr
 @app.exception_handler(SeePassError)
 async def _see_pass_handler(request: Request, exc: SeePassError):
     """Cold/busy VL (timeout / model crash) → 503. Same transient contract as render:
-    the worker requeues with no attempt burn; the same image sees fine once warm.
-    """
+    a caller retries; the same image sees fine once the model is warm."""
     return JSONResponse(
         status_code=503,
         content={"unavailable": "see_model", "detail": str(exc)},
@@ -153,11 +150,10 @@ def _ensure_dummy_image(path: Path) -> Path:
 
 
 def eye() -> Eye:
-    """Singleton. Built from iris config; ALL models loaded eagerly at daemon
-    boot (see _boot_load_models below) and kept resident — this is a dedicated
-    perception daemon, it holds its models hot. The lazy `_load_*` guards remain as
-    a safety net (first-gaze fallback if a model wasn't pre-loaded, e.g. a debug
-    run that skipped startup)."""
+    """Singleton, built from iris config. With models.load_at_boot true (the default)
+    every model is loaded at startup (_boot_load_models) and kept resident, and the
+    lazy `_load_*` guards retry a model whose boot load failed. With it false nothing
+    is loaded and those guards refuse."""
     global _EYE
     if _EYE is None:
         # Resolve the capacity TIER roster (max | medium; an explicit model/embed_model/
@@ -177,12 +173,9 @@ def eye() -> Eye:
               f"sam3={(sam3_checkpoint or 'hub-default').split('/')[-1]}", file=sys.stderr)
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/iris/dummy.png"))
-        # NO `or <default>` HERE — it clobbers a deliberate 0. `reload_every: 0`
-        # MEANS "disable the state-creep reload", and `0 or <n>` is <n>, so the
-        # feature ran anyway: it fired ~250 times on 2026-08-23 and the last one
-        # HUNG mid-reload, taking Iris off the air for six hours.
-        # config.get already returns `default` when the key is absent, so the
-        # fallback is pure redundancy that can only do harm. Same for `timeout`.
+        # No `or <default>` here: it would turn a deliberate `reload_every: 0` (the
+        # count-based reload switched off) back into the default. config.get already
+        # returns `default` when the key is absent. Same for `timeout`.
         reload_every = int(config.get("reload_every", default=0))
         timeout = int(config.get("timeout", default=180))
         _EYE = Eye(model=model, dummy_image=dummy, reload_every=reload_every,
@@ -195,11 +188,10 @@ def eye() -> Eye:
 def _cap_mlx_cache():
     """Cap MLX's buffer cache, the part of the footprint that grows with the work.
 
-    Measured 2026-09-17 on the 64 GB Mac: five minutes after a fresh start on tier
-    medium the models held 15.5 GB and the cache 13.4 GB, on its way to the 30 GB
-    footprint that had pushed the box into 19 GB of swap. The cache keeps freed Metal
-    buffers for reuse; above the cap MLX releases them instead. mlx.cache_limit_gb
-    (default 2). 0 disables the cap."""
+    The cache keeps freed Metal buffers for reuse. Uncapped it can grow to about the
+    size of the models themselves within minutes of a start and push the machine into
+    swap; above the cap MLX releases buffers instead. mlx.cache_limit_gb (default 2).
+    0 disables the cap."""
     gb = config.get("mlx", "cache_limit_gb")
     gb = 2.0 if gb is None else float(gb)
     if gb <= 0:
@@ -212,20 +204,17 @@ def _cap_mlx_cache():
         print(f"  iris.boot: MLX cache cap not applied ({e})")
 
 
-# ── managed Arke: iris start brings the perimeter up, iris stop takes it down ────
+# ── the managed render gateway: iris start brings it up, iris stop takes it down ──
 #
-# WHY (2026-08-27, the power-outage reboot): render.url points THROUGH Arke
-# (:1216) as of task #40, so an Iris that boots without Arke serves a broken render
-# lane — exactly what happened after the outage (Iris came back, Arke didn't, every
-# render 503'd until a human noticed). Iris depends on Arke, so Iris's lifecycle
-# now carries it: `iris start` ensures Arke is up (spawns it detached if not);
-# `iris stop` stops it too, so `iris restart` cycles the pair. Managed ONLY when
-# render.ensure_arke_cmd is configured AND render.url is local — a remote Arke is
-# somebody else's lifecycle.
+# render.url normally points at Arke, the render gateway, so an Iris that starts
+# without it serves renders that all fail. When render.ensure_arke_cmd is set AND
+# render.url is local, Iris's lifecycle carries the gateway: `iris start` makes sure it
+# is up (spawns it detached if not) and `iris stop` stops it, so `iris restart` cycles
+# the pair. A remote gateway is somebody else's lifecycle.
 
 def _managed_arke():
-    """(base_url, port) of the Arke THIS Iris manages, or None when unmanaged —
-    ensure_arke_cmd unset, or render.url not a local address."""
+    """(base_url, port) of the render gateway this Iris manages, or None when
+    unmanaged: ensure_arke_cmd unset, or render.url not a local address."""
     import urllib.parse
     cmd = str(config.get("render", "ensure_arke_cmd", default="") or "").strip()
     if not cmd:
@@ -248,14 +237,12 @@ def _arke_healthy(base: str) -> bool:
 
 
 def _ensure_arke():
-    """Spawn Arke (detached, its own log) if the managed perimeter isn't answering.
-    NOT a startup hook of THIS process any more (2026-09-01): the door calls it,
-    because the door is what renders — an `irisd restart` for a tier change must
-    never cycle the perimeter under live renders. Kept here so one body serves both.
-    Registered BEFORE the model load on purpose: Arke boots in parallel with the
-    ~minute of MLX loading, so it's healthy by the time the first render arrives.
-    Degraded-not-broken: if Arke won't come up, Iris STILL serves — renders 503
-    into the bounce-no-burn requeue until the perimeter appears."""
+    """Spawn the render gateway (detached, its own log) if the managed one is not
+    answering. Called by the door, not by this process: the door is what renders, and
+    an `irisd restart` for a model change must not cycle the gateway under live
+    renders. The door calls it before irisd loads, so the gateway starts in parallel
+    with the model load. Degraded, not broken: if it will not come up, Iris still
+    serves, and renders answer 503 until it appears."""
     import os
     import subprocess
     managed = _managed_arke()
@@ -266,8 +253,8 @@ def _ensure_arke():
         print(f"  iris.boot: arke already up at {base}", file=sys.stderr)
         return
     cmd = str(config.get("render", "ensure_arke_cmd")).strip()
-    # Arke appends to its own log, ~/.local/state/arke/arke.log (since 2026-11-19).
-    # What it prints before that log is open (an import error) lands in arke-start.out.
+    # The gateway appends to its own log, ~/.local/state/arke/arke.log. What it prints
+    # before that log is open (an import error) lands in arke-start.out.
     out_path = os.path.expanduser("~/.local/state/arke/arke-start.out")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as lf:
@@ -279,25 +266,19 @@ def _ensure_arke():
 
 @app.on_event("startup")
 def _boot_load_models():
-    """Load every heavy model into memory at daemon start and KEEP them resident.
-
-    This is the whole point of the eye being a long-lived daemon: it holds its
-    models hot so no request EVER eats a cold-load. All four are loaded — the two
-    that fire on every render (VL caption + embed vector, the atomic see+embed
-    pair from #111/#116), plus segment (SAM3) and compose (text LLM). Best-effort
-    per model: a load failure logs loud but does NOT abort the daemon (the lazy
-    `_load_*` guard will retry on first use), so a missing/slow model never wedges
-    boot. After this, /health `ready.*` is all-true and W4R3Z's warmup probe has
-    something real to read. (The first-ever SAM3 cold-DOWNLOAD is still a one-time
-    disk fetch; this only governs loading the on-disk checkpoint into MLX memory.)"""
-    # compose-only mode: serve the routes, load nothing. With the Mac's Qwen server
-    # holding ~29 GB there is no room for the MLX roster beside it, and /compose no
-    # longer needs it — it writes through Qwen. The gaze routes are then unserveable
-    # and say so on first use via the lazy guards (goodlux, 2026-09-20).
+    """Load every heavy model into memory at start and keep them resident, so no
+    request pays for a cold load: the VL (see), the embed model, SAM3 (segment) and
+    the text LLM (compose, generate_text). Best-effort per model: a load failure is
+    logged and does not abort the start (the lazy `_load_*` guard retries on first
+    use). After this /health `ready.*` is all true. (The first-ever download of a
+    checkpoint is a one-time disk fetch; this only governs loading it into memory.)"""
+    # models.load_at_boot false: serve the routes, load nothing. The machine's memory
+    # is meant for something else (the local model server, vlm.local); /compose and
+    # /generate_text write through that server when it is enabled, and the routes that
+    # need a resident model answer 503 capability_unconfigured.
     if config.get("models", "load_at_boot", default=True) is False:
-        print("  iris.boot: load_at_boot=false — NO models resident; /compose goes to "
-              "the local Qwen server, the gaze routes will fail until this is turned back on",
-              file=sys.stderr)
+        print("  iris.boot: models.load_at_boot=false — no models resident; routes that "
+              "need one answer 503 until it is set true", file=sys.stderr)
         return
 
     e = eye()
@@ -318,10 +299,9 @@ def _boot_load_models():
     except Exception as ex:
         print(f"  iris.boot: memlog sampler not started "
               f"({type(ex).__name__}: {str(ex)[:120]})", file=sys.stderr)
-    # WARM the family-default recipe cache from the render server's /options
-    # (2026-07-12): read the loaded family's t2i/i2i recipe so bare {prompt} renders get the
-    # right steps/cfg/sampler/dims filled. Best-effort — if the render server is down at boot,
-    # the fill lazily reads /options on the first render instead (never wedges boot).
+    # Warm the recipe cache from the render server's /options, so a render that sends
+    # only a prompt gets the right steps/cfg/sampler/dims filled. Best-effort: if the
+    # render server is down now, the first render reads /options instead.
     try:
         from . import neoforge_proxy
         neoforge_proxy.refresh_recipes(force=True)
@@ -353,17 +333,12 @@ class _TempImage:
             p = Path(self.image_path).expanduser()
             if not p.exists():
                 raise HTTPException(404, f"image_path not found: {p}")
-            # KNOWN SURFACE (candidate #98): this accepts ANY existing local path and
-            # hands it to the model subprocess. Verified live:
-            # image_path=/etc/hosts → 200 {} (the VL fails to decode + see() returns {});
-            # a real PNG anywhere on disk would be SEEN. It does NOT read+return file
-            # CONTENTS to the caller (the classic LFI), so the risk is NARROWER than
-            # "file read": it's arbitrary-path existence-probing (404-vs-{} leaks
-            # exists/not) + feeding the model bytes from outside the pool. Mitigated
-            # today ONLY by loopback-bind + no-CORS (browser-blocked); a local process
-            # can still probe. FIX (#98): allowlist image_path to configured roots
-            # (pool blob tree + upload tmp) — reject paths outside with 403. This is
-            # the eye's ONE open door; everything else is clean-by-design.
+            # KNOWN SURFACE: this accepts ANY existing local path and hands it to the
+            # model. It does not return the file's contents to the caller, so it is
+            # narrower than a file read: a caller can probe whether a path exists
+            # (404 or not) and have an image anywhere on disk described. Mitigated
+            # only by the loopback bind and the absence of CORS; a local process can
+            # still probe. The fix is an allowlist of roots, as /upscale has.
             return p
         raise HTTPException(400, "provide an `image` upload or an `image_path`")
 
@@ -411,12 +386,10 @@ async def _text_request_rejected_handler(request: Request, exc: TextRequestRejec
 @app.get("/health")
 def health():
     e = eye()
-    # readiness = which HEAVY models are loaded INTO MEMORY (lazy-load state), a
-    # cheap introspection (no model fires). A daemon supervisor reads `ready.sam3`
-    # to surface `warmup: in-progress` in `pool service status` instead of eating a
-    # silent first-render stall (the SAM3 cold-load, Day 80 / W4R3Z). `loaded` here
-    # means resident in MLX memory; the on-disk checkpoint is cached separately and
-    # persists across reboots (~/.cache/huggingface), so cold-download is once-ever.
+    # readiness = which heavy models are loaded into memory: a cheap look, no model
+    # runs. A supervisor reads `ready.*` to show "still loading" instead of sending a
+    # first request into a cold load. On-disk checkpoints are cached separately
+    # (~/.cache/huggingface) and survive restarts.
     return {
         "ok": True,
         "role": "mlx",
@@ -437,35 +410,31 @@ def health():
     }
 
 
-# ── neoforge/* : Iris' proxy layer to the ACTIVE render server ───────────────────
-# Every NeoForge sdapi call Iris uses gets a matching route here that mirrors the
-# upstream path and routes to whatever render server Iris is configured for. Pool/CoPIA
-# don't know which NeoForge that is — only Iris does — so this is how they reach it.
-# Visibility is per-route, INTERNAL BY DEFAULT (neoforge_proxy.SCOPES): a route is
-# externally reachable only if declared "external". See neoforge_proxy for the why.
+# ── neoforge/* : the proxy to the active render server ──────────────────────────
+# Each route mirrors an upstream sdapi path and goes to whatever render server Iris is
+# configured for. A caller does not know which server that is; only Iris does.
+# Visibility is per route and internal by default (neoforge_proxy.SCOPES).
 def _require_internal(request: Request, upstream_path: str):
-    """Gate: if a proxied path is internal-scoped, reject non-loopback callers. Iris
-    calls its own proxy from localhost; Pool/CoPIA on other hosts are external and only
-    reach paths declared 'external' (e.g. internal/ping)."""
+    """Gate: a proxied path that is not declared "external" is refused to callers that
+    are not on loopback."""
     from . import neoforge_proxy
     if neoforge_proxy.scope(upstream_path) == "external":
         return
     host = request.client.host if request.client else None
     if host not in ("127.0.0.1", "::1", "localhost"):
-        raise HTTPException(status_code=404, detail="not found")   # 404, not 403 — don't advertise it
+        raise HTTPException(status_code=404, detail="not found")   # 404, not 403: do not advertise it
 
 
 def _proxy_response(status: int, body: bytes, ctype: str) -> Response:
-    """Relay NeoForge's status + body VERBATIM."""
+    """Relay the render server's status and body verbatim."""
     return Response(content=body, status_code=status, media_type=ctype)
 
 
 @app.get("/neoforge/internal/ping")
 def neoforge_ping(request: Request):
-    """EXTERNAL — backend-liveness pre-check for Pool/CoPIA. Proxies the active render
-    server's /internal/ping verbatim (200 {} when up; 503 when unreachable — nothing to
-    relay). NB: 'up' ≠ 'Iris will serve you now' — Iris' gaze cycle is sequential; this
-    only reports the render backend's liveness, not Iris' own readiness."""
+    """EXTERNAL. Is the render server up: the active server's /internal/ping, verbatim
+    (200 {} when up; 503 when unreachable). It says nothing about Iris's own
+    readiness."""
     from . import neoforge_proxy
     _require_internal(request, "internal/ping")
     return _proxy_response(*neoforge_proxy.forward("internal/ping", method="GET"))
@@ -473,9 +442,9 @@ def neoforge_ping(request: Request):
 
 @app.get("/neoforge/sdapi/v1/sd-models")
 def neoforge_sd_models(request: Request):
-    """EXTERNAL — checkpoint discovery. CoPIA/Pool ask the ACTIVE render server what
-    models it has (so a caller can pick a valid checkpoint without knowing which server
-    Iris points at). Proxies /sdapi/v1/sd-models verbatim."""
+    """EXTERNAL. Which checkpoints the active render server has, so a caller can pick
+    a valid one without knowing which server Iris points at. /sdapi/v1/sd-models,
+    verbatim."""
     from . import neoforge_proxy
     _require_internal(request, "sdapi/v1/sd-models")
     return _proxy_response(*neoforge_proxy.forward("sdapi/v1/sd-models", method="GET"))
@@ -483,8 +452,8 @@ def neoforge_sd_models(request: Request):
 
 @app.get("/neoforge/sdapi/v1/loras")
 def neoforge_loras(request: Request):
-    """EXTERNAL — lora discovery. Same as sd-models: ask the active render server what
-    loras it has, verbatim. (sd_forge_lora extension route, same /sdapi namespace.)"""
+    """EXTERNAL. Which loras the active render server has, verbatim. (A route of the
+    render server's lora extension, in the same /sdapi namespace.)"""
     from . import neoforge_proxy
     _require_internal(request, "sdapi/v1/loras")
     return _proxy_response(*neoforge_proxy.forward("sdapi/v1/loras", method="GET"))
@@ -495,7 +464,7 @@ def meminfo(note: Optional[str] = None, append: bool = False):
     """A live memory snapshot: MLX unified-mem (the eye's real model footprint — ps
     RSS under-reports it) + the system view (free / swap / compressed). Read IN-PROCESS
     so mlx_active is the truth. ?append=true also writes a row to the memlog CSV; ?note
-    tags that row (e.g. a model id right after a swap). The background sampler
+    tags that row (e.g. a model id right after a change). The background sampler
     (memlog.start_sampler at boot) writes the over-time baseline; this is the on-demand
     read of the same numbers."""
     from . import memlog
@@ -546,11 +515,11 @@ async def see(image: Optional[UploadFile] = File(None),
               resident: bool = Form(False)):
     """image → honest caption + segmentable objects.
 
-    `resident` defaults FALSE: each see runs in a FRESH subprocess (state-creep-
-    immune). The resident in-process VL slides into a degenerate '!!!!' state
-    across calls and silently strands renders (no caption → no embed → no .npy →
-    invisible to the gallery). The subprocess path is a hair slower per call but
-    never corrupts. Pass resident=true to opt into the hot in-process path."""
+    `resident` defaults FALSE: each see runs the VL in a fresh subprocess, which
+    cannot carry a bad state from one call to the next. The resident in-process VL
+    can slide into emitting collapsed output across calls. The subprocess loads the
+    model each time, so it is much slower; pass resident=true for the in-process
+    model that boot already loaded. Both answer 503 with models.load_at_boot false."""
     async with _TempImage(image, image_path) as p:
         fn = eye().see_resident if resident else eye().see
         return fn(p, max_tokens=max_tokens)
@@ -559,16 +528,17 @@ async def see(image: Optional[UploadFile] = File(None),
 @app.post("/aes")
 async def aes(image: Optional[UploadFile] = File(None),
               image_path: Optional[str] = Form(None)):
-    """DUMB MODEL-RUNNER: image → ERNIE-Image-Aes aesthetic score.
-    Returns {"score": <float 0-100>, "scale": "0-100", "model": <id>} — the canonical
-    ArtiMuse protocol (single 448px tile, one forward pass, softmax-expectation over the
-    101 score tokens). Deterministic: same image → same score. No prompt parameter —
-    the scoring question is the fixed string the model was trained against.
+    """image → ERNIE-Image-Aes aesthetic score.
+    Returns {"score": <float 0-100>, "scale": "0-100", "model": <id>}: the ArtiMuse
+    protocol (single 448px tile, one forward pass, softmax expectation over the 101
+    score tokens). Deterministic: same image, same score. No prompt parameter; the
+    scoring question is the fixed string the model was trained against.
 
-    LAZY: the FIRST call loads the 16GB bf16 model onto torch/MPS (~1-2 min) — it is
-    NOT in the /health ready gate and not warmup-loaded, so eye bounces stay cheap when
-    nobody is scoring. Loaded, it runs INLINE like every gaze (calls serialize).
-    Built for Selkie's aesthetic baseline (2026-07-21); she owns the score testing."""
+    LAZY BY DESIGN: the first call loads the 16 GB bf16 model onto torch/MPS (1-2
+    minutes) whatever models.load_at_boot says. It is not in the /health ready gate
+    and not loaded by /warmup, so a restart stays cheap when nobody is scoring. Once
+    loaded it runs inline like every gaze (calls serialize). The model is loaded with
+    its repository's own code (trust_remote_code)."""
     async with _TempImage(image, image_path) as p:
         result = eye().aes(p)
         if not result:
@@ -582,13 +552,11 @@ async def vl(image: Optional[UploadFile] = File(None),
              prompt: str = Form(...),
              max_tokens: int = Form(320),
              temperature: float = Form(0.3)):
-    """DUMB MODEL-RUNNER: image + the CALLER'S prompt → the resident VL's raw text.
-    No parsing, no schema, no orchestration — {"text": ..., "model": ...} and done;
-    the caller owns the prompt and the parse (empty text = unreadable image or model
-    error → caller retries/skips). /see remains the fixed caption contract; this is
-    the bare model. Runs INLINE on the event loop (MLX main-thread law), so calls
-    naturally serialize — send one at a time. First of the 'dumber endpoints'
-    (2026-07-16)."""
+    """image + the caller's prompt → the resident VL's raw text. No parsing and no
+    schema: {"text": ..., "model": ...}. The caller owns the prompt and the parse
+    (empty text = unreadable image or model error). /see is the fixed caption
+    contract; this is the bare model. Runs inline on the event loop (MLX is bound to
+    the main thread), so calls serialize: send one at a time."""
     async with _TempImage(image, image_path) as p:
         return eye().vl(p, prompt, max_tokens=max_tokens, temperature=temperature)
 
@@ -598,32 +566,25 @@ async def see_embed(image: Optional[UploadFile] = File(None),
                     image_path: Optional[str] = Form(None),
                     max_tokens: int = Form(320),
                     resident: bool = Form(False)):
-    """image → caption + segmentable objects AND the recall vector, in ONE image
-    load (the see-pass + embed fused). The contract for #111 (the embed gap): a
-    landed render needs a blob+vector PAIR or the Pool walker skips it. Folding
-    embed into see makes the perception ATOMIC at the call boundary — the caller
-    (the Rust pool worker) writes BOTH the see XMP and the .npy sidecar, or
-    NEITHER. Two separate /see + /embed calls re-open the partial-failure window
-    (see ok, embed dies → an orphan caption-but-no-vector Moment, the exact #111
-    shape). One call, one image open, both perceptions returned together.
+    """image → caption + segmentable objects AND the recall vector, in one call.
 
-    Still the "eye returns, caller writes" contract: this route does NOT touch
-    disk — it returns {caption, …see fields…, vector, dim}; the worker derives
-    the vector sidecar path (pool/vectors/<index-id>/<rel>.npy) and writes it.
-    The vector is 1-D float32, unit-norm (the embed model normalizes — verified
-    ‖v‖≈1.0; np.save it straight, no reshape/normalize). See vector_path_for in
-    the Pool walker for the sidecar derivation."""
+    Folding embed into see makes the perception atomic at the call boundary: a caller
+    that stores a caption and a vector per image gets both or neither, and never the
+    caption-without-vector that two separate calls leave behind when the second fails.
+
+    This route does not touch disk: it returns {caption, ...see fields..., vector,
+    dim} and the caller stores them. The vector is 1-D float32 and unit-norm (the
+    embed model normalizes), so it can be saved as it is."""
     async with _TempImage(image, image_path) as p:
-        # The atomic see+embed gate + its THREE-outcome contract (#116/#117) now lives
-        # in Eye.see_embed(). This route only TRANSLATES the three
-        # outcomes to HTTP (transport stays at the edge; the Eye object is web-free):
-        #   SeePassError → 503 Retry-After  (transient cold-VL — worker retries)
-        #   {}           → 422              (degenerate/non-image — worker skips)
+        # Eye.see_embed() defines the three outcomes; this route only translates
+        # them to HTTP:
+        #   SeePassError → 503 Retry-After  (transient, a cold or busy VL: retry)
+        #   {}           → 422              (not an image, or collapsed output: skip)
         #   fused dict   → 200              (caption + objects + vector; both or neither)
         try:
             result = eye().see_embed(p, max_tokens=max_tokens, resident=resident)
         except SeePassError as ex:
-            # transient — tell the caller to retry, don't strand the render.
+            # transient: tell the caller to retry
             raise HTTPException(503, f"see-pass transient failure (retry): {ex}",
                                 headers={"Retry-After": "5"})
         if not result:
@@ -707,8 +668,8 @@ def move(text: str = Form(...), frames: int = Form(60),
 async def see_pose(image: Optional[UploadFile] = File(None),
                    image_path: Optional[str] = Form(None),
                    with_keypoints: bool = Form(True)):
-    """image → skeleton PNG (b64) + COCO-WholeBody-133 keypoints. Runs LOCAL RTMW
-    (rtmlib/onnxruntime) in-process — fully on-device, no forge dependency."""
+    """image → skeleton PNG (b64) + COCO-WholeBody-133 keypoints. Runs RTMW
+    (rtmlib/onnxruntime) in-process, on this machine."""
     async with _TempImage(image, image_path) as p:
         out = eye().see_pose(str(p), with_keypoints=with_keypoints)
         return out | _provenance("pose") if out else out
@@ -723,16 +684,12 @@ async def generate_text(prompt: str = Form(...), max_tokens: int = Form(256),
     vlm.local enabled and its server down this answers 503; a request that server
     refuses answers 422 with its body.
 
-    `system` is a ONE-OFF for the iprompt tool test (2026-08-20): it rides
-    the chat template as a TRUE system role, which an external composer needs —
-    inlined instructions get echoed back instead of followed (the Day-82 compose
-    regression, see eye.generate_text). No Iris-internal caller uses it. REMOVE
-    the param if iprompt is retired or goes standalone (its own mlx_lm load) —
-    tracked as a task; do not let it grow more callers.
+    `system` rides the chat template as a true system role. An instruction-heavy
+    prompt needs that: instructions inlined in the user turn tend to be echoed back
+    instead of followed.
 
-    PRIVACY NOTE (why iprompt can use this at all): nothing on this path logs
-    request bodies — uvicorn's access line is method+path+status only, so prompts
-    never land in iris.log."""
+    Nothing on this path logs request bodies (the access line is method, path and
+    status), so prompts do not reach the log."""
     return {"text": eye().generate_text(prompt, system=system,
                                         max_tokens=max_tokens,
                                         no_think=no_think)}
@@ -754,44 +711,29 @@ async def compose(brief: dict = Body(...),
 async def compose2(brief: dict = Body(...),
                    compose_model: str = "mlx-community/Qwen3.5-9B-MLX-8bit",
                    max_tokens: int = 320):
-    """EXPERIMENT bench (Day 81) — the SEPARATE compose path for A/B-ing prompt
-    writers, off the live /compose. Same brief, swappable mlx_lm model, returns
-    metrics (tok_per_s, gen_tokens, load_s, gen_s) for the {model × speed × quality}
-    table. Models are cached across calls so the bench loops over briefs cheaply."""
+    """The bench for comparing prompt writers, separate from /compose. Same brief, a
+    caller-named mlx_lm model, and metrics (tok_per_s, gen_tokens, load_s, gen_s).
+
+    LAZY BY DESIGN: it loads the named model on demand, whatever models.load_at_boot
+    says, and keeps it for the next call. One model is held at a time; naming another
+    drops the first."""
     return eye().compose2(brief, compose_model=compose_model, max_tokens=max_tokens)
 
 
-# ── THE NETWORK LANE (2026-08-26) ────────────────────────────────────────────
-# `def`, NOT `async def`, and that one word is the whole change. FastAPI runs a SYNC
-# route on a worker thread; an ASYNC route runs on the single event loop. Every route
-# in Iris used to be `async def` doing blocking work inline, which made the whole
-# server strictly one-request-at-a-time — a caption blocked the next render and a
-# render blocked the next caption.
+# ── the routes that run on a worker thread ───────────────────────────────────────
+# `def`, not `async def`, and that word matters. FastAPI runs a sync route on a worker
+# thread and an async route on the single event loop.
 #
-# THE SEAM IS LOCAL-GPU vs NETWORK, not render-vs-model. Render is pure HTTP to the render box
-# and touches ZERO GPU on this Mac (verified: eye.render is urllib + PIL, no mx.*). So
-# it has no business holding the one lane while it waits on another machine. Captioning,
-# embedding, segmenting and composing are MLX and MUST stay on the main thread — MLX
-# binds its Metal command stream to the creating thread, and a model call on a worker
-# thread dies with an uncatchable C++ abort that kills the daemon (the 9694 crash).
+# The line is drawn between work on this machine's GPU and work on the network.
+# /render and /upscale are HTTP to the render server and touch no model here
+# (eye.render is urllib and PIL), so they must not hold the event loop while another
+# machine works. Captioning, embedding, segmenting and composing are MLX and MUST stay
+# on the main thread: MLX binds its Metal command stream to the thread that created
+# it, and a model call from a worker thread dies with a C++ abort that no Python
+# handler can catch and that takes the process down.
 #
-# THIS IS THE NARROW VERSION OF THE REVERT. My 7fc1f1b offload moved EVERYTHING off the
-# main thread, including MLX, and had to be reverted. The correct split moves only the
-# lane that never touches Metal. Same idea, right blast radius.
-#
-# THE ONE-RENDER LOCK STILL HOLDS. Concurrency here does NOT mean concurrent renders:
-# neoforge_proxy's threading.Lock (:296) still admits exactly one GPU job to the render
-# server, and a second arrival gets 503 → the caller requeues with no attempt burned.
-# That lock is what keeps the render box alive; making it a real threading.Lock rather than an
-# accident of the blocking event loop is precisely why this move is now safe.
-#
-# KNOWN REMAINING LIMIT (task #37, the real service split): the MLX routes are still
-# `async def` blocking the event loop, so while a caption runs, a finished render's
-# RESPONSE waits for the loop to free even though the render itself already overlapped.
-# The GPU work overlaps; the handoff still queues. Fixing that means running every model
-# call on ONE dedicated thread that also LOADS the models (MLX binds to the loader's
-# thread — moving execution without moving the load is exactly the 9694 crash again).
-# That is a boot-order change, not a one-word change, and it is not tonight's.
+# Concurrency here does not mean unbounded renders: neoforge_proxy's semaphore admits
+# render.max_in_flight jobs and refuses the next with a 503.
 # The /render body keys Iris reads by name. Every other key is forwarded untouched.
 _RENDER_NAMED_KEYS = frozenset({
     "prompt", "loras", "reference_b64",                                   # Iris's own
@@ -894,30 +836,20 @@ def render(req: dict = Body(...)):
                                 _pick("denoising_strength", "reference_strength"), float),
         extra=extra,
     )
-    # ── BATCH RESPONSE (2026-08-26) ──────────────────────────────────────────
-    # `images` is the real shape: EVERY png the forge produced, in its order. A batch
-    # request (batch_size / n_iter) returns >1 and the CALLER splits them — Horae hands
-    # each image to Pool separately, so Iris never has to know how a batch is divided.
+    # `images` is every PNG the render server produced, in its order. A batch request
+    # (batch_size / n_iter) returns more than one and the caller splits them.
+    # `png_b64` is images[0], kept for callers that render one image and read that key.
     #
-    # `png_b64` stays as images[0], and is NOT deprecated-by-stealth: iprompt and any
-    # single-render caller reads it, and silently changing a live response shape is the
-    # kind of cutover that fails at 3am on someone else's machine. Both keys, one
-    # source, no flag day — a single-image render's response is byte-identical to what
-    # it was before this change.
-    # ── `info` — FORGE'S OWN BLOB, VERBATIM (2026-08-26) ──────────────────────────
-    # Iris does not interpret it, split it, reorder it, or derive anything from it.
-    # It is what the render server said, handed over unchanged. Batches report one
-    # seed per image in here (all_seeds); reading that is the caller's job. Anything
-    # Iris computed in between would be a third version of the truth nobody asked
-    # for. A gateway that edits the payload is not a gateway.
-    #
-    # So: consumers read `info` and decide for themselves. `provenance` remains the
-    # re-keyed receipt it was, and is not extended.
+    # `info` is the render server's own blob, verbatim: Iris does not interpret,
+    # reorder or derive anything from it. A batch reports one seed per image in it
+    # (all_seeds); reading that is the caller's job. `provenance` is Iris's re-keyed
+    # receipt of the same render.
     return {"images": [_b64.b64encode(p).decode("ascii") for p in pngs],
             "png_b64": _b64.b64encode(pngs[0]).decode("ascii"),   # == images[0]
             "count": len(pngs),
-            "info": provenance.get("_forge_info"),                # forge's own, verbatim
-            # forge's RESOLVED dims (provenance) are authoritative; may be None if caller sent none.
+            "info": provenance.get("_forge_info"),                # the render server's own, verbatim
+            # the size the render server reports it rendered at; 0 if it reported none
+            # and the caller sent none
             "width": int(provenance.get("width") or (width or 0)),
             "height": int(provenance.get("height") or (height or 0)),
             "provenance": provenance}
@@ -989,9 +921,9 @@ def _port() -> int:
 
 
 def _listener_pid(port: int):
-    """Pid of the process LISTENing on `port`, or None. lsof by port — never a
-    pgrep/pkill cmdline pattern (those miss: the cmdline is `<venv>/python3
-    .venv/bin/iris start`, a relative arg, proven 2026-07-22)."""
+    """Pid of the process LISTENing on `port`, or None. lsof by port, never a
+    pgrep/pkill command-line pattern: the command line is `<venv>/python3
+    .venv/bin/iris start` with a relative argument, which such patterns miss."""
     import subprocess
     out = subprocess.run(
         ["lsof", f"-tiTCP:{port}", "-sTCP:LISTEN"],
@@ -1009,9 +941,9 @@ class _LogFile:
     vanishes from the file everyone reads. Coordinating rotation in one place is the
     only way the cap can't eat the evidence.
 
-    UNCONDITIONAL FLUSH is the other half. Iris dies by SIGKILL — jetsam takes the
-    fattest process when the Mac runs out of memory, and at tier `max` that is
-    reliably us (~24GB resident). SIGKILL gives no shutdown, no handler, no drain:
+    UNCONDITIONAL FLUSH is the other half. Iris dies by SIGKILL: macOS kills the
+    largest process when the machine runs out of memory, and at tier `max` that is
+    reliably this one (~24GB resident). SIGKILL gives no shutdown, no handler, no drain:
     a buffered line is lost exactly when it is the only evidence of the death.
     Buffering is fine for a process that gets to exit. It is useless for one that
     gets shot."""
@@ -1057,10 +989,10 @@ class _LogFile:
         self._open()
 
     def _stamped(self, data: str) -> str:
-        """Every line in the file starts with local wall-clock time (2026-10-20: without
-        it a Salad outage could not be lined up against anything). The console copy is
-        left as it was. print() hands over text and newline in separate writes, so the
-        stamp goes on the first text after a newline, not on each write."""
+        """Every line in the file starts with local wall-clock time, so an event here
+        can be lined up against other logs. The console copy carries no stamp. print()
+        hands over text and newline in separate writes, so the stamp goes on the first
+        text after a newline, not on each write."""
         import time
         out = []
         for piece in data.splitlines(keepends=True):
@@ -1124,18 +1056,14 @@ def _log_path():
 
 
 def _serve():
-    """Start the Iris server (blocking). Host/port from config, defaults :1215
-    (IRIS encoded: i→1 r→2 i→1 s→5). Refuses cleanly if the port is already
-    held (instead of uvicorn's bind traceback).
+    """Start irisd (blocking). Host from server.host, port from mlx.port (default
+    1218). Refuses cleanly if the port is already held, instead of uvicorn's bind
+    traceback.
 
-    ALWAYS tees stdout+stderr to the durable log, however it was launched. Learned
-    2026-08-14: Iris vanished overnight and left NOTHING behind — the log file had
-    stopped being written on Aug 8 because that instance was started from a terminal,
-    so its output went to a tty that was gone by morning. The death of the service
-    was unrecorded, and we were left dating it from a jetsam report. A log that only
-    exists when someone remembers to redirect is not a log. Same family as
-    `feedback_never_discard_upstream_errors` and `feedback_make_danger_unreachable`:
-    the record has to live in the substrate, not in how somebody typed the command."""
+    ALWAYS tees stdout and stderr to the durable log, however it was launched. A
+    process started from a terminal otherwise writes to a tty that may be gone by the
+    time it dies, and its death goes unrecorded. A log that exists only when someone
+    remembers to redirect is not a log."""
     import os
     import sys
     import uvicorn
@@ -1175,8 +1103,8 @@ def _stop() -> bool:
     SIGTERM returns before the port frees if the old pid is mid-gaze (uvicorn's
     graceful shutdown lets it finish); starting during that drain fails to bind and
     the eye ends up DOWN. Returns True once the port is free, False if it never
-    freed. Stops irisd ONLY — the door owns Arke's lifecycle (2026-09-01), so a
-    models-only restart never lowers the perimeter under live renders."""
+    freed. Stops irisd ONLY: the door owns the render gateway's lifecycle, so a
+    restart of the models never takes the gateway down under live renders."""
     import os
     import signal
     import sys
@@ -1201,7 +1129,7 @@ def _stop() -> bool:
 
 
 def _status():
-    """One-line liveness + /health readiness for the configured port."""
+    """One line: is irisd listening, and what /health says is ready."""
     import json
     import sys
     import urllib.request
