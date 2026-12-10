@@ -66,6 +66,15 @@ gliner = [
     "gliner2[local]==2.2.0",
 ]
 
+# `uv sync` installs the dev group by default, so `uv run pytest` works from a clean
+# clone. tests/conftest.py isolates config, state and the network for every test.
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]
 mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }

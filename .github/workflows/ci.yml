@@ -10,9 +10,9 @@
 # fine without it. The install list below is the service subset of pyproject's
 # dependencies — keep the two in step when either changes.
 #
-# IRIS_CONFIG points at an empty override so the suite reads src/iris/iris.default.yml
-# and nothing else. Without it the tests would read whatever iris.yml the machine
-# happens to have, which is how two of them became assertions about a developer's Mac.
+# The suite isolates itself (tests/conftest.py): an empty config file, a throwaway HOME
+# and state directory, and no sockets except loopback test servers. CI therefore runs
+# the same command as a developer, `python -m pytest`, with nothing set by hand.
 name: CI
 
 on:
@@ -47,7 +47,4 @@ jobs:
         run: uv run --no-project python -m compileall -q src/
 
       - name: Run tests
-        run: |
-          echo "{}" > "${RUNNER_TEMP}/iris-empty.yml"
-          IRIS_CONFIG="${RUNNER_TEMP}/iris-empty.yml" PYTHONPATH=src \
-            uv run --no-project python -m pytest -q tests
+        run: uv run --no-project python -m pytest -q

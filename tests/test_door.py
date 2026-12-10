@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 def _door(monkeypatch, port: int):
     """A door whose irisd is a port nobody listens on — the 'irisd down' case."""
-    monkeypatch.setenv("IRIS_CONFIG", "")
     from iris import config, door
     config.reload()
     monkeypatch.setattr(door, "_mlx_port", lambda: port)
@@ -248,8 +247,8 @@ def test_apple_vision_routes_relay_verbatim(monkeypatch):
 
 def test_gliner_route_bounces_when_disabled(monkeypatch):
     """gliner disabled: /gliner2-decide answers the 503 contract instead of reaching for
-    a server that is not there. Settings are pinned here, because the local iris.yml
-    (read even with IRIS_CONFIG empty) may enable it."""
+    a server that is not there. Settings are pinned here so the test does not depend
+    on the shipped default."""
     door = _door(monkeypatch, 1)
     from iris import gliner
     monkeypatch.setattr(gliner, "settings", lambda: {"enabled": False, "host": "127.0.0.1", "port": 1})

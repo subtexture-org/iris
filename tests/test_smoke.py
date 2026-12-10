@@ -49,7 +49,6 @@ def test_health_endpoint(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from iris.server import app
     # point dummy_image at a writable temp so _ensure_dummy_image can create it
-    monkeypatch.setenv("IRIS_CONFIG", "")  # use packaged default
     client = TestClient(app)
     r = client.get("/health")
     assert r.status_code == 200
