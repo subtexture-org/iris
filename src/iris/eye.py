@@ -161,6 +161,17 @@ def _mx_settle(x, *, where: str):
     return x
 
 
+def _upscale_timeout_secs() -> float:
+    """How long /upscale waits for the render server: render.upscale_timeout_secs.
+    render.timeout_secs is the key's old name and is still read when the new one is
+    absent."""
+    for key in ("upscale_timeout_secs", "timeout_secs"):
+        v = config.get("render", key)
+        if v:
+            return float(v)
+    return 90.0
+
+
 def _is_degenerate(text: str) -> bool:
     """True if a VL output is collapsed garbage, not a real description. The
     resident model occasionally slides into a degenerate state and emits
@@ -1523,7 +1534,7 @@ class Eye:
         from . import neoforge_proxy
         body = neoforge_proxy.submit_gpu_job(
             "sdapi/v1/extra-single-image", payload, what="upscale",
-            timeout=int(config.get("render", "timeout_secs") or 90))
+            timeout=_upscale_timeout_secs())
 
         img = body.get("image")
         if not img:

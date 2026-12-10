@@ -71,7 +71,6 @@ app = FastAPI(
 )
 
 # ── the network lane, re-registered from server.py (one body per route) ─────────
-app.middleware("http")(_mlx._assert_caller_timeout)
 
 
 @app.middleware("http")
@@ -179,7 +178,6 @@ _np._request = _arke_request_with_token
 
 app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
 app.exception_handler(SeePassError)(_mlx._see_pass_handler)
-app.on_event("startup")(_mlx._assert_timeout_ordering)
 
 app.post("/render")(_mlx.render)
 app.post("/upscale")(_mlx.upscale)

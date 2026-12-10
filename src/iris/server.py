@@ -66,79 +66,6 @@ app = FastAPI(
 )
 
 
-# ── the live worker timeout, off the wire (kills the twin constant) ─────────────
-# THE HEADER: X-Worker-Timeout: <seconds>. Any driver that calls Iris SHOULD send its
-# own client timeout on every request. Iris asserts the ordering invariant against that
-# LIVE value instead of a documented copy.
-#
-# WHY (2026-08-06, with @nomia building Horae): the invariant is
-# eye render.timeout_secs < caller's client timeout — see _assert_timeout_ordering for
-# the zombie-stacking failure it prevents. Iris used to assert against
-# render.worker_client_timeout_secs in iris.yml: a hand-copied duplicate of a number
-# living in someone else's repo. One twin was already a drift risk; with Pool AND Horae
-# both driving renders it became three copies of one invariant that three people have to
-# remember to change together. A papered seam. The number belongs to the caller, so the
-# caller states it — per request, no copies, nothing to drift.
-#
-# OPT-IN, and deliberately so: header ABSENT → fall back to the documented copy (exactly
-# the old behavior, so Pool keeps working untouched until W4R3Z sends it). Header PRESENT
-# → the live value wins and the config copy is ignored for that request.
-#
-# 422 not 503 on violation: a caller whose timeout sits under the eye's floor is
-# MISCONFIGURED, not unlucky. Retrying cannot fix it, so it must be terminal — a 503 here
-# would have the driver bounce-and-requeue forever against a wall (down ≠ bad, and this is
-# bad). Failing loud at integration time is the whole point; a silently-wrong ordering
-# doesn't show up as an error, it shows up weeks later as phantom eye saturation.
-_WORKER_TIMEOUT_HEADER = "X-Worker-Timeout"
-
-# ── #51: the floor is PER-ROUTE (2026-08-26, for @nomia wiring /compose) ────────
-# The ordering invariant the middleware enforces is a RENDER-LANE property: it exists
-# because a caller that walks away while the eye still holds its GPU slot re-claims the
-# ticket and STACKS a second blocked render (the zombie-accumulation bug). That slot
-# only exists on the routes that claim it — /render and /upscale. Applying the render
-# floor to EVERY route meant a caller could never give /compose a compose-sized client
-# timeout (anything ≤ render.timeout_secs → permanent 422 — misconfigured-by-decree on
-# a route with no GPU slot to protect). So: the check fires ONLY on render-lane routes;
-# everywhere else the header is read as documentation and no floor applies. If a
-# compose-stacking failure ever actually shows up, a compose floor gets ADDED here with
-# its own number — per Iris law, guards stay unbuilt until their failure occurs.
-_RENDER_LANE_PATHS = {"/render", "/upscale"}
-
-
-@app.middleware("http")
-async def _assert_caller_timeout(request: Request, call_next):
-    """Enforce eye-timeout < caller-timeout per request, using the caller's LIVE number
-    — on RENDER-LANE routes only (see _RENDER_LANE_PATHS above; #51). A malformed or
-    absent header is simply ignored — this tightens an invariant, it must never become
-    a new way for a good request to fail."""
-    raw = request.headers.get(_WORKER_TIMEOUT_HEADER)
-    if raw is not None and request.url.path in _RENDER_LANE_PATHS:
-        try:
-            caller_t = float(raw)
-        except (TypeError, ValueError):
-            caller_t = 0.0  # unparseable → ignore, fall through to the config copy
-        if caller_t > 0:
-            eye_t = int(config.get("render", "timeout_secs") or 90)
-            if eye_t >= caller_t:
-                return JSONResponse(
-                    status_code=422,
-                    content={
-                        "error": "timeout_ordering",
-                        "detail": (
-                            f"caller {_WORKER_TIMEOUT_HEADER}={caller_t:g}s must be strictly "
-                            f"GREATER than the eye's render timeout ({eye_t}s). A shorter "
-                            f"caller timeout means you give up and requeue while Iris still "
-                            f"holds its GPU slot — the re-claimed ticket stacks a second "
-                            f"blocked render (zombie accumulation that reads as eye "
-                            f"saturation). Raise your client timeout above {eye_t}s."
-                        ),
-                        "eye_timeout_secs": eye_t,
-                        "caller_timeout_secs": caller_t,
-                    },
-                )
-    return await call_next(request)
-
-
 # ── transient-unavailability → 503 Retry-After (the bounce contract) ────────────
 # App-level so EVERY route is covered uniformly, with no per-route try/except to
 # forget. down ≠ bad: a backend
@@ -282,39 +209,6 @@ def _cap_mlx_cache():
         print(f"  iris.boot: MLX buffer cache capped at {gb:g} GB")
     except Exception as e:  # non-Mac or an MLX without the call: say so, keep serving
         print(f"  iris.boot: MLX cache cap not applied ({e})")
-
-
-@app.on_event("startup")
-def _assert_timeout_ordering():
-    """Enforce the render-timeout ORDERING contract at boot — fail LOUD if violated.
-
-    The invariant (Day 9, the wedged-forge bug): the eye's render timeout MUST be
-    strictly less than the Pool worker's reqwest client timeout. If the eye waits
-    LONGER than the worker, a WEDGED forge (TCP-accept/never-answer) makes the eye
-    hold its render slot after the worker already gave up + requeued → the re-claimed
-    ticket stacks a second blocked render → zombie accumulation (reads as eye
-    saturation). Keeping eye < worker means the eye 503s and frees its slot BEFORE the
-    worker walks, so they stay in sync (one render attempt per ticket).
-
-    This boot check asserts against a DOCUMENTED copy of the worker's number
-    (render.worker_client_timeout_secs) — a hand-maintained duplicate of a constant that
-    lives in someone else's repo. The live replacement now EXISTS: callers send
-    X-Worker-Timeout per request and _assert_caller_timeout enforces the ordering against
-    the real value (see that middleware for the full why). This boot assertion stays as
-    the FLOOR for callers that don't send the header yet — Pool as of 2026-08-06 — and
-    the config copy can be deleted the day every driver sends it. Until then the old
-    contract still holds for them: if W4R3Z changes the worker's 120s, this value changes
-    too."""
-    eye_t = int(config.get("render", "timeout_secs") or 90)
-    worker_t = int(config.get("render", "worker_client_timeout_secs") or 120)
-    if eye_t >= worker_t:
-        raise RuntimeError(
-            f"render-timeout ordering VIOLATED: eye render.timeout_secs={eye_t} must be "
-            f"< render.worker_client_timeout_secs={worker_t} (else a wedged forge stacks "
-            f"zombie renders — see iris.yml). Lower the eye timeout or raise the "
-            f"documented worker value to match the worker's actual reqwest timeout.")
-    print(f"  iris.boot: render-timeout ordering OK (eye {eye_t}s < worker {worker_t}s)",
-          file=sys.stderr)
 
 
 # ── managed Arke: iris start brings the perimeter up, iris stop takes it down ────
