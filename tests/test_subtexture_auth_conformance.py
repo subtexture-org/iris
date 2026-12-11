@@ -1,4 +1,4 @@
-"""The eleven conformance vectors of tessera 0.1.3 (tests/conformance.rs), ported
+"""The twelve conformance vectors of tessera 0.2.0 (tests/conformance.rs), ported
 one for one. A verifier that passes these accepts and refuses the same tokens as
 every other Subtexture daemon, with the same reasons."""
 import json
@@ -41,7 +41,7 @@ def test_good_plain_token_identifies_caller():
 
 
 def test_store_scoped_subject_populates_squad_and_username():
-    sub = "https://repolex.ai/acme/owl/soul/Soul/owl"
+    sub = "https://subtexture.org/acme/owl/soul/Soul/owl"
 
     def lookup(kid):
         if kid == ME:
@@ -52,7 +52,7 @@ def test_store_scoped_subject_populates_squad_and_username():
     caller = st.verify_plain(tok, lookup, NOW)
     assert caller.genesis == ME and caller.subject == sub
     assert caller.username == "owl" and caller.squad == "acme"
-    assert caller.squad_iri() == "https://repolex.ai/acme"
+    assert caller.squad_iri() == "https://subtexture.org/acme"
 
 
 def test_header_cannot_choose_signature_algorithm():
@@ -202,7 +202,7 @@ def test_host_keys_reloads_on_new_squaddie_and_live_address_switch(tmp_path):
     assert hk.identify(tok_old, NOW).subject == old_sub
 
     # Switch ME to a store-scoped address AND add OTHER while the process runs.
-    new_sub = "https://repolex.ai/acme/crow/soul/Soul/crow"
+    new_sub = "https://subtexture.org/acme/crow/soul/Soul/crow"
     write_jwks([{"kty": "OKP", "crv": "Ed25519", "kid": ME, "x": x1, "sub": new_sub, "username": "crow"},
                 {"kty": "OKP", "crv": "Ed25519", "kid": OTHER, "x": x2}])
     tok_new = "Bearer " + sign(key(1), header(ME), {"iss": new_sub, "sub": new_sub, "aud": AUDIENCE,
@@ -232,8 +232,8 @@ def test_host_keys_reloads_on_new_squaddie_and_live_address_switch(tmp_path):
 
 def test_named_graph_visibility_owner_readable_by_and_machine_owner():
     def make_caller(genesis, squad, user, scope=None):
-        subject = (f"https://repolex.ai/{squad}/{user}/soul/Soul/{user}" if squad
-                   else f"https://repolex.ai/soul/Soul/{user}")
+        subject = (f"https://subtexture.org/{squad}/{user}/soul/Soul/{user}" if squad
+                   else f"https://subtexture.org/soul/Soul/{user}")
         return Caller(subject=subject, genesis=genesis, username=user, squad=squad,
                       actor="subtexture-ui" if scope is not None else None, scope=scope,
                       expires=NOW + 3600)
@@ -274,7 +274,7 @@ def test_named_graph_visibility_owner_readable_by_and_machine_owner():
 
     # 3. Shared with a whole squad.
     shared_with_squad = GraphAccess(owner=owl.subject, visibility="shared",
-                                    readable_by=("https://repolex.ai/acme",))
+                                    readable_by=("https://subtexture.org/acme",))
     st.check_read(crow, shared_with_squad, None)
     assert denied(outsider, shared_with_squad, None).http_status() == 403
 
@@ -385,3 +385,37 @@ def test_subtexture_paths_resolves_standalone_and_umbrella_layouts(tmp_path):
     assert overridden.app_config_file("git-lex") == custom_cfg / "git-lex/config.toml"
     assert overridden.app_state_dir("copia") == custom_state / "copia"
     assert overridden.identity_dir() == custom_id
+
+
+# ─── 12. Addresses under the earlier platform root ───────────────────────────
+
+def test_legacy_repolex_ai_token_and_readable_by_match_subtexture_org_identities():
+    new_sub = "https://subtexture.org/acme/owl/soul/Soul/owl"
+    old_sub = "https://repolex.ai/acme/owl/soul/Soul/owl"
+
+    def lookup(kid):
+        if kid == ME:
+            return Key(kid=ME, x=public_bytes(key(1)), sub=new_sub, username="owl")
+        return listed(kid)
+
+    legacy_tok = sign(key(1), header(ME),
+                      {"iss": old_sub, "sub": old_sub, "aud": AUDIENCE, "iat": NOW, "exp": NOW + 60})
+    caller = st.verify_plain(legacy_tok, lookup, NOW)
+    assert caller.subject == new_sub
+    assert caller.squad == "acme"
+    assert caller.squad_iri() == "https://subtexture.org/acme"
+
+    legacy_shared = GraphAccess(owner="https://repolex.ai/acme/crow/soul/Soul/crow",
+                                visibility="shared", readable_by=("https://repolex.ai/acme",))
+    st.check_read(caller, legacy_shared, None)
+
+    # A key list still recording the earlier address accepts a token under the new one.
+    def old_list(kid):
+        if kid == ME:
+            return Key(kid=ME, x=public_bytes(key(1)), sub=old_sub, username="owl")
+        return listed(kid)
+
+    new_tok = sign(key(1), header(ME),
+                   {"iss": new_sub, "sub": new_sub, "aud": AUDIENCE, "iat": NOW, "exp": NOW + 60})
+    assert st.verify_plain(new_tok, old_list, NOW).subject == new_sub
+    assert st.Owner(owner=old_sub, genesis="f" * 40, since=NOW).matches(caller)
