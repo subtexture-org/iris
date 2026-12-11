@@ -7,10 +7,10 @@
 #
 #   HF_TOKEN=<hf_…> CTX=/workspace/ctx ./fetch-models.sh
 #
-# facebook/sam3 requires the HF account behind HF_TOKEN to have ACCEPTED the gate on
+# facebook/sam3 requires the HF account behind HF_TOKEN to have accepted the gate on
 # https://huggingface.co/facebook/sam3 ("Access denied. This repository requires
-# approval" otherwise — 2026-09-04, ours had not). The ungated pieces come
-# first so embed + pose can be tested while the gate is pending; rerun to fill sam3.
+# approval" otherwise). The ungated pieces come first so embed + pose can be tested
+# while approval is pending; rerun to fill sam3.
 set -uo pipefail
 : "${HF_TOKEN:?HF_TOKEN required}"
 CTX="${CTX:-/workspace/ctx}"
@@ -34,11 +34,11 @@ EOF
 ls "${CTX}/models/cache/rtmlib/hub/checkpoints" 2>/dev/null
 
 echo "== SAM3 checkpoint"
-# facebook/sam3 is gated ("requires approval" — our request sat in Meta's queue,
-# 2026-09-04). jetjodh/sam3 is an ungated mirror whose sam3.pt is BYTE-IDENTICAL to the
-# official file — same LFS sha256 as facebook/sam3's listing, verified below, so the
-# provenance is the hash, not the uploader. The Mac's own SAM3 is mlx-community's
-# conversion of these same weights. Swap SAM3_REPO to facebook/sam3 once approved.
+# facebook/sam3 is gated ("requires approval"). jetjodh/sam3 is an ungated mirror whose
+# sam3.pt is byte-identical to the official file — same LFS sha256 as facebook/sam3's
+# listing, verified below, so the provenance is the hash, not the uploader. The Mac's
+# own SAM3 is mlx-community's conversion of these same weights. Set SAM3_REPO=facebook/sam3
+# when using an approved token.
 SAM3_REPO="${SAM3_REPO:-jetjodh/sam3}"
 SAM3_SHA256="9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e"
 mkdir -p "${CTX}/models/sam3"

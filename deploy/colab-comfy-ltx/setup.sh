@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Colab clip node: ComfyUI with full-precision LTX-2.5 on a Colab GPU, joined to the
 # tailnet as a clip server that Arke finds the same way it finds the Salad clip nodes
-# (tailnet hostname starting "mvx-", ComfyUI on port 8000).
+# (tailnet hostname starting "ltx-", ComfyUI on port 8000).
 #
 # Colab runs no custom image, so this script does on the VM what the Salad image does at
 # build time and boot. It is safe to run again: every step checks what is already there.
@@ -17,7 +17,7 @@
 # Environment:
 #   HF_TOKEN      Hugging Face token of an account that accepted the LTX-2.5 licence (required)
 #   TS_AUTHKEY    tailnet key that may tag tag:ltx (required)
-#   NODE_NAME     tailnet hostname (default mvx-colab-<gpu>); must start with "mvx-" for Arke
+#   NODE_NAME     tailnet hostname (default ltx-colab-<gpu>); must start with "ltx-" for Arke
 #   WEIGHTS       bf16 (default when the card has 75 GB or more) or int8
 #   ROOT          install folder (default /content/clipnode)
 #
@@ -86,7 +86,7 @@ else
 fi
 echo "stage: tailnet device: ${TUN_MODE}"
 slug=$(echo "$gpu" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '-' | tr -s '-' | sed 's/^-//;s/-$//' | cut -c1-30)
-NODE_NAME="${NODE_NAME:-mvx-colab-${slug}}"
+NODE_NAME="${NODE_NAME:-ltx-colab-${slug}}"
 $TS up --authkey="$TS_AUTHKEY" --hostname="$NODE_NAME" --advertise-tags=tag:ltx \
        --accept-dns=false --accept-routes=false >/dev/null \
     || stop "could not join the tailnet; see $ROOT/tailscaled.log"

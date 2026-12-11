@@ -7,10 +7,10 @@
 #   - merge-patch REPLACES environment_variables wholesale — resend all four keys
 #   - TS_DEBUG_MTU=1150 or every response past one packet vanishes
 #
-#   SALAD_API_KEY=<key> SALAD_ORG=repolex-ai SALAD_PROJECT=m3rc-magic \
-#   DOCKERHUB_USER=goodlux DOCKERHUB_TOKEN=<read-only token> \
+#   SALAD_API_KEY=<key> SALAD_ORG=<org> SALAD_PROJECT=<project> \
+#   DOCKERHUB_USER=<registry account> DOCKERHUB_TOKEN=<read-only token> \
 #   TS_AUTHKEY=<tag:percept key> PERCEPT_API_AUTH=iris:<secret> \
-#   GROUP_NAME=percept IMAGE=docker.io/goodlux/salad-forge:percept-v1.3 \
+#   GROUP_NAME=percept IMAGE=docker.io/<account>/<repo>:<tag> \
 #   REPLICAS=3 ./deploy-salad.sh
 set -euo pipefail
 
@@ -21,10 +21,8 @@ set -euo pipefail
 REPLICAS="${REPLICAS:-3}"; PRIORITY="${PRIORITY:-low}"; TS_TAG="${TS_TAG:-tag:percept}"
 TS_DEBUG_MTU="${TS_DEBUG_MTU:-1150}"
 # 12 GB is the floor: SAM3 (~3.5 GB) + the 2B embedder in bf16 (~4 GB) + RTMW (<1 GB)
-# + CUDA context = 9.2 GB resident. ONE class: the RTX 3060 12GB at $0.053/h. The
-# 4060 Ti 16GB ($0.127), 3080 Ti 12GB ($0.12) and 4070 12GB ($0.12) were in this list
-# as "margin" and Salad handed out two 4060 Tis at twice the price for nothing the
-# 3060 does not do (2026-09-05). Add a class only with its price next to it.
+# + Depth Anything V2 (<0.5 GB) + CUDA context. Default GPU_CLASSES selects RTX 3060
+# 12 GB; override GPU_CLASSES if targeting other 12+ GB classes.
 GPU_CLASSES="${GPU_CLASSES:-[\"f51baccc-dc95-40fb-a5d1-6d0ee0db31d2\"]}"
 
 API="https://api.salad.com/api/public/organizations/${SALAD_ORG}/projects/${SALAD_PROJECT}/containers"
@@ -86,7 +84,7 @@ fi
 cat "$OUT"; echo; rm -f "$OUT"
 
 # A created group does NOT start on its own (autostart_policy notwithstanding): it sits
-# "stopped"/"pending" until told. 2026-09-05 a v1.4 group sat 33 minutes for want of this.
+# "stopped"/"pending" until explicitly started.
 # Salad answers 400 to a start in the first seconds after create; retry until 2xx.
 for i in $(seq 1 30); do
   SC=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "Salad-Api-Key: ${SALAD_API_KEY}" "${API}/${GROUP_NAME}/start")
@@ -102,7 +100,7 @@ for i in $(seq 1 30); do
 done
 echo
 echo "created — no gateway; watch \`tailscale status\` for percept-* peers, and the door's /health .percept"
-# gpu_classes (org repolex-ai, 2026-09-04), low-priority $/hr:
+# gpu_classes, low-priority $/hr when this was written:
 #   f51baccc-dc95-40fb-a5d1-6d0ee0db31d2 = RTX 3060 12GB       $0.053  the ONLY class in use
 #   65247de0-746f-45c6-8537-650ba613966a = RTX 3080 Ti 12GB    $0.12   not used — same job, 2.3x the price
 #   0798d5aa-2d17-42ee-81b8-ea92e3bc088e = RTX 4070 12GB       $0.12   not used

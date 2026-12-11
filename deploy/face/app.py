@@ -1,4 +1,4 @@
-"""face — find every face in an image and fingerprint it, on katoptron's CPU.
+"""face — find every face in an image and fingerprint it, on a CPU.
 
     POST /face      image=<file> [affect=true]  → {"faces":[…],"width","height"} + provenance
     GET  /healthz                        → 200 once the models are loaded, 503 before
@@ -29,9 +29,9 @@ resized to 224x224 bilinear, ImageNet mean/std, exactly as the HSEmotion package
                                          projection decided later (Punctum face-affect-v1)
                 "crop": [w, h]}          pixel size of the box it read; tiny faces read badly
 
-Added 2026-11-26 for Punctum (goodlux; research use, see licences below).
+Research use; see the licences below.
 
-Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md):
+Errors:
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 
@@ -67,7 +67,7 @@ app = FastAPI(title="face", description="face detection + recognition on CPU")
 MODEL_PACK = os.environ.get("FACE_MODEL_PACK", "buffalo_l")
 MODEL_ROOT = os.environ.get("FACE_MODEL_ROOT", str(Path(__file__).parent / "models"))
 DET_SIZE = int(os.environ.get("FACE_DET_SIZE", "640"))
-PROVIDER = os.environ.get("FACE_PROVIDER", "katoptron")
+PROVIDER = os.environ.get("FACE_PROVIDER", os.uname().nodename.split(".")[0])
 AFFECT_MODEL = "hsemotion/enet_b0_8_va_mtl"
 AFFECT_FILE = Path(MODEL_ROOT) / "hsemotion" / "enet_b0_8_va_mtl.onnx"
 AFFECT_FEATURES = "onnx::Gemm_952"                    # pooled 1280-d, input to the classifier

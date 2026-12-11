@@ -7,12 +7,11 @@ probabilities over the options; no text is generated. Two processes:
     .venv/bin/python -m iris.vlm_jev llama   # PrismML llama-server, adapter loaded, on vlm.jev.llama_port (1221)
     .venv/bin/python -m iris.vlm_jev         # this wrapper, POST /v1/decide, on vlm.jev.url (1222)
 
-The llama-server is a second one beside the caption server (vlm_local, port 1219), not an
-add-on to it (goodlux, 2026-11-07): it maps the SAME model and mmproj files, so macOS keeps
-one copy of the weights for both and this one costs ~2 GB (measured 2026-11-07: 1.9 GB
-footprint after image decisions, swap unchanged). Decisions never wait for a caption slot,
-and the caption server never mixes adapter and non-adapter requests in one batch. Both
-share the GPU, so a caption running beside a decision slows for those ~11 s.
+The llama-server is a second instance beside the caption server (vlm_local, port 1219),
+not an add-on to it: it maps the same model and mmproj files, so macOS keeps one copy
+of the weights in memory and this instance adds ~2 GB. Decisions never wait for a
+caption slot, and the caption server never mixes adapter and non-adapter requests in
+one batch. Both share the GPU, so a caption running beside a decision slows briefly.
 
 The door relays POST /percept/vlm-jev here verbatim.
 
@@ -29,7 +28,7 @@ read files on this Mac or make it fetch URLs; both are refused here (400).
 
 The decision logic below (prompt template, verbalizer ids, head bias, per-kind temperature)
 is adapted from Bonsai-JEV's decide_server.py, Copyright 2026 the Bonsai-JEV authors,
-Apache License 2.0; its NOTICE lives beside the weights in ~/models/bonsai-jev.
+Apache License 2.0; its NOTICE lives beside the weights in vlm.jev.dir.
 """
 from __future__ import annotations
 
@@ -46,7 +45,6 @@ from . import config
 
 DEFAULT_URL = "http://127.0.0.1:1222"
 DEFAULT_LLAMA_PORT = 1221
-DEFAULT_DIR = "~/models/bonsai-jev"
 LETTERS = "ABCDEFGHIJKLMNOP"
 MODEL_NAME = "dakebakery/Bonsai-JEV"
 
@@ -64,7 +62,8 @@ def settings() -> dict:
     s = dict(config.get("vlm", "jev", default=None) or {})
     base = vlm_local.settings()                       # same bin, model and mmproj files as captions
     u = urlparse(str(s.get("url") or DEFAULT_URL))
-    d = os.path.expanduser(str(s.get("dir") or DEFAULT_DIR))
+    d = str(s.get("dir") or "").strip()               # no default: see config_error()
+    d = os.path.expanduser(d) if d else ""
     return {
         "enabled": bool(s.get("enabled")),
         "host": u.hostname or "127.0.0.1",
@@ -72,8 +71,8 @@ def settings() -> dict:
         "llama_port": int(s.get("llama_port") or DEFAULT_LLAMA_PORT),
         "bin": base["bin"], "model": base["model"], "mmproj": base["mmproj"],
         "image_max_tokens": base["image_max_tokens"],
-        "adapter": os.path.join(d, str(s.get("adapter_file") or "adapter/adapter.gguf")),
-        "decision": os.path.join(d, str(s.get("decision_file") or "decision.json")),
+        "adapter": os.path.join(d, str(s.get("adapter_file") or "adapter/adapter.gguf")) if d else "",
+        "decision": os.path.join(d, str(s.get("decision_file") or "decision.json")) if d else "",
         "ctx_size": int(s.get("ctx_size") or 4096),
         "parallel": int(s.get("parallel") or 1),
     }
@@ -138,9 +137,9 @@ def _app(s: dict):
 
     @app.post("/v1/decide")
     def decide(req: Decide):
-        # Every 5xx is written to the log with its reason (2026-11-25): a 500 in spacegoat's
-        # 1,734-call run left no trace here, and its cause could only be found later in
-        # llama-server's own lines. 4xx are the caller's mistake and are not logged.
+        # Every 5xx is written to the log with its reason so an upstream failure during
+        # a long batch leaves a trace here as well as in llama-server's log. 4xx are the
+        # caller's mistake and are not logged.
         try:
             return _decide(req)
         except HTTPException as e:
@@ -176,12 +175,10 @@ def _app(s: dict):
                   + "\n".join(lines) + "\n[decision]:")
         # The answer is the option log-probabilities, read from the raw logits BEFORE any
         # sampling (post_sampling_probs false). The one token llama-server must still emit
-        # is thrown away, so it is picked greedily, not at random. 2026-11-25 (goodlux's go):
-        # until then it was sampled at temperature 1 with no top-k, and about 1 call in 850
-        # drew a partial UTF-8 byte ("unparsed Content-only output: �" in the log);
-        # llama-server then rejected the whole reply with a 500. Checked on the live server
-        # on 4 real prompts (score, choice, noul): option log-probabilities identical to the
-        # last digit, sampled or greedy. Results do not change; only those 500s stop.
+        # is thrown away, so it is picked greedily (temperature 0, top_k 1): random
+        # sampling at temperature 1 can draw a partial UTF-8 byte token that causes
+        # llama-server to reject the reply with a 500, whereas greedy selection leaves the
+        # pre-sampling option log-probabilities identical and avoids the 500.
         body = {"prompt": {"prompt_string": prompt, "multimodal_data": images} if images else prompt,
                 "n_predict": 1, "n_probs": 1000, "post_sampling_probs": False, "cache_prompt": True,
                 **lora_on, "temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "samplers": ["top_k"]}
@@ -224,8 +221,23 @@ def _app(s: dict):
     return app
 
 
+def config_error(s: dict | None = None) -> str | None:
+    """Why Bonsai-JEV cannot start from this config, naming the key to set; None when
+    every required key is set."""
+    from . import vlm_local
+    s = settings() if s is None else s
+    if not s["decision"]:
+        return ("vlm.jev.dir is not set: point it at the folder holding the Bonsai-JEV "
+                "adapter (adapter/adapter.gguf) and decision.json")
+    return vlm_local.config_error()                   # it runs the caption server's binary and weights
+
+
 def main(argv: list[str]) -> None:
     s = settings()
+    err = config_error(s)
+    if err:
+        print(f"iris.vlm_jev: FATAL: {err}", file=sys.stderr)
+        raise SystemExit(1)
     need = ("bin", "model", "mmproj", "adapter") if argv[:1] == ["llama"] else ("decision",)
     for k in need:
         if not os.path.exists(s[k]):

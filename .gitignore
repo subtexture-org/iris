@@ -9,6 +9,4 @@ motion_out/
 *.npz
 iris.yml
 scratch/
-
-# runtime log (lives in ~/.iris, never in the repo)
-.iris.log
+.DS_Store

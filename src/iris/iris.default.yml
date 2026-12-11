@@ -1,12 +1,18 @@
-# Iris default config — the packaged base layer. Override any key by placing an iris.yml
-# in the cwd, at ~/.config/iris/iris.yml, or at $IRIS_CONFIG; an override only needs the
-# keys it changes. Every remote backend ships disabled and every address is 127.0.0.1:
-# point them at your own machines in your override.
+# Iris default config — the packaged base layer. The FIRST override file found in
+# this order is deep-merged onto it (an override only needs the keys it changes):
+#   1. $IRIS_CONFIG (.toml or .yml)
+#   2. ./iris.yml in the cwd
+#   3. $SUBTEXTURE_CONFIG_DIR/iris/config.toml
+#   4. ~/.config/subtexture/iris/config.toml
+#   5. ~/.config/iris/config.toml
+#   6. ~/.config/iris/iris.yml
+# Every remote backend ships disabled and every address is 127.0.0.1: point them at
+# your own machines in your override.
 
 # --- capacity tier (manual switch; restart to apply) ---
 # The model roster is chosen by tier (config.py:_TIERS). max = the full rig (about 24 GB
-# resident). medium = smaller see/text models and an 8-bit SAM3, about half the footprint,
-# for a 32 GB Mac (workable on 16 GB). The explicit model:/embed_model:/text_model: keys
+# resident). medium = 4B see/text models and full SAM3 (about 18 GB resident), for a
+# 32 GB Mac (workable on 16 GB). The explicit model:/embed_model:/text_model: keys
 # below override the tier one field at a time.
 tier: max                                                   # max | medium
 
@@ -14,8 +20,6 @@ tier: max                                                   # max | medium
 # model:        "mlx-community/Qwen3.5-9B-MLX-8bit"          # see / caption VL
 # embed_model:  "mlx-community/Qwen3-VL-Embedding-2B-8bit"   # embed recall vector
 # text_model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # generate_text + compose
-# text_hidden_states() expects a plain-text encoder with 4096-wide hidden states. Pin a
-# dedicated plain-text 8B if it is used; a VL model's hidden size may differ.
 
 # 1x1 placeholder image (mlx_vlm wants an --image even for text continuation).
 # If missing, the server writes one here at startup.
@@ -28,17 +32,30 @@ dummy_image:  "~/.config/iris/dummy.png"
 server:
   host: "127.0.0.1"
   port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5.
-  # `iris start` always tees stdout and stderr here, however it was launched. Every line
+  # The door always writes its output to this file, however it was launched. Every line
   # is flushed on write: if the OS kills Iris for memory (SIGKILL), a buffered line would
   # be lost exactly when it is the only record of the death.
-  log_file:   "~/.local/state/iris/iris.log"
-  log_max_mb: 25    # rotate at this size; iris.log → iris.log.1 → … oldest dropped
-  log_keep:   2     # rotations kept. Worst case on disk = max_mb * (keep + 1)
+  # Empty = <state>/logs/iris.log, where <state> is $SUBTEXTURE_STATE_DIR, else
+  # $XDG_STATE_HOME/subtexture, else ~/.local/state/subtexture. Every other process logs
+  # beside it (irisd.log, iris-gliner.log, ...), and pid files are in <state>/run/.
+  log_file:   ""
+  # Every log (door, irisd, each sidecar) is capped at this size with log_keep old files.
+  log_max_mb: 50    # rotate at this size; iris.log → iris.log.1, the previous .1 dropped
+  log_keep:   1     # old files kept. Worst case on disk per log = max_mb * (keep + 1)
+  # macOS notification when irisd or a managed Arke goes down or comes back. The log
+  # banner and /health are not affected. false = no notification.
+  notify: true
+  # How long `iris daemon start` waits for the door to answer GET /iris/health.
+  start_timeout_s: 90
 
 # --- models: what the model process holds resident ---
 # load_at_boot false = serve the routes but load nothing, for when another local model
-# (vlm.local) needs the whole machine. The gaze routes (see/embed/segment/pose) then fail
-# loudly on use with 503 backend_down naming this key; they never lazy-load. Default true.
+# (vlm.local) needs the whole machine. /see, /see_embed, /vl, /embed, /segment, /warmup,
+# and /generate_text and /compose when vlm.local is not enabled, then answer 503
+# {"error": "capability_unconfigured", "capability": ..., "hint": "models.load_at_boot"}
+# and never load a model. Three routes load on demand whatever this says, because that
+# is their purpose: /see_pose (a small CPU model), /aes (about 16 GB) and /compose2
+# (the model the caller names). Default true.
 models:
   load_at_boot: true
 
@@ -49,7 +66,7 @@ models:
 mlx:
   host: "127.0.0.1"
   port: 1218
-  log_file: "~/.local/state/iris/irisd.log"
+  log_file: ""        # empty = <state>/logs/irisd.log (see server.log_file)
   # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
   # takes it down. false = irisd has its own lifecycle and the door only forwards.
   managed: true
@@ -59,12 +76,15 @@ mlx:
   # How the door starts irisd. Empty = the `irisd` script beside the door's own
   # interpreter (same venv). Set only to override.
   ensure_cmd: ""
-  # The door's read timeout on a forwarded gaze. Long on purpose: /see can take about a
-  # minute under load and /run legitimately runs for minutes.
+  # The door's read timeout on a forwarded gaze. Long on purpose: /see and /move can
+  # legitimately run for minutes under load.
   proxy_read_timeout_secs: 900
 
 # --- lifecycle ---
-reload_every: 40      # reload mlx_vlm state every N calls (it degrades over ~50); 0 disables
+# reload_every: drop and reload the resident VL every N in-process calls. 0 (the default)
+# turns the count-based reload off: a reload that hangs takes every gaze down with it.
+# The reload that fires when the VL emits collapsed output is always on.
+reload_every: 0
 timeout:      180     # per-call subprocess timeout (seconds)
 
 # --- memory logger ---
@@ -74,7 +94,7 @@ timeout:      180     # per-call subprocess timeout (seconds)
 # (?append=true&note=<tag> also writes a row). interval_s: 0 disables.
 memlog:
   interval_s: 300
-  path: "~/.config/iris/memlog.csv"
+  path: ""            # empty = <state>/iris/memlog.csv (see server.log_file for <state>)
   # gpu_regions: a proxy for the number of live Metal buffers. Metal caps buffer objects
   # by count (mx.device_info()["resource_limit"]), and a leak of many small buffers hits
   # that cap while byte counters still read near zero. MLX has no buffer counter, so this
@@ -87,26 +107,44 @@ paths:
   # HY-Motion (move gaze): its own torch venv, driven by subprocess. Point it at the
   # HY-Motion-1.0 directory (local_infer.py, .venv, ckpts/). Empty = /move is unavailable.
   hy_motion_spike: ""
+  # How long each of /move's two subprocesses may run before it is killed and the
+  # request answers 504.
+  hy_motion_timeout_secs: 900
+  # /upscale takes the image itself (image_b64). It reads a file a request names
+  # (image_path) only inside this folder. Empty = it reads no file paths at all.
+  upscale_root: ""
 
 render:
   # Base URL of the render server's sdapi (render, upscale), normally Arke on :1216.
   # Pose is local (rtmlib) and never touches it.
   url: "http://127.0.0.1:1216/forge-neo"
 
-  # Render-timeout ordering. A wedged render server (accepts TCP, never answers) makes
-  # a render call block up to timeout_secs before it raises 503. If a caller gives up
-  # sooner and retries, the eye still holds the first call, and blocked renders stack.
-  # Invariant: timeout_secs < worker_client_timeout_secs. The eye asserts it at startup
-  # and refuses to start if it is violated.
   # How long Iris trusts its copy of the active server's recipe (read from its /options
   # and filled into every render that omits a value).
   recipe_ttl_secs: 60
-  timeout_secs: 90              # about 2.5x a normal render
+  # How many renders and upscales Iris holds in flight at once. One more than this is
+  # refused at once with 503 reason=admission (the body states this number and how many
+  # are in flight); Iris never queues. Default 1, right for a single render server. When
+  # render.url is a gateway to several, set it to the number of servers behind it. Read
+  # at start: restart to apply.
+  max_in_flight: 1
+  # How long a render waits for the render server to answer before giving up with 503.
+  # Generous, because a render also waits its turn in the server's own queue; it exists
+  # so a server that accepts the connection and never answers cannot hold a request
+  # thread forever. It is the longest silence allowed, not a cap on total time. 0 = wait
+  # forever.
+  read_timeout_secs: 900
+  # An in-flight slot held longer than this is taken back by the next arriving render,
+  # whatever happened to the call that held it. Keep it above read_timeout_secs.
+  slot_max_age_s: 1200
+  # How long /upscale waits for the render server before answering 503; a render is not
+  # bound by it. Default 90. This key was render.timeout_secs: the old name is still read
+  # when this one is not set, which is why it ships commented out.
+  # upscale_timeout_secs: 90
   # Managed Arke: `iris start` runs this command (detached) if the local render.url is
   # not answering /health, and `iris stop` stops whatever listens on render.url's port.
   # Empty = Arke has its own lifecycle. Only honored when render.url is local.
   ensure_arke_cmd: ""
-  worker_client_timeout_secs: 120   # the render caller's own timeout; keep in sync with it
 
 # --- aes (aesthetic-score gaze) ---
 # ERNIE-Image-Aes (baidu): an image-aesthetics scorer (InternVL-chat 8B). Runs the full
@@ -139,12 +177,16 @@ percept:
   tag: "tag:percept"                          # tailnet tag the nodes advertise
   port: 8000                                  # the node's nginx allowlist
   bin: "tailscale"                            # for `tailscale status --json`; a full path if not on PATH
-  api_auth: ""                                # user:pass == PERCEPT_API_AUTH on the node group
+  # The nodes' Basic auth (user:pass, the node group's PERCEPT_API_AUTH) is a file:
+  # a name inside <config>/secrets/ or a full path. $PERCEPT_API_AUTH is used when
+  # there is no file. <config> is $SUBTEXTURE_CONFIG_DIR, else ~/.config/subtexture.
+  api_auth_file: "percept-api-auth"
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
-  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "<path to the Salad API key>"}
+  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
-  #   80% of its health checks for 15 min (salad_heal.py); unset = never
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never. The key file
+  #   is a name inside <config>/secrets/ or a full path; else $SALAD_API_KEY.
 
 # ── face: InsightFace on a CPU machine (deploy/face) ──
 # Served only at /percept/face on the door, a relay to `url` + /face. One fixed machine,
@@ -163,7 +205,7 @@ dino:
   url: "http://127.0.0.1:1226"
   timeout_s: 60
 
-# ── vlm: chat-completions caption servers (deploy/salad-vlm-bonsai, deploy/salad-vlm-llama) ──
+# ── vlm: chat-completions caption servers (deploy/salad-vlm-bonsai) ──
 # Forwarded from /percept/vlm on the door to tailnet nodes tagged tag:vlm, to the local
 # server below, and to Phala if fallback_to_phala is set and nothing else is up. The
 # relay adds nothing in either direction: request and answer are standard OpenAI
@@ -174,13 +216,15 @@ vlm:
   tag: "tag:vlm"
   port: 8000
   bin: "tailscale"
-  api_auth: ""                                # user:pass == VLM_API_AUTH on the node group
+  api_auth_file: "vlm-api-auth"               # holds user:pass (the node group's VLM_API_AUTH); else $VLM_API_AUTH
   timeout_s: 300                              # the node's own nginx gives up at 300 s too
   refresh_s: 15
-  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "<path to the Salad API key>"}
+  # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
-  #   80% of its health checks for 15 min (salad_heal.py); unset = never
-  max_in_flight: 2                            # slots per node (its -np): a weight for picking the least busy, never a refusal
+  #   80% of its health checks for 15 min (salad_heal.py); unset = never. The key file
+  #   is a name inside <config>/secrets/ or a full path; else $SALAD_API_KEY.
+  max_in_flight: 2                            # slots per node (its -np): a node never holds more calls than this while the local server runs
+  relay_threads: 64                           # door threads for /percept/vlm; captions past this wait in the door for a thread
   fallback_to_phala: true
   # local: this Mac's own caption server (src/iris/vlm_local.py: PrismML's llama-server
   # on Metal serving Bonsai 2 27B, the same model as deploy/salad-vlm-bonsai). `iris start`
@@ -189,8 +233,12 @@ vlm:
   local:
     enabled: false
     url: "http://127.0.0.1:1219"
-    bin: "~/opt/llama-prism/llama-prism-b10754-2459f68/llama-server"   # PrismML-Eng/llama.cpp release, macOS arm64
-    model_dir: "~/models/ternary-bonsai-2-27b-gguf"   # from prism-ml/Ternary-Bonsai-2-27B-gguf
+    # Required when enabled; there is no default. bin: the llama-server binary from a
+    # PrismML-Eng/llama.cpp release (stock llama.cpp cannot read this model).
+    # model_dir: the folder holding the two files below, from
+    # prism-ml/Ternary-Bonsai-2-27B-gguf on Hugging Face.
+    bin: ""                                   # e.g. "~/opt/llama-prism/llama-server"
+    model_dir: ""                             # e.g. "~/models/ternary-bonsai-2-27b-gguf"
     model_file: "Ternary-Bonsai-2-27B-PQ2_0.gguf"
     mmproj_file: "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
     alias: "prism-ml/ternary-bonsai-2-27b"
@@ -203,6 +251,8 @@ vlm:
     min_p: 0.05
     repeat_penalty: 1.05
     max_in_flight: 4                          # relay side: match `parallel` (a weight, never a refusal)
+    # Longest wait for this server's answer, time in its queue included. Past it the
+    # caption is sent to the next backend. 0 = wait without limit.
     timeout_s: 300
   # Bonsai-JEV (iris/vlm_jev.py): calibrated yes/no, 0-5 and choice decisions, relayed at
   # /percept/vlm-jev. A second llama-server on vlm.local's model and mmproj files (macOS
@@ -211,14 +261,14 @@ vlm:
     enabled: false
     url: "http://127.0.0.1:1222"              # the /v1/decide wrapper
     llama_port: 1221                          # its llama-server, localhost only
-    dir: "~/models/bonsai-jev"                # adapter/adapter.gguf + decision.json
+    dir: ""                                   # required when enabled: the folder holding adapter/adapter.gguf + decision.json
     ctx_size: 4096
     parallel: 1
 
 # ── video_embed: one recall vector per video (iris/video_embed.py) ──────
 # Relayed at POST /percept/video-embed. Qwen3-VL-Embedding-2B 8-bit (the model /embed
 # uses), so video vectors share the image/text index. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log ~/.local/state/iris/video_embed.log. About
+# `iris start` and stopped by `iris stop`; log <state>/logs/iris-video-embed.log. About
 # 5.6 GB resident after a few clips; 4-11 s per clip. Frame defaults are Qwen's own.
 video_embed:
   enabled: false
@@ -234,7 +284,7 @@ video_embed:
 # /percept/featureprint. A process of its own that keeps one small Swift program
 # running (compiled from iris/apple_vision.swift on first start; needs swiftc and
 # macOS 15+). Raised by `iris start`, stopped by `iris stop`; log
-# ~/.local/state/iris/apple_vision.log. No model files: the models ship with macOS.
+# <state>/logs/iris-apple-vision.log. No model files: the models ship with macOS.
 apple_vision:
   enabled: false
   url: "http://127.0.0.1:1224"
@@ -246,7 +296,7 @@ apple_vision:
 # batch_extract_long on extract_model (texts, schemas, optional threshold,
 # include_confidence, include_spans, batch_size, chunk_size, chunk_overlap). PyTorch on
 # the CPU, so it leaves the GPU to the caption server. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log ~/.local/state/iris/gliner.log. Needs the
+# `iris start` and stopped by `iris stop`; log <state>/logs/iris-gliner.log. Needs the
 # `gliner` extra. About 1.9 GB of weights, 4.5 GB peak, 32 short texts in about 2.3 s.
 gliner:
   enabled: false
@@ -263,7 +313,9 @@ gliner:
 phala:
   enabled: false
   base_url: "https://inference.phala.com/v1"
-  api_key_file: "~/.config/arke/phala-api-key"
+  # The key is a file: a name inside <config>/secrets/ or a full path (mode 600).
+  # $PHALA_API_KEY is used when there is no file.
+  api_key_file: "phala-api-key"
   model: "qwen/qwen3.8-27b"
   aci_verified: true                          # refuse an unattested host rather than use it
   timeout_s: 180

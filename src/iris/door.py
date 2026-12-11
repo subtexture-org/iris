@@ -1,49 +1,44 @@
-"""Iris — the DOOR. The one address every caller knows (:1215), and nothing here
-can block.
+"""Iris — the DOOR. The one address callers use (:1215), and nothing here blocks on a model.
 
-WHY TWO PROCESSES (decided 2026-09-01, after the measurement below):
+WHY TWO PROCESSES:
 
     MLX binds its Metal command stream to the thread that created it. A model call
-    on any other thread aborts in C++ — uncatchable, kills the process (the 9694
-    crash). So every gaze is `async def` and runs ON the event loop, main thread,
-    one at a time. That was the design, and it is still the design for the gazes.
+    on any other thread aborts in C++, so every gaze in irisd runs on its main-thread
+    event loop, one at a time.
 
-    The 2026-08-26 fix moved /render and /upscale to worker threads (they are pure
-    HTTP to Arke, zero MLX). It was necessary and it was not enough: the event loop
-    is still the DOORWAY. It accepts every request, dispatches it to the pool, and
-    sends the response back when the thread finishes. While a 20-second caption
-    holds the loop, a finished render cannot leave and a new one cannot enter.
-    Measured 2026-09-01: /health — a threadpool route that does nothing — stalled
-    11-20s, every ~20s, for four straight minutes under the production load.
+    Offloading network routes (/render, /upscale) to worker threads inside the same
+    process is not enough: the event loop still accepts every request, dispatches it
+    to the thread pool, and writes the response back when the thread finishes. While
+    a multi-second gaze holds the main thread's event loop, no other request can
+    enter or leave.
 
-    A THREAD cannot escape the main thread's loop. A PROCESS can, because it has a
-    main thread of its own. So the models moved out:
+    Giving the models their own process (irisd) gives them a main thread of their
+    own, leaving the door's event loop free at all times:
 
-        Horae ─┐
-               ├─→ iris  :1215  (THIS — router, no MLX imported into memory, never blocks)
-        Pool ──┘        ├─→ arke  :1216  →  forge boxes     (render lane, network)
-                        └─→ irisd :1218  →  MLX models      (local-GPU lane, main thread)
+        callers ──→ iris  :1215  (THIS — router, no MLX loaded, never blocks)
+                      ├─→ arke  :1216       → render & clip servers (/render, /upscale, /gen)
+                      ├─→ irisd :1218       → on-device MLX models (gazes, local /percept/*)
+                      └─→ sidecars & nodes  → local sidecars (:1219-:1227) and remote percept/vlm
 
-    Same shape as Arke — one door in front of a backend that owns its own
-    constraints. Renders never wait on Qwen. Perception blocks only itself.
+WHAT LIVES HERE:
+  * Render lane (/render, /upscale, /neoforge/*): server.py's route functions
+    re-registered on this app so there is one body per route. Importing server.py
+    loads no model: eye.py imports MLX lazily inside methods.
+  * Health and auth (/iris/health, /health, /iris/whoami): Subtexture token gate,
+    unified readiness check, sidecar telemetry and two-hour request counts.
+  * Perception and extraction relays (/percept/*, /gliner2-*): forwards to irisd or
+    remote perception nodes (percept.mode), caption servers (vlm.local, tag:vlm
+    nodes, Phala), Bonsai-JEV, video-embed, Apple Vision, face, dino and GLiNER.
+  * Queued generation relay (/gen, /gen/*): verbatim passthrough to Arke.
+  * Catch-all forward (/{path}): forwards every other route verbatim to irisd
+    (503 backend_down when irisd is unreachable).
 
-WHAT LIVES HERE (network lane): /render, /upscale, /neoforge/*, /health. The route
-BODIES are server.py's own functions, re-registered on this app — one body per route,
-no copy to drift. Importing server.py loads NO model: eye.py imports MLX lazily inside
-methods, Eye() is a bag of names until a gaze fires, and server.app's startup hooks
-belong to server.app, which never starts in this process.
-
-EVERYTHING ELSE is forwarded to irisd verbatim — method, path, query, headers, body in;
-status, body, content-type, Retry-After out. The proxy is `async def` on purpose: it is
-awaiting sockets, never computing, so the loop stays free at all times. irisd down →
-503 {"unavailable": "model_server", "reason": "backend_down"}, the bounce contract
-every caller already honours.
-
-LIFECYCLE: `iris start|stop|restart|status` is the whole rig — this door, irisd, and
-Arke — so the operator's verbs mean what they meant yesterday (stop stops the pair;
-now the trio). `irisd start|stop|restart|status` cycles the models
-alone, for a tier change that should not cost a second of render time. The door starts
-serving renders the instant it binds; perception 503s until irisd's models are hot.
+LIFECYCLE: `iris daemon run|start|stop|restart|status` manages the whole rig: this
+door, irisd, enabled sidecars (vlm.local, vlm.jev, video_embed, apple_vision,
+gliner) and a managed Arke. `run` stays in the terminal; `start` detaches and
+returns once GET /iris/health answers. `iris start|stop|restart|status` are aliases.
+`irisd start|stop|restart|status` cycles the model process alone without
+interrupting renders.
 """
 from __future__ import annotations
 
@@ -57,19 +52,19 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import config
+from . import __version__, config, proc, service_token, sidecars
+from . import subtexture_auth as auth
 from . import server as _mlx
 from . import telemetry
 from .eye import RenderUnavailableError, SeePassError
 
 app = FastAPI(
     title="Iris",
-    version="0.2.0",
+    version=__version__,
     description="The door. Render lane served here; every gaze forwarded to irisd.",
 )
 
 # ── the network lane, re-registered from server.py (one body per route) ─────────
-app.middleware("http")(_mlx._assert_caller_timeout)
 
 
 @app.middleware("http")
@@ -86,9 +81,97 @@ async def _count(request: Request, call_next):
     finally:
         telemetry.last2h.record(telemetry.kind_of(request.url.path), status < 500,
                                 (time.monotonic() - t0) * 1000)
+
+
+# ── who may call what ────────────────────────────────────────────────────────────
+# The rules are Subtexture's and live in subtexture_auth; this block only sorts the
+# door's routes into classes and applies the gate to every request.
+#   open  GET /iris/health, /health, /iris/whoami, /openapi.json: never checked.
+#   use   everything else. Permissive (the default): no Authorization header is fine;
+#         a header that is sent and is not a valid token is 401. Enforced: a valid
+#         token is required; an identity's own token passes (the machine owner's
+#         included), a service's token needs the scope iris:use in its grant.
+# The mode is read again at most every two seconds, so it changes without a restart.
+#
+# Onward hops. irisd and the sidecars listen on loopback only and check nothing; the
+# caller's Authorization header is dropped before a request goes to them. Remote
+# percept and vlm nodes and the caption API get their own credentials and never the
+# caller's token. Arke runs the same check as this door: /gen passes the caller's
+# header through, and calls with no caller's header to pass (the render lane, the
+# door's own reads) present Iris's service token in enforced mode (service_token.py).
+SCOPE = "iris:use"
+_OPEN = {"/iris/health", "/health", "/iris/whoami", "/openapi.json"}
+gate = auth.Gate()
+
+
+def route_class(method: str, path: str) -> str:
+    return "open" if method == "GET" and path in _OPEN else "use"
+
+
+def _denied(denial: auth.Denial) -> JSONResponse:
+    body = {"error": denial.reason, "origin": "iris",
+            "reason": "unauthorized" if denial.status == 401 else "forbidden"}
+    if denial.required_scope:
+        body["scope_required"] = denial.required_scope
+    headers = {"WWW-Authenticate": denial.www_authenticate} if denial.www_authenticate else {}
+    return JSONResponse(status_code=denial.status, content=body, headers=headers)
+
+
+@app.middleware("http")
+async def _authorize(request: Request, call_next):
+    """The gate, outermost: a refused request reaches no handler and is not counted
+    as work in last2h."""
+    kind = route_class(request.method, request.url.path)
+    if kind != "open":
+        try:
+            gate.check(kind, request.headers.get("authorization"), SCOPE)
+        except auth.Denial as denial:
+            return _denied(denial)
+    return await call_next(request)
+
+
+async def _refuse_local_path(request: Request) -> JSONResponse | None:
+    """In enforced mode a caller may not name a file on this machine. irisd's routes
+    (/see, /aes, /vl, /see_embed, /embed, /segment, /see_pose, reached through the
+    relay below and through /percept/segment|embed|pose in local mode) accept an
+    `image_path` form field and open that path themselves; with it, anyone holding a
+    token could have the server read any image file the service user can. Enforced,
+    such a request is refused here and the caller uploads the bytes as `image`.
+    Permissive, nothing changes. Returns the refusal, or None to go on."""
+    if gate.mode() != auth.ENFORCED:
+        return None
+    ctype = request.headers.get("content-type", "").lower()
+    if not ctype.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        return None
+    await request.body()                              # cached: the handler reads it again
+    try:
+        form = await request.form()
+    except Exception:                                 # noqa: BLE001 — not a form irisd will accept either
+        return None
+    if not str(form.get("image_path") or "").strip():
+        return None
+    return JSONResponse(status_code=403, content={
+        "error": "image_path is refused in enforced mode: upload the image bytes in the "
+                 "`image` field instead of naming a file on this machine",
+        "origin": "iris", "reason": "forbidden", "field": "image_path"})
+
+
+# Arke requests made by the shared render code go through one function. In the door
+# process it is wrapped so that, in enforced mode, a request with no Authorization
+# header carries Iris's service token.
+from . import neoforge_proxy as _np                   # noqa: E402
+
+_arke_request = _np._request
+
+
+def _arke_request_with_token(upstream_path: str, *, headers: dict | None = None, **kw):
+    return _arke_request(upstream_path, headers=service_token.headers(gate.mode(), headers), **kw)
+
+
+_np._request = _arke_request_with_token
+
 app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
 app.exception_handler(SeePassError)(_mlx._see_pass_handler)
-app.on_event("startup")(_mlx._assert_timeout_ordering)
 
 app.post("/render")(_mlx.render)
 app.post("/upscale")(_mlx.upscale)
@@ -111,27 +194,59 @@ def _mlx_base() -> str:
     return f"http://{host}:{_mlx_port()}"
 
 
-# ── /health: the door's own, with irisd as a FIELD, never a dependency ──────────
-# §5.2 item 4 of the 08-25 doc: the 2026-08-23 six-hour stall was invisible partly
-# because health blocked too. This one answers in milliseconds whatever irisd is doing.
-# The irisd probe distinguishes three states by HOW it fails: connect refused → down;
-# connected but no answer inside 0.5s → up and BUSY (its loop is inside a gaze — that is
-# the exact condition this split exists for, and it is normal, not an alarm); answered
-# → up, and its readiness is cached so a busy tick still reports the last true roster.
+# ── health: one definition of ok, used by /health, /iris/health and `iris status` ──
+# The door is ok when all of these hold:
+#   * irisd answers (busy inside a gaze counts as answering);
+#   * every model irisd should hold is loaded, unless models.load_at_boot is false:
+#     then "models off" is the intended state, not a fault;
+#   * every ENABLED sidecar is up, which means it answers and its model reports loaded;
+#   * the alarm holds nothing (irisd or a managed Arke missing for two checks running).
+# Whatever fails is named in `down`. GET /iris/health reads only memory (the telemetry
+# poller's last reading, at most telemetry.POLL_S old). GET /health applies the same
+# rule to a live probe of irisd, so the two can differ only by the age of the reading.
 _last_mlx: dict = {}
 _last_mlx_at: float | None = None
+_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+_NOT_READY = {"sam3": False, "vl": False, "embed": False, "text": False}
+
+
+def _models_off() -> bool:
+    """models.load_at_boot false: irisd holds nothing on purpose."""
+    return config.get("models", "load_at_boot", default=True) is False
+
+
+def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
+    """The one rule. Everything that makes the door not ok, by name."""
+    down = set(_alarm.down_now())
+    if not irisd_up:
+        down.add("irisd")
+    elif not _models_off() and not (ready and all(ready.values())):
+        down.add("models")
+    down |= {n for n, s in side.items()
+             if n != "irisd" and s.get("enabled") and s.get("up") is not True}
+    return sorted(down)
+
+
+def _irisd_cached(side: dict) -> tuple[bool, dict]:
+    """(answering, model readiness) from the poller's last reading of irisd."""
+    s = side.get("irisd") or {}
+    up = s.get("up") is True
+    ready = dict(s.get("ready") or _last_mlx.get("ready") or _NOT_READY)
+    return up, (ready if up else {k: False for k in ready})
 
 
 @app.get("/health")
 def health():
+    """The door's health with a live reading of irisd. irisd is a field here, never a
+    dependency: the probe distinguishes refused (down), accepted but silent for 0.5 s
+    (up and busy inside a gaze, which is normal) and answered (up; its model roster is
+    cached so a busy tick still reports the last true one)."""
     global _last_mlx, _last_mlx_at
     base = _mlx_base()
     mlx: dict = {"url": base, "up": False, "busy": False}
     try:
-        # read=0.5: an idle irisd answers /health in 10-170ms (measured 2026-09-01), so
-        # half a second is generous — and it is the CEILING on this route's latency
-        # whenever irisd is in a gaze. At 2.0 the door's health sat at 2.06s median
-        # under load, all of it this wait. Cut it and the door answers in ~0.5s worst case.
+        # read=0.5 is the ceiling on this route's latency while irisd is in a gaze; an
+        # idle irisd answers in well under that.
         r = httpx.get(base + "/health",
                       timeout=httpx.Timeout(connect=1.0, read=0.5, write=1.0, pool=1.0))
         if r.status_code == 200:
@@ -148,69 +263,123 @@ def health():
         mlx["error"] = f"{type(e).__name__}: {e}"[:160]
     if _last_mlx_at is not None:
         mlx["age_s"] = round(time.time() - _last_mlx_at, 1)
-    ready = dict(_last_mlx.get("ready") or
-                 {"sam3": False, "vl": False, "embed": False, "text": False})
+    ready = dict(_last_mlx.get("ready") or _NOT_READY)
     if not mlx["up"]:
         ready = {k: False for k in ready}         # a dead irisd is not ready, whatever it said last
     from . import percept
     if percept.spec() is not None:            # keep the roster warm; never block on it
         threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
-    # Models switched off in config (models.load_at_boot: false) are not a fault: they will
-    # never become ready and nothing is broken. Say so in `models_off`, raise no alarm.
-    models_off = config.get("models", "load_at_boot", default=True) is False
-    down = list(_alarm.down_now())
-    if not mlx["up"]:
-        down.append("irisd")                      # the moment it is gone, not two ticks later
-    elif not all(ready.values()) and not models_off:
-        down.append("models")                     # listening but not serving is not ok
+    side = telemetry.sidecars()
+    down = _down(mlx["up"], ready, side)
     body = {
         "ok": not down,
         "role": "door",
     }
     if down:
-        body["alarm"] = _alarm.text() or "; ".join(sorted(set(down)))
-        body["down"] = sorted(set(down))
+        body["alarm"] = _alarm.text() or "; ".join(down)
+        body["down"] = down
     return body | {
         "config_source": config.source(),
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
         "models": _last_mlx.get("models") or {},
         "ready": ready,
-        "models_off": models_off,
+        "models_off": _models_off(),
         "mlx": mlx,
         "percept": percept.snapshot(),
         "last2h": telemetry.last2h.snapshot(),
-        "sidecars": telemetry.sidecars(),
+        "sidecars": side,
     } | ({"gen": g} if (g := _gen_summary()) is not None else {})
+
+
+def _configured_capabilities() -> list[str]:
+    """What this door is set up to serve, from config alone: the names a caller can
+    expect to work once the processes behind them are up."""
+    from . import percept, phala, vlm
+    caps = []
+    try:
+        m = percept.mode()
+    except ValueError:
+        m = "off"
+    if m == "nodes":
+        caps += ["segment", "embed", "pose", "depth"]
+    elif m == "local" and not _models_off():
+        caps += ["segment", "embed", "pose"]
+    if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
+        caps.append("vlm")
+    for name in ("face", "dino"):
+        sec = config.section(name)
+        if sec.get("enabled") and sec.get("url"):
+            caps.append(name)
+    caps += [sc.name for sc in sidecars.SIDECARS
+             if sc.probed and sc.name != "vlm.local" and sc.enabled()]
+    if str(config.get("render", "url", default="") or "").strip():
+        caps.append("render")
+    if _gen_base() is not None:
+        caps.append("gen")
+    return caps
+
+
+def _upstream_last_answer(side: dict) -> dict:
+    """By name, for each enabled process behind the door: how its last health probe
+    went and when. Built from the poller's cache; nothing is asked here."""
+    out = {}
+    for name, s in side.items():
+        if not s.get("enabled") or "at" not in s:
+            continue
+        status = ("busy" if s.get("busy") else "up" if s.get("up") is True
+                  else "loading" if s.get("loading") else "down")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["at"]))
+        out[name] = {"ok": s.get("up") is True, "status": status,
+                     "detail": s.get("error"), "asOf": at, "at": at}
+    return out
+
+
+@app.get("/iris/whoami", tags=["health"], summary="Who the door takes the caller to be")
+def iris_whoami(request: Request) -> dict:
+    """No Authorization header: `caller` and `actor` are null. A valid token: the
+    caller's address, and the service acting for it when it is a service token. A
+    token that is not accepted: 401, in either mode. Never needs a token itself."""
+    try:
+        caller = gate.identify(request.headers.get("authorization"))
+    except auth.Denial as denial:
+        return _denied(denial)
+    return auth.whoami_body(caller, service="iris", authMode=gate.mode())
 
 
 @app.get("/iris/health", tags=["health"],
          summary="The door's health from memory only: alarms, sidecars, two-hour counts")
 def iris_health():
     """Reads memory and nothing else, so it answers in milliseconds whatever irisd or a
-    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s);
-    /health still probes irisd live and reports its model roster."""
-    from . import percept
+    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s). `ok`
+    follows the same rule as /health; /health additionally probes irisd live."""
+    from . import paths, percept
     side = telemetry.sidecars()
-    down = set(_alarm.down_now())
-    down |= {n for n, s in side.items() if s.get("enabled") and s.get("up") is False}
-    body = {"ok": not down, "service": "iris", "role": "door", "port": _door_port()}
+    irisd_up, ready = _irisd_cached(side)
+    down = _down(irisd_up, ready, side)
+    body = {"ok": not down, "service": "iris", "role": "door", "version": __version__,
+            "port": _door_port(), "startedAt": _STARTED_AT, "authMode": gate.mode()}
+    if gate.mode_error:
+        body["authModeError"] = gate.mode_error       # the setting is malformed: enforced
     if down:
-        body["down"] = sorted(down)
+        body["down"] = down
     return body | {
         "config_source": config.source(),
+        "configuredCapabilities": _configured_capabilities(),
+        "ready": ready,
+        "models_off": _models_off(),
         "sidecars": side,
+        "upstreamLastAnswer": _upstream_last_answer(side),
         "percept": percept.snapshot(),
         "last2h": telemetry.last2h.snapshot(),
     }
 
 
 # ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
-# 2026-09-05: irisd died overnight with a clean log and the door kept answering
-# ok:true for eight hours. Failures must be loud, not healed in the dark. No launchd, no
-# keeper, no automatic respawn — the door's job is to make the failure impossible to
-# miss: /health goes ok:false with `alarm` and `down`, a banner lands in the door's
-# log every minute for as long as it lasts, and macOS gets a notification on the way
-# down and on the way back. Putting it back is a human's decision (`irisd start`).
+# Failures must be loud, not healed in the dark. No launchd, no keeper, no automatic
+# respawn — the door's job is to make the failure impossible to miss: /health goes
+# ok:false with `alarm` and `down`, a banner lands in the door's log every minute for
+# as long as it lasts, and macOS gets a notification on the way down and on the way
+# back. Putting it back is an operator's decision (`irisd start`).
 _ALARM_TICK_S = 15.0
 _ALARM_STRIKES = 2          # two consecutive misses (30 s) before it is a failure, not a blip
 _ALARM_REPEAT_S = 60.0
@@ -273,7 +442,7 @@ def _shout(kind: str, name: str, port: int) -> None:
     else:
         msg = f"{name} is NOT listening on :{port} — {_alarm.text()}. Nothing restarts it: `{name} start`"
         print("\n" + "!" * 78 + f"\n  iris.alarm: {stamp} {msg}\n" + "!" * 78 + "\n", file=sys.stderr)
-    if kind in ("down", "back"):
+    if kind in ("down", "back") and config.get("server", "notify", default=True) and sys.platform == "darwin":
         try:
             import subprocess
             subprocess.Popen(["osascript", "-e",
@@ -289,12 +458,12 @@ def _alarm_loop() -> None:
         now = time.time()
         try:
             port = _mlx_port()                    # watched whether or not this door manages it
-            kind = _alarm.observe("irisd", _mlx._listener_pid(port) is not None, now)
+            kind = _alarm.observe("irisd", proc.listener_pid(port) is not None, now)
             if kind:
                 _shout(kind, "irisd", port)
             managed = _mlx._managed_arke()
             if managed:
-                kind = _alarm.observe("arke", _mlx._listener_pid(managed[1]) is not None, now)
+                kind = _alarm.observe("arke", proc.listener_pid(managed[1]) is not None, now)
                 if kind:
                     _shout(kind, "arke", managed[1])
         except Exception as ex:                          # noqa: BLE001 — the alarm never dies
@@ -309,18 +478,35 @@ _aclient: httpx.AsyncClient | None = None
 
 
 def _client() -> httpx.AsyncClient:
-    """One pooled client per process. Read timeout is LONG by design: a gaze is
-    55s under load today, and /run can legitimately run minutes — a short timeout
-    here would 504 healthy work. Connect is short: irisd's blocked loop does not
-    stop the kernel accepting, so connect failing means it is genuinely gone."""
+    """One pooled client per process. Read timeout is LONG by design: gazes such as
+    /see or /move can run for minutes under load, and a short timeout here would 504
+    healthy work. Connect is short: irisd's blocked loop does not stop the kernel
+    accepting, so connect failing means it is genuinely gone."""
     global _aclient
     if _aclient is None:
         read = float(config.get("mlx", "proxy_read_timeout_secs", default=900) or 900)
         _aclient = httpx.AsyncClient(
             timeout=httpx.Timeout(connect=2.0, read=read, write=60.0, pool=10.0),
-            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            limits=httpx.Limits(max_connections=256, max_keepalive_connections=32),
         )
     return _aclient
+
+
+async def _relay(url: str, request: Request, *, label: str, timeout: float,
+                 default_ctype: str, stream: bool = False) -> Response:
+    """POST the caller's body to `url` and return the answer unchanged: status, body
+    and content-type. The body is read whole, or passed through as it arrives when
+    `stream` is set (large uploads). A transport failure is 503 backend_down. Every
+    relay shares the one pooled client; `timeout` applies to this request only."""
+    content = request.stream() if stream else await request.body()
+    try:
+        r = await _client().post(url, content=content, timeout=httpx.Timeout(timeout),
+                                 headers={"content-type": request.headers.get("content-type",
+                                                                              default_ctype)})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"{label} {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
 
 
 def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSONResponse:
@@ -329,6 +515,21 @@ def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSON
         content={"unavailable": "model_server", "reason": reason, "scope": "fleet", "detail": detail},
         headers={"Retry-After": "10"},
     )
+
+
+def _unconfigured(capability: str, key: str, detail: str) -> JSONResponse:
+    """503 for a capability this install has not turned on. The body says so in a form
+    a program can act on: `error` is "capability_unconfigured", `capability` names it
+    and `hint` names the config key to set. The older fields (`unavailable`, `reason`,
+    `scope`, `detail`) and Retry-After are still there for callers that read them."""
+    from . import paths
+    where = str(paths.config_dir() / "iris" / "config.toml").replace(str(Path.home()), "~", 1)
+    r = _unavailable(503, detail)
+    body = {"error": "capability_unconfigured", "capability": capability,
+            "hint": f"set {key} in {where}"}
+    import json
+    return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                        content=body | json.loads(r.body))
 
 
 def _node_form(props: dict, required: list[str]) -> dict:
@@ -355,7 +556,7 @@ _IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image,
 # interchangeable. Every answer is stamped with model/precision/provider so a caller
 # can keep them apart.
 #
-# One route per model, and each is a pure relay of that model's own API (per goodlux):
+# One route per model, and each is a pure relay of that model's own API:
 # the caller's bytes go to the backend as they arrived, the backend's bytes come back as
 # they were sent, status and content-type included. This door declares no fields, fills
 # in no defaults and reads no files. The node's API is the contract; see
@@ -367,18 +568,20 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
     from . import percept
     m = percept.mode()
     if m == "off":
-        return _unavailable(503, "percept is disabled in iris.yml (percept.enabled)")
+        return _unconfigured(gaze, "percept.enabled = true",
+                             "percept is disabled in iris.yml (percept.enabled)")
     if m == "local":
         if gaze not in _LOCAL_PERCEPT:
-            return _unavailable(503, f"no local {gaze} model; percept.mode is local "
-                                     f"(set it to nodes to use remote percept nodes)")
+            return _unconfigured(gaze, 'percept.mode = "nodes"',
+                                 f"no local {gaze} model; percept.mode is local "
+                                 f"(set it to nodes to use remote percept nodes)")
         return await _forward(_LOCAL_PERCEPT[gaze], request)
     body = await request.body()
     ctype = request.headers.get("content-type", "application/octet-stream")
     out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is None:
         snap = percept.snapshot()
-        # Never `busy` (per goodlux): a busy node queues the gaze, so the only 503 here
+        # Never `busy`: a busy node queues the gaze, so the only 503 here
         # is no node ready, or every ready node failing the call.
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})", reason="backend_down")
@@ -479,17 +682,10 @@ async def percept_vlm_jev(request: Request):
     from . import vlm_jev
     s = vlm_jev.settings()
     if not s["enabled"]:
-        return _unavailable(503, "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
+        return _unconfigured("vlm.jev", "vlm.jev.enabled = true (and vlm.jev.dir)",
+                             "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
     url = f"http://{s['host']}:{s['port']}/v1/decide"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"vlm-jev {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="vlm-jev", timeout=600, default_ctype="application/json")
 
 
 _VIDEO_EMBED_DOC = {
@@ -525,16 +721,10 @@ async def percept_video_embed(request: Request):
     from . import video_embed
     s = video_embed.settings()
     if not s["enabled"]:
-        return _unavailable(503, "video-embed is disabled in iris.yml (video_embed.enabled)")
+        return _unconfigured("video_embed", "video_embed.enabled = true",
+                             "video-embed is disabled in iris.yml (video_embed.enabled)")
     url = f"http://{s['host']}:{s['port']}/embed"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=request.stream(),
-                             headers={"content-type": request.headers.get("content-type", "")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"video-embed {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
 
 
 async def _apple_vision(route: str, request: Request):
@@ -545,16 +735,10 @@ async def _apple_vision(route: str, request: Request):
     from . import apple_vision
     s = apple_vision.settings()
     if not s["enabled"]:
-        return _unavailable(503, "apple-vision is disabled in iris.yml (apple_vision.enabled)")
+        return _unconfigured("apple_vision", "apple_vision.enabled = true",
+                             "apple-vision is disabled in iris.yml (apple_vision.enabled)")
     url = f"http://{s['host']}:{s['port']}/{route}"
-    try:
-        async with httpx.AsyncClient(timeout=120) as c:
-            r = await c.post(url, content=request.stream(),
-                             headers={"content-type": request.headers.get("content-type", "")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"apple-vision {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="apple-vision", timeout=120, default_ctype="", stream=True)
 
 
 @app.post("/percept/aesthetics", tags=["percept"],
@@ -643,16 +827,10 @@ async def gliner2_decide(request: Request):
     from . import gliner
     s = gliner.settings()
     if not s["enabled"]:
-        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/classify"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type", "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
 
 _GLINER_EXTRACT_DOC = {
@@ -704,16 +882,10 @@ async def gliner2_extract(request: Request):
     from . import gliner
     s = gliner.settings()
     if not s["enabled"]:
-        return _unavailable(503, "gliner is disabled in iris.yml (gliner.enabled)")
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
     url = f"http://{s['host']}:{s['port']}/extract"
-    try:
-        async with httpx.AsyncClient(timeout=600) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type", "application/json")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"gliner {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
 
 
 @app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (face.url); affect=true adds facial expression",
@@ -728,17 +900,11 @@ async def percept_face(request: Request):
     Its answer is forwarded unchanged; unreachable → 503 backend_down."""
     s = config.get("face", default=None)
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
-        return _unavailable(503, "face is disabled in iris.yml (face.enabled, face.url)")
+        return _unconfigured("face", "face.enabled = true and face.url",
+                             "face is disabled in iris.yml (face.enabled, face.url)")
     url = str(s["url"]).rstrip("/") + "/face"
-    try:
-        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/octet-stream")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"face server {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="face server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
 
 
 @app.post("/percept/dino", tags=["percept"],
@@ -749,24 +915,18 @@ async def percept_face(request: Request):
                           "per 16x16 patch, row by row, with `grid` = [rows, cols]; default false"}}, ["image"]))
 async def percept_dino(request: Request):
     """Relayed verbatim to the dino server's own POST /embed (deploy/dino/app.py), at the
-    one address in iris.yml `dino.url`. The standard (goodlux, 2026-11-25): short side 512,
+    one address in iris.yml `dino.url`. Vector recipe: short side 512,
     aspect kept, long side at most 1024, sides rounded to multiples of 16, never cropped;
     vector = concat(L2(CLS), L2(mean of patch tokens)) / sqrt(2). NOT in /percept/embed's
     space, so keep it in an index of its own, keyed on `model`. Its answer is forwarded
     unchanged; unreachable → 503 backend_down."""
     s = config.get("dino", default=None)
     if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
-        return _unavailable(503, "dino is disabled in iris.yml (dino.enabled, dino.url)")
+        return _unconfigured("dino", "dino.enabled = true and dino.url",
+                             "dino is disabled in iris.yml (dino.enabled, dino.url)")
     url = str(s["url"]).rstrip("/") + "/embed"
-    try:
-        async with httpx.AsyncClient(timeout=float(s.get("timeout_s", 60))) as c:
-            r = await c.post(url, content=await request.body(),
-                             headers={"content-type": request.headers.get("content-type",
-                                                                          "application/octet-stream")})
-    except httpx.HTTPError as e:
-        return _unavailable(503, f"dino server {url} unreachable ({type(e).__name__})")
-    return Response(content=r.content, status_code=r.status_code,
-                    media_type=r.headers.get("content-type"))
+    return await _relay(url, request, label="dino server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
 
 
 @app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
@@ -810,6 +970,23 @@ _VLM_EXAMPLE = {
 }
 
 
+_vlm_pool = None
+
+
+def _vlm_executor():
+    """Threads for /percept/vlm only. A caption can wait a long time on the local
+    server's queue, and each waiting caption holds a thread. On the loop's shared
+    default pool those threads were the same ones the nodes-mode /percept/* routes
+    use, so a slow caption server could stall segment, embed, pose and depth. Sized
+    by vlm.relay_threads; captions beyond that wait here for a thread, in order."""
+    global _vlm_pool
+    if _vlm_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        n = int(config.get("vlm", "relay_threads", default=64) or 64)
+        _vlm_pool = ThreadPoolExecutor(max_workers=max(1, n), thread_name_prefix="iris-vlm")
+    return _vlm_pool
+
+
 @app.post("/percept/vlm", tags=["percept"],
           summary="Forward a chat-completions request to Bonsai 2 27B (Mac first, then Salad) unchanged",
           openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
@@ -818,17 +995,24 @@ async def percept_vlm(request: Request):
     """POST the OpenAI-style chat-completions body the provider should receive (see the example).
     Tries the Mac's own Bonsai server, then ready Salad Bonsai nodes (tag:vlm). Request and
     response are standard OpenAI chat-completions, byte for byte, with NOTHING added in
-    either direction: a caller cannot tell a relay was in the path, because Pan has to work
-    the same with or without one (goodlux, 2026-09-18). Which backend answered is on
+    either direction: a caller cannot tell a relay was in the path, so clients work
+    the same with or without one. Which backend answered is on
     /percept/health, not on the answer. 503 backend_down only when no backend can be
     reached."""
     from . import phala, vlm
     body = await request.body()
     try:
-        status, content, ctype, hdrs = await asyncio.to_thread(vlm.forward, body)
+        status, content, ctype, hdrs = await asyncio.get_running_loop().run_in_executor(
+            _vlm_executor(), vlm.forward, body)
     except (vlm.VLMUnavailableError, phala.PhalaError) as e:
         unavail = "phala" if isinstance(e, phala.PhalaError) else "vlm"
         reason = getattr(e, "reason", "backend_down")
+        if vlm.spec() is None and vlm.local_spec() is None and phala.spec() is None:
+            import json
+            r = _unconfigured("vlm", "vlm.local.enabled, vlm.enabled or phala.enabled",
+                              "no caption backend is configured (vlm.local, vlm, phala)")
+            return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                                content=json.loads(r.body) | {"unavailable": "vlm"})
         return JSONResponse(status_code=503, headers={"Retry-After": "10"},
                             content={"unavailable": unavail, "reason": reason, "scope": "fleet",
                                      "detail": str(e)[:300]})
@@ -839,11 +1023,11 @@ async def percept_vlm(request: Request):
 
 
 # ── /gen: generation servers that queue their own work (video), through Arke ────
-# goodlux, 2026-11-20: one address on Iris for clip rendering, shaped like the image
-# route. Arke keeps the table of servers and picks one (arke/gen.py holds the whole
-# contract); this is a relay and nothing else. The request reaches Arke as it
-# arrived and the answer comes back as Arke gave it, including X-Arke-Server, which
-# names the server a `pick` request landed on.
+# One address on Iris for clip rendering, shaped like the image route. Arke keeps the
+# table of servers and picks one (arke/gen.py holds the whole contract); this is a
+# relay and nothing else. The request reaches Arke as it arrived and the answer comes
+# back as Arke gave it, including X-Arke-Server, which names the server a `pick`
+# request landed on.
 _GEN_RELAY_HEADERS = _RELAY_HEADERS | {"content-disposition", "cache-control", "last-modified",
                                        "etag", "x-arke-server"}
 
@@ -860,7 +1044,8 @@ def _gen_summary() -> dict | None:
     if base is None:
         return None
     try:
-        r = httpx.get(base, timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
+        r = httpx.get(base, headers=service_token.headers(gate.mode()),
+                      timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
         kinds = r.json()["kinds"]
     except Exception as e:                            # noqa: BLE001
         return {"error": f"{type(e).__name__}: {e}"[:160]}
@@ -875,6 +1060,7 @@ async def _gen(request: Request, path: str = ""):
         return JSONResponse(status_code=404, content={
             "error": "generation routes are off: gen.url is not set in iris.yml", "origin": "iris"})
     body = await request.body()
+    # The caller's Authorization header goes on to Arke, which checks it again.
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
     url = f"{base}/{path}" if path else base
     if request.url.query:
@@ -903,8 +1089,12 @@ async def _forward(path: str, request: Request):
     /docs and /openapi.json are registered by FastAPI at construction and win too.
     The multipart boundary rides in content-type, so headers pass through untouched
     save the hop-by-hop set httpx must own."""
+    refusal = await _refuse_local_path(request)
+    if refusal is not None:
+        return refusal
     body = await request.body()
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in _HOP_BY_HOP and k.lower() != "authorization"}
     url = f"{_mlx_base()}/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
@@ -950,174 +1140,15 @@ def _ensure_irisd() -> None:
               file=sys.stderr)
         return
     port = _mlx_port()
-    pid = _mlx._listener_pid(port)
+    pid = proc.listener_pid(port)
     if pid is not None:
         print(f"  iris.boot: irisd already listening on :{port} (pid {pid})", file=sys.stderr)
         return
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
+    child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    proc.write_pid("irisd", child.pid)
     print(f"  iris.boot: irisd not listening on :{port} — spawned `{' '.join(cmd)}` "
           f"(log: {_mlx._log_path()})", file=sys.stderr)
-
-
-def _vlm_local_port() -> int | None:
-    """The port of the Mac's own caption server, or None when vlm.local is disabled."""
-    from . import vlm, vlm_local
-    if vlm.local_spec() is None:
-        return None
-    return vlm_local.settings()["port"]
-
-
-def _ensure_vlm_local() -> None:
-    """Spawn the local llama-server (iris.vlm_local) detached if vlm.local is enabled
-    and nothing listens on its port. Since 2026-09-22 it is part of the rig: `iris
-    start` raises it and `iris stop` takes it down, so a restart does not leave
-    captions dead. Its output is appended to ~/.local/state/iris/vlm_local.log."""
-    import os
-    import subprocess
-    port = _vlm_local_port()
-    if port is None:
-        print("  iris.boot: vlm.local disabled — no llama-server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: llama-server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/vlm_local.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.vlm_local"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: llama-server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _vlm_jev_ports() -> tuple[int, int] | None:
-    """(wrapper port, llama-server port) of Bonsai-JEV (iris.vlm_jev), or None when
-    vlm.jev is disabled."""
-    from . import vlm_jev
-    s = vlm_jev.settings()
-    return (s["port"], s["llama_port"]) if s["enabled"] else None
-
-
-def _ensure_vlm_jev() -> None:
-    """Spawn Bonsai-JEV's llama-server and its /v1/decide wrapper detached if vlm.jev is
-    enabled and nothing listens on their ports (since 2026-11-07). Both append to
-    ~/.local/state/iris/vlm_jev.log."""
-    import os
-    import subprocess
-    ports = _vlm_jev_ports()
-    if ports is None:
-        print("  iris.boot: vlm.jev disabled — no Bonsai-JEV to raise", file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/vlm_jev.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    for port, args, label in ((ports[1], ["llama"], "Bonsai-JEV llama-server"),
-                              (ports[0], [], "Bonsai-JEV wrapper")):
-        pid = _mlx._listener_pid(port)
-        if pid is not None:
-            print(f"  iris.boot: {label} already listening on :{port} (pid {pid})", file=sys.stderr)
-            continue
-        cmd = [sys.executable, "-m", "iris.vlm_jev"] + args
-        with open(log, "ab") as lf:
-            subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                             start_new_session=True)
-        print(f"  iris.boot: {label} not listening on :{port} — spawned "
-              f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _video_embed_port() -> int | None:
-    """Port of the video embed server (iris.video_embed), or None when disabled."""
-    from . import video_embed
-    s = video_embed.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_video_embed() -> None:
-    """Spawn the video embed server detached if video_embed is enabled and nothing
-    listens on its port (since 2026-11-13). Appends to ~/.local/state/iris/video_embed.log."""
-    import os
-    import subprocess
-    port = _video_embed_port()
-    if port is None:
-        print("  iris.boot: video_embed disabled — no video embed server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: video embed server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/video_embed.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.video_embed"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: video embed server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _apple_vision_port() -> int | None:
-    """Port of the Apple Vision server (iris.apple_vision), or None when disabled."""
-    from . import apple_vision
-    s = apple_vision.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_apple_vision() -> None:
-    """Spawn the Apple Vision server detached if apple_vision is enabled and nothing
-    listens on its port (since 2026-11-17). Appends to ~/.local/state/iris/apple_vision.log."""
-    import os
-    import subprocess
-    port = _apple_vision_port()
-    if port is None:
-        print("  iris.boot: apple_vision disabled — no Apple Vision server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: Apple Vision server already listening on :{port} (pid {pid})",
-              file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/apple_vision.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.apple_vision"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: Apple Vision server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
-
-
-def _gliner_port() -> int | None:
-    """Port of the GLiNER server (iris.gliner), or None when disabled."""
-    from . import gliner
-    s = gliner.settings()
-    return s["port"] if s["enabled"] else None
-
-
-def _ensure_gliner() -> None:
-    """Spawn the GLiNER server detached if gliner is enabled and nothing listens on its
-    port (since 2026-11-24). Appends to ~/.local/state/iris/gliner.log."""
-    import os
-    import subprocess
-    port = _gliner_port()
-    if port is None:
-        print("  iris.boot: gliner disabled — no GLiNER server to raise", file=sys.stderr)
-        return
-    pid = _mlx._listener_pid(port)
-    if pid is not None:
-        print(f"  iris.boot: GLiNER server already listening on :{port} (pid {pid})", file=sys.stderr)
-        return
-    log = os.path.expanduser("~/.local/state/iris/gliner.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cmd = [sys.executable, "-m", "iris.gliner"]
-    with open(log, "ab") as lf:
-        subprocess.Popen(cmd, stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    print(f"  iris.boot: GLiNER server not listening on :{port} — spawned "
-          f"`{' '.join(cmd)}` (log: {log})", file=sys.stderr)
 
 
 def _warm_rosters() -> None:
@@ -1131,6 +1162,17 @@ def _warm_rosters() -> None:
                   file=sys.stderr)
 
 
+def _housekeeping_loop() -> None:
+    """Once a minute: keep every sidecar's log under the size cap."""
+    while True:
+        time.sleep(60)
+        try:
+            sidecars.cap_logs()
+        except Exception as ex:                          # noqa: BLE001 — never dies
+            print(f"  iris.housekeeping: log cap failed ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
 @app.on_event("startup")
 def _boot():
     """Arke first (renders need it now), irisd second (gazes can wait for it), then
@@ -1139,8 +1181,9 @@ def _boot():
     thread watches both siblings for the life of the door — and only shouts."""
     threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
     telemetry.start()                         # sidecar states for /iris/health, every 10 s
+    threading.Thread(target=_housekeeping_loop, name="iris-housekeeping", daemon=True).start()
     # Learn the Salad rosters now, not on the first request: a burst arriving right after
-    # a restart otherwise finds them empty and all of it lands on the Mac (seen 2026-10-08).
+    # a restart otherwise finds them empty and all of it lands on the local server.
     threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
     try:
         _mlx._ensure_arke()
@@ -1152,30 +1195,16 @@ def _boot():
     except Exception as ex:
         print(f"  iris.boot: irisd ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
+    for sc in sidecars.SIDECARS:
+        try:
+            sidecars.ensure(sc)
+        except Exception as ex:
+            print(f"  iris.boot: {sc.label} ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
     try:
-        _ensure_vlm_local()
+        telemetry.poll_now()                  # /iris/health has a reading from the first request on
     except Exception as ex:
-        print(f"  iris.boot: llama-server ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_vlm_jev()
-    except Exception as ex:
-        print(f"  iris.boot: Bonsai-JEV ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_video_embed()
-    except Exception as ex:
-        print(f"  iris.boot: video embed ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_apple_vision()
-    except Exception as ex:
-        print(f"  iris.boot: Apple Vision ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
-              file=sys.stderr)
-    try:
-        _ensure_gliner()
-    except Exception as ex:
-        print(f"  iris.boot: GLiNER ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+        print(f"  iris.boot: first sidecar poll skipped ({type(ex).__name__}: {str(ex)[:120]})",
               file=sys.stderr)
     try:
         from . import neoforge_proxy
@@ -1186,117 +1215,93 @@ def _boot():
 
 
 # ── lifecycle: iris start | stop | restart | status — the whole rig ─────────────
+_DOOR_MARKERS = ("iris.door", "bin/iris")     # what the door's command line contains
+
+
 def _door_log_path() -> str:
+    """server.log_file; config fills in <state>/logs/iris.log when it is empty."""
     import os
-    return os.path.expanduser(str(config.get("server", "log_file") or "~/.local/state/iris/iris.log"))
+    from . import paths
+    return os.path.expanduser(str(config.get("server", "log_file") or paths.log_file("iris")))
 
 
-def _stop_port(port: int, label: str, drain_s: int) -> bool:
-    """SIGTERM whoever listens on `port`, then WAIT for the OS to free it (uvicorn's
-    graceful shutdown lets an in-flight request finish first — for irisd that can be
-    a whole gaze, hence the longer drain). Same gate as server._stop and for the
-    same reason: starting into a port that is still draining fails to bind."""
-    import os
-    import signal
-    pid = _mlx._listener_pid(port)
-    if pid is None:
-        print(f"iris: {label} — nothing listening on :{port}")
-        return True
-    print(f"iris: stopping {label} pid {pid} on :{port}...")
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return True
-
-    # WAIT FOR THE PROCESS, NOT THE PORT. uvicorn drops its listener the instant
-    # SIGTERM lands and keeps the process alive until every in-flight request
-    # finishes; a port check says "free" while a zombie keeps draining and the door's
-    # admission slots stay pinned to it. Give it `drain_s` to finish real work, then
-    # SIGKILL — a request that cannot finish inside the drain is a hung one, and the
-    # caller's bounce contract already covers a lost render.
-    def _alive() -> bool:
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-
-    for waited in range(drain_s):
-        if not _alive():
-            print(f"iris: {label} pid {pid} exited after {waited}s")
-            break
-        time.sleep(1)
-    else:
-        print(f"iris: {label} pid {pid} still draining after {drain_s}s — SIGKILL "
-              f"(whatever it was waiting on was not going to finish)", file=sys.stderr)
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        for _ in range(10):
-            if not _alive():
-                break
-            time.sleep(0.5)
-    for waited in range(10):
-        if _mlx._listener_pid(port) is None:
-            return True
-        time.sleep(1)
-    print(f"iris: ERROR — {label} still holds :{port} after SIGKILL", file=sys.stderr)
-    return False
+def _stop_port(port: int, label: str, drain_s: int, *, daemon: str | None = None,
+               markers: tuple[str, ...] = ()) -> bool:
+    """One stop rule for the whole rig; see proc.stop_port. `daemon` names the pid
+    file to use; the pid in it is confirmed before it is signalled."""
+    return proc.stop_port(port, label, drain_s, daemon=daemon, markers=markers)
 
 
 def _stop(*, door_only: bool = False) -> bool:
     """Door, then irisd, then Arke — the reverse of how they come up. The door goes
     first so no new render is accepted while the perimeter drains behind it.
-    `door_only` (the --door-only flag, 2026-09-03): bounce the router and leave
-    the loaded models and the live perimeter standing — a door-code change should
-    not cost a minute of MLX reload or a drain of in-flight renders."""
+    `door_only` (--door-only): bounce the router and leave the loaded models and
+    the live perimeter standing — a door-code change should not cost a minute of
+    MLX reload or a drain of in-flight renders."""
     # The door holds nothing: its in-flight requests are relays, and a relay to a
     # dying node can sit on a long read timeout. 5 s, then SIGKILL; the caller retries
     # the one request that died.
-    ok = _stop_port(_door_port(), "iris", 5)
+    ok = _stop_port(_door_port(), "iris", 5, daemon="iris", markers=_DOOR_MARKERS)
     if door_only:
-        print("iris: --door-only — llama-server, irisd and arke left running")
+        print("iris: --door-only — the sidecars, irisd and arke left running")
         return ok
-    # The Mac's own caption server (llama-server on vlm.local.url, port 1219). It
-    # holds the Q6_K weights — about 34 GB — and until 2026-09-22 nothing stopped it:
-    # `iris stop` took the door, irisd and Arke down and left it resident. A caption
-    # in flight takes 10–15 s; 30 s to drain, then SIGKILL.
-    lp = _vlm_local_port()
-    if lp is not None:
-        ok = _stop_port(lp, "llama-server (vlm.local)", 30) and ok
-    else:
-        print("iris: vlm.local disabled — no llama-server to stop")
-    jp = _vlm_jev_ports()
-    if jp is not None:
-        ok = _stop_port(jp[0], "Bonsai-JEV wrapper (vlm.jev)", 15) and ok
-        ok = _stop_port(jp[1], "Bonsai-JEV llama-server (vlm.jev)", 30) and ok
-    vp = _video_embed_port()
-    if vp is not None:
-        # one embed is ~6 s; a long clip's decode adds a few more
-        ok = _stop_port(vp, "video embed server (video_embed)", 30) and ok
-    ap = _apple_vision_port()
-    if ap is not None:
-        ok = _stop_port(ap, "Apple Vision server (apple_vision)", 15) and ok
-    gp = _gliner_port()
-    if gp is not None:
-        # a batch of 32 short texts is ~2 s
-        ok = _stop_port(gp, "GLiNER server (gliner)", 15) and ok
+    for sc in reversed(sidecars.SIDECARS):
+        port = sc.port()
+        if port is not None:
+            ok = _stop_port(port, sc.stop_label(), sc.drain_s, daemon=sc.daemon,
+                            markers=sc.markers()) and ok
     if _irisd_cmd() is not None:
-        ok = _stop_port(_mlx_port(), "irisd", 150) and ok
+        ok = _stop_port(_mlx_port(), "irisd", 150, daemon="irisd",
+                        markers=("irisd", "iris.server")) and ok
     else:
         print("iris: mlx.managed is false — irisd left running")
     managed = _mlx._managed_arke()
     if managed:
         # A SIGTERM'd Arke keeps answering /health while it drains, so the boot after
         # a `restart` would see "already up" and skip the spawn. Wait for the process.
-        ok = _stop_port(managed[1], "arke", 150) and ok
+        ok = _stop_port(managed[1], "arke", 150, daemon="arke", markers=("arke",)) and ok
     return ok
 
 
+class _LogOnly:
+    """stdout/stderr for a detached door: everything goes to the log file and nowhere
+    else. (A foreground door uses a tee, so the terminal still shows it.)"""
+
+    def __init__(self, stream, logfile):
+        self._stream, self._log = stream, logfile
+
+    def write(self, data):
+        self._log.write(data)
+        return len(data)
+
+    def flush(self):
+        self._log.flush()
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return self._stream.fileno()
+
+
+def _old_state_notes() -> None:
+    """Say once, at start, which files from the older layout are no longer written."""
+    import os
+    old_logs = os.path.expanduser("~/.local/state/iris")
+    old_mem = os.path.expanduser("~/.config/iris/memlog.csv")
+    new_mem = str(config.get("memlog", "path") or "")
+    if os.path.isdir(old_logs) and os.path.dirname(_door_log_path()) != old_logs:
+        print(f"  iris.boot: logs are now in {os.path.dirname(_door_log_path())}; the files in "
+              f"{old_logs} are no longer written and can be deleted", file=sys.stderr)
+    if os.path.isfile(old_mem) and os.path.expanduser(new_mem) != old_mem:
+        print(f"  iris.boot: the memory CSV is now {new_mem}; {old_mem} is no longer written "
+              f"(move it there to keep one file)", file=sys.stderr)
+
+
 def _serve() -> None:
+    """Run the door in this process until it is stopped (`iris daemon run`). With
+    IRIS_DETACHED set (by `iris daemon start`) output goes to the log file only."""
+    import atexit
     import os
     import uvicorn
     host = config.get("server", "host") or "127.0.0.1"
@@ -1307,65 +1312,182 @@ def _serve() -> None:
     except ValueError as e:
         print(f"iris: {e}", file=sys.stderr)
         raise SystemExit(2)
-    pid = _mlx._listener_pid(port)
+    pid = proc.listener_pid(port)
     if pid is not None:
-        print(f"iris: already running on :{port} (pid {pid}) — use `iris restart`",
+        print(f"iris: already running on :{port} (pid {pid}) — use `iris daemon restart`",
               file=sys.stderr)
         raise SystemExit(1)
-    # Tee BEFORE uvicorn configures logging — see server._serve for the 2026-08-14 lesson.
+    # Install the log BEFORE uvicorn configures logging: its handler binds whatever
+    # sys.stderr is when it is built, so this is what captures the access log too.
     log_path = _door_log_path()
-    max_mb = float(config.get("server", "log_max_mb") or 25)
-    keep = int(config.get("server", "log_keep") or 2)
+    max_mb = float(config.get("server", "log_max_mb") or 50)
+    keep = int(config.get("server", "log_keep") if config.get("server", "log_keep") is not None else 1)
+    detached = bool(os.environ.get("IRIS_DETACHED"))
     try:
         lf = _mlx._LogFile(log_path, int(max_mb * 1024 * 1024), keep)
-        sys.stdout = _mlx._Tee(sys.stdout, lf)
-        sys.stderr = _mlx._Tee(sys.stderr, lf)
+        wrap = _LogOnly if detached else _mlx._Tee
+        sys.stdout = wrap(sys.stdout, lf)
+        sys.stderr = wrap(sys.stderr, lf)
         import datetime as _dt
         print(f"=== iris (door) start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
               f"pid {os.getpid()} → {log_path}")
     except OSError as e:
         print(f"iris: WARNING — cannot open log {log_path} ({e}); console only",
               file=sys.stderr)
+    me = os.getpid()
+    proc.write_pid("iris", me)
+    atexit.register(proc.remove_pid, "iris", me)
+    _old_state_notes()
     print(f"Iris door serving on http://{host}:{port} → irisd {_mlx_base()}  "
           f"(config: {config.source()})")
     uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
 
 
-def _status() -> None:
+def _health_url() -> str:
+    host = str(config.get("server", "host") or "127.0.0.1")
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    return f"http://{host}:{_door_port()}/iris/health"
+
+
+def _iris_health(timeout: float = 2.0) -> dict | None:
+    """GET /iris/health on the running door: the body when it answers 200, else None."""
     import json
     import urllib.request
-    port = _door_port()
-    pid = _mlx._listener_pid(port)
-    if pid is None:
-        print(f"iris: DOWN — nothing listening on :{port}")
-        raise SystemExit(1)
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
-            h = json.load(r)
-    except Exception as exc:
-        print(f"iris: UP on :{port} (pid {pid}) but /health failed: {exc}", file=sys.stderr)
+        with urllib.request.urlopen(_health_url(), timeout=timeout) as r:
+            return json.load(r) if r.status == 200 else None
+    except Exception:                                    # noqa: BLE001 — down is an answer
+        return None
+
+
+def _door_cmd() -> list[str]:
+    """How to run this door in the foreground from another process: the `iris` script
+    beside our own interpreter (same venv), else the module."""
+    sibling = Path(sys.executable).parent / "iris"
+    if sibling.exists():
+        return [str(sibling), "daemon", "run"]
+    return [sys.executable, "-m", "iris.door", "daemon", "run"]
+
+
+def _start() -> int:
+    """`iris daemon start`: run the door detached, wait until GET /iris/health answers
+    200, return 0. Returns 1 with the end of the log when the door exits first or does
+    not answer within server.start_timeout_s. Already running and answering is 0."""
+    import os
+    import subprocess
+    port = _door_port()
+    pid = proc.listener_pid(port)
+    if pid is not None:
+        if _iris_health() is not None:
+            print(f"iris: already running on :{port} (pid {pid})")
+            return 0
+        print(f"iris: :{port} is held by pid {pid}, which does not answer /iris/health — "
+              f"use `iris daemon restart`", file=sys.stderr)
+        return 1
+    log_path = _door_log_path()
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    # The child's raw stdout and stderr are the log file itself, so anything it prints
+    # before its own log is open (an import error) is still recorded.
+    with open(log_path, "ab") as lf:
+        child = subprocess.Popen(_door_cmd(), stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                                 start_new_session=True, env=os.environ | {"IRIS_DETACHED": "1"})
+    timeout = float(config.get("server", "start_timeout_s", default=90) or 90)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        code = child.poll()
+        if code is not None:
+            print(f"iris: the door exited with code {code} before it answered. "
+                  f"Last lines of {log_path}:\n{proc.tail(log_path)}", file=sys.stderr)
+            return 1
+        if _iris_health(timeout=1.0) is not None:
+            print(f"iris: door up on :{port} (pid {child.pid}), log {log_path}")
+            return 0
+        time.sleep(0.25)
+    print(f"iris: the door (pid {child.pid}) did not answer {_health_url()} within "
+          f"{timeout:g}s; it is still running. Last lines of {log_path}:\n{proc.tail(log_path)}",
+          file=sys.stderr)
+    return 1
+
+
+def _status(as_json: bool = False) -> None:
+    """`iris daemon status`: the door, irisd, Arke and each enabled sidecar, one line
+    each with its log. Everything comes from GET /iris/health, so it says what that
+    route says. Exit 0 when the door is ok, 1 otherwise. --json prints the body."""
+    import json
+    from . import paths
+    port = _door_port()
+    h = _iris_health(timeout=5.0)
+    if as_json:
+        if h is None:
+            print(json.dumps({"ok": False, "service": "iris", "port": port, "down": ["iris"]}))
+            raise SystemExit(1)
+        print(json.dumps(h, indent=2))
+        raise SystemExit(0 if h.get("ok") else 1)
+    pid = proc.find_daemon("iris", port, _DOOR_MARKERS)
+    if h is None:
+        if pid is None:
+            print(f"iris: DOWN — nothing listening on :{port}   log {_door_log_path()}")
+        else:
+            print(f"iris: door pid {pid} on :{port} does not answer /iris/health   "
+                  f"log {_door_log_path()}", file=sys.stderr)
         raise SystemExit(1)
-    mlx = h.get("mlx") or {}
+    for line in _status_lines(h, pid):
+        print(line)
+    raise SystemExit(0 if h.get("ok") else 1)
+
+
+def _status_lines(h: dict, pid: int | None) -> list[str]:
+    """The text of `iris status`, from one /iris/health body."""
+    from . import paths
+    side = h.get("sidecars") or {}
+    verdict = "ok" if h.get("ok") else "NOT OK — down: " + ", ".join(h.get("down") or ["?"])
+    lines = [f"iris: door UP on :{h.get('port')} (pid {pid or '?'}) — {verdict}   "
+             f"auth {h.get('authMode')}   log {_door_log_path()}"]
+
+    def row(name: str, state: str, where: str, log: str) -> str:
+        return f"  {name:<13} {state:<34} {where:<24} log {log}"
+
+    irisd = side.get("irisd") or {}
     ready = h.get("ready") or {}
-    if not mlx.get("up"):
-        tag = "irisd DOWN"
-    elif mlx.get("busy"):
-        tag = "irisd BUSY (in a gaze)"
-    elif ready and all(ready.values()):
-        tag = "irisd READY"
-    else:
-        tag = "irisd LOADING"
     models = ", ".join(f"{k}={'up' if v else '...'}" for k, v in ready.items())
+    if irisd.get("up") is not True:
+        state = "DOWN"
+    elif irisd.get("busy"):
+        state = "up, busy (in a gaze)"
+    elif h.get("models_off"):
+        state = "up, models off (load_at_boot false)"
+    elif ready and all(ready.values()):
+        state = "up, models ready"
+    else:
+        state = f"up, models loading [{models}]"
+    lines.append(row("irisd", state, str(irisd.get("url") or ""), _mlx._log_path()))
+
     managed = _mlx._managed_arke()
-    arke = ("arke " + ("up" if _mlx._arke_healthy(managed[0]) else "DOWN")) if managed \
-        else "arke unmanaged"
-    print(f"iris: door UP on :{port} (pid {pid}) — {tag} at {mlx.get('url')} "
-          f"[{models}] — {arke}")
+    if managed:
+        state = "DOWN" if "arke" in (h.get("down") or []) else (
+            "up" if _mlx._arke_healthy(managed[0]) else "DOWN")
+        lines.append(row("arke", state, managed[0], str(paths.log_file("arke"))))
+    else:
+        lines.append(row("arke", "not managed by iris",
+                         str(config.get("render", "url", default="") or ""), "(its own)"))
+
+    logs = {sc.name: sidecars.log_path(sc) for sc in sidecars.SIDECARS if sc.probed}
+    for name, s in side.items():
+        if name == "irisd" or not s.get("enabled"):
+            continue
+        if s.get("up") is True:
+            state = "up, busy" if s.get("busy") else "up"
+        elif s.get("loading"):
+            state = "loading"
+        else:
+            state = "DOWN" + (f" ({s['error']})" if s.get("error") else "")
+        lines.append(row(name, state, str(s.get("url") or ""), logs.get(name, "(remote)")))
+    return lines
 
 
-# One handler, seven methods. A multi-method api_route gives every method the SAME
-# operation id, and OpenAPI wants them unique — the document failed a strict validator
-# on `_forward__path__` seven times over (found 2026-09-18). Registering per method is
+# One handler, seven methods. A multi-method api_route gives every method the same
+# operation id, and OpenAPI requires them to be unique. Registering per method is
 # the only way FastAPI lets each one carry its own id. Still registered LAST, so every
 # explicit route above wins.
 for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
@@ -1373,25 +1495,40 @@ for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
                       operation_id=f"forward_{_m.lower()}", include_in_schema=False)
 
 
+_USAGE = """usage: iris daemon run                         run the door in this terminal
+       iris daemon start                       run it detached; returns when /iris/health answers
+       iris daemon stop [--door-only]          stop the door, the sidecars, irisd and a managed Arke
+       iris daemon restart [--door-only]       stop, then start detached
+       iris daemon status [--json]             what is up; --json prints GET /iris/health
+
+`iris start|stop|restart|status` are the same as `iris daemon ...`.
+--door-only stops or restarts the door alone and leaves the models and Arke running.
+The models alone: irisd start | stop | restart | status."""
+
+
 def main() -> None:
-    """THE Iris CLI (`iris`). start | stop | restart | status — the whole rig.
-    For the models alone: `irisd start | stop | restart | status`."""
+    """The `iris` command: the lifecycle of the whole rig (see _USAGE)."""
     args = sys.argv[1:]
     door_only = "--door-only" in args
-    args = [a for a in args if a != "--door-only"]
-    if args == ["start"]:
+    as_json = "--json" in args
+    args = [a for a in args if a not in ("--door-only", "--json")]
+    if args[:1] == ["daemon"]:
+        args = args[1:]
+    verb = args[0] if len(args) == 1 else None
+    if verb == "run" and not (door_only or as_json):
         _serve()
-    elif args == ["stop"]:
+    elif verb == "start" and not (door_only or as_json):
+        raise SystemExit(_start())
+    elif verb == "stop" and not as_json:
         raise SystemExit(0 if _stop(door_only=door_only) else 1)
-    elif args == ["restart"]:
+    elif verb == "restart" and not as_json:
         if not _stop(door_only=door_only):
             raise SystemExit(1)
-        _serve()
-    elif args == ["status"]:
-        _status()
+        raise SystemExit(_start())
+    elif verb == "status" and not door_only:
+        _status(as_json=as_json)
     else:
-        print("usage: iris start | stop [--door-only] | restart [--door-only] | status"
-              "   (models alone: irisd ...)", file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
         raise SystemExit(2)
 
 

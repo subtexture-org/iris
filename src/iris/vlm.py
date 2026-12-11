@@ -1,20 +1,20 @@
 """vlm — relay for Bonsai 2 27B chat completions, served at /percept/vlm on port 1215.
 
-Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the one caption model across the stack
-since 2026-10-08 (goodlux: as good as or better than the Q6_K it replaces, and much
-faster on the Mac). Callers send standard OpenAI chat-completions JSON. Backends, in order:
-  the Mac's own llama.cpp server (iris.vlm_local) and the Salad RTX 3060 nodes on the
-  tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai, group bonsai-a), each request to
-  whichever is least busy for its size (in flight ÷ slots; the Mac wins a tie);
-  Phala only when neither is running and fallback_to_phala is true (another model).
+Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the caption model served here.
+Callers send standard OpenAI chat-completions JSON. Backends, in order:
+  the local llama.cpp server (iris.vlm_local) and the Salad CUDA nodes on the
+  tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai), each request going to
+  whichever is least busy for its size (in flight ÷ slots; local wins a tie);
+  Phala only when neither is running and fallback_to_phala is true.
 
-Iris works like any model API server to its caller (goodlux, 2026-10-08): nothing is
+Iris works like a standard model API server to its caller: nothing is
 refused for being busy, the caller needs no timeout or concurrency tuned to Iris, and
 Iris keeps no line of its own and writes nothing.
   - A Salad node gets at most its slots (max_in_flight, its -np) at a time, so nothing
     ever waits in a queue on a machine Salad can take away. Beyond that, requests go to
     the Mac's server, which queues them in its own memory; it lives beside Iris, and a
-    crash there resets the connection at once, so Iris waits on it without a timeout.
+    crash there resets the connection at once. Iris waits on it up to
+    vlm.local.timeout_s (0 = without limit), then tries the next backend.
   - Iris owns the timer: a Salad call is abandoned the moment its node drops off the
     tailnet (watched_post), and a node's 502/503/504 is retried on the next server, so a
     lost box costs one roster refresh and a re-run, never a hang.
@@ -23,8 +23,8 @@ Iris keeps no line of its own and writes nothing.
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
 2. Nothing is added in either direction. No relay headers, no relay fields: a caller
-   cannot tell from the response that a relay was in the path, because Pan must work
-   with or without one (goodlux, 2026-09-18). Which backend answered is visible on
+   cannot tell from the response that a relay was in the path, so clients work
+   with or without one. Which backend answered is visible on
    /percept/health and in this process's log, never in the answer.
 3. A backend that is not running is skipped silently; a backend that answers is final,
    whatever its status code.
@@ -47,12 +47,12 @@ from . import phala
 from .percept import _auth, _probe, _status, watched_post
 
 _guard = threading.Lock()
+_refresh_lock = threading.Lock()     # held by the one thread re-reading the tailnet
 _healer = Healer("vlm")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 # Calls running on each Salad node. Kept OUT of _nodes on purpose: refresh() rebuilds
 # _nodes over several seconds of probing and swaps it in whole, so a count stored there
-# lost every decrement made during the probe. Two such losses pinned bonsai at 2/2 for
-# 7 hours and sent every caption to the Mac (found by w4r3z, 2026-10-13).
+# would lose every decrement made during the probe and pin the node at full capacity.
 _inflight: dict[str, int] = {}
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across candidates
@@ -93,9 +93,7 @@ def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] 
         r = httpx.post(
             f"{url}/v1/chat/completions", content=body,
             headers={"Content-Type": "application/json"},
-            # No read timeout: the Mac's server queues past its slots, and it cannot vanish
-            # silently — a crash resets the connection at once.
-            timeout=httpx.Timeout(connect=1.0, read=None, write=60.0, pool=5.0),
+            timeout=httpx.Timeout(connect=1.0, read=_local_read_timeout(ls), write=60.0, pool=5.0),
         )
     except httpx.ConnectError:
         _set_local_up(False, "not running")
@@ -111,6 +109,18 @@ def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] 
     return r.status_code, r.content, r.headers.get("content-type", "application/json"), {}
 
 
+def _local_read_timeout(ls: dict) -> float | None:
+    """vlm.local.timeout_s: how long to wait for the local server's answer, counted
+    from the last byte sent, queue time included. 0 or unset = wait without limit.
+    A crash resets the connection at once whatever this is; the limit is for a server
+    that keeps the connection open and never answers."""
+    try:
+        t = float(ls.get("timeout_s") or 0)
+    except (TypeError, ValueError):
+        return None
+    return t if t > 0 else None
+
+
 def _log_answer(backend: str, latency_ms: int) -> None:
     """Provenance lives here, not on the wire."""
     print(f"  iris.vlm: {backend} answered in {latency_ms} ms", file=sys.stderr)
@@ -124,14 +134,31 @@ def _set_local_up(up: bool, why: str) -> None:
 
 
 def refresh(force: bool = False) -> None:
-    global _nodes, _nodes_at
+    """Re-read the tailnet and re-probe the tag:vlm nodes when the roster is older than
+    refresh_s (or force). One refresh at a time: other callers use the roster as it
+    stands; only a forced refresh waits for its turn (same rule as percept.refresh)."""
     s = spec()
     if s is None:
         return
+    if not force and not _stale(s):
+        return
+    if not _refresh_lock.acquire(blocking=force):
+        return
+    try:
+        if force or _stale(s):
+            _refresh(s)
+    finally:
+        _refresh_lock.release()
+
+
+def _stale(s: dict) -> bool:
     with _guard:
         age = time.time() - _nodes_at
-    if not force and age < float(s.get("refresh_s", 15) or 15):
-        return
+    return age >= float(s.get("refresh_s", 15) or 15)
+
+
+def _refresh(s: dict) -> None:
+    global _nodes, _nodes_at
     tag = str(s.get("tag") or "tag:vlm")
     port = int(s.get("port", 8000) or 8000)
     try:
@@ -173,7 +200,7 @@ def snapshot() -> dict:
 
 def _node_alive(name: str) -> bool:
     """Still online on the tailnet; a missed health check does not abandon a call in
-    flight (same rule as percept._url_alive, goodlux, 2026-10-14)."""
+    flight (same rule as percept._url_alive)."""
     refresh()
     with _guard:
         return bool(_nodes.get(name, {}).get("online"))
@@ -224,7 +251,8 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
         if url is None:
             answered = _try_local(ls, body)
         else:
-            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
+            answered = _try_nodes([(name, url)], body, _auth(s, "vlm"), float(s.get("timeout_s", 300) or 300),
+                                  slots=slots)
         if answered is not None:
             return answered
 
@@ -232,7 +260,7 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
     # busy Salad node rather than refuse. Only reached when the Mac is down.
     if s is not None:
         for _, name, url in _candidate_nodes(None):
-            answered = _try_nodes([(name, url)], body, _auth(s), float(s.get("timeout_s", 300) or 300))
+            answered = _try_nodes([(name, url)], body, _auth(s, "vlm"), float(s.get("timeout_s", 300) or 300))
             if answered is not None:
                 return answered
 
@@ -246,12 +274,26 @@ def forward(body: bytes) -> tuple[int, bytes, str, dict[str, str]]:
                               "Salad tag:vlm node are down) and the Phala fallback is off")
 
 
-def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: float
-               ) -> tuple[int, bytes, str, dict[str, str]] | None:
-    """Each candidate in turn until one answers; None when none did."""
+def _reserve(name: str, slots: int | None) -> bool:
+    """Take one slot on a node, or say it is full. The check and the increment happen
+    under one lock, so concurrent callers can never put more than `slots` calls on a
+    node. slots None = no limit (the queue-on-Salad step, used only when the local
+    server is down)."""
+    with _guard:
+        n = _inflight.get(name, 0)
+        if slots is not None and n >= slots:
+            return False
+        _inflight[name] = n + 1
+        return True
+
+
+def _try_nodes(candidates: list[tuple[str, str]], body: bytes, auth, timeout: float,
+               slots: int | None = None) -> tuple[int, bytes, str, dict[str, str]] | None:
+    """Each candidate in turn until one answers; None when none did. A candidate whose
+    slots were taken by another caller since it was listed is skipped, not waited on."""
     for name, url in candidates:
-        with _guard:
-            _inflight[name] = _inflight.get(name, 0) + 1
+        if not _reserve(name, slots):
+            continue
         t0 = time.time()
         try:
             r = watched_post(

@@ -13,13 +13,13 @@ over HTTP (FastAPI) so any agent can perceive without running a full application
     eye.move(text, frames)  -> {npz, frames_dir, n_frames, seconds}
     eye.see_pose(png)       -> {skeleton_png_b64, keypoints?}
     eye.generate_text(prompt) -> text
-
-Extracted from CoPIA's copia.iris.Iris (Day 66). The CoPIA "art director" half
-(conversation→Scene, copia: EXIF writing) stays in CoPIA as a consumer of this eye.
 """
 from __future__ import annotations
 
-from .eye import Eye
+# The one place the version is written. pyproject.toml reads it from this file
+# (tool.hatch.version) and both FastAPI apps import it.
+__version__ = "0.3.0"
 
-__all__ = ["Eye"]
-__version__ = "0.1.0"
+from .eye import Eye  # noqa: E402
+
+__all__ = ["Eye", "__version__"]

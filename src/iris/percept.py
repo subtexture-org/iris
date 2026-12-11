@@ -8,11 +8,9 @@ A node serves /segment, /embed, /pose and /depth on a cheap CUDA card. The door'
 `forward` is the one a caller reaches: the request's bytes go to the node exactly as
 they arrived and the node's bytes come back exactly as they were sent, status included.
 Nothing is parsed, defaulted or renamed in either direction, so a caller talks to the
-node's own API whether or not this door is in the path (goodlux, 2026-09-18).
+node's own API whether or not this door is in the path.
 
-`call` builds a multipart body from parts and returns parsed JSON; it is for callers
-INSIDE this process, never for a route. The node's answer comes back unchanged. Nothing
-is refused for being busy: a gaze goes to the node with the shortest queue for its model
+Nothing is refused for being busy: a gaze goes to the node with the shortest queue for its model
 and waits there. None means no node could take it — none ready, or every ready node
 failed — and the door answers 503 backend_down. There is
 no fallback to the Mac: the local routes never use these nodes, and these routes never
@@ -29,7 +27,7 @@ Config (iris.yml):
       tag: "tag:percept"
       port: 8000
       bin: "/opt/homebrew/bin/tailscale"
-      api_auth: "user:pass"          # == PERCEPT_API_AUTH on the Salad group
+      api_auth_file: percept-api-auth  # holds user:pass, the node group's PERCEPT_API_AUTH
       timeout_s: 300                 # backstop only; a lost node is caught by its health check
       refresh_s: 20                  # how stale the node list may be
 """
@@ -43,10 +41,11 @@ import time
 
 import httpx
 
-from . import config
+from . import config, paths, secrets
 from .salad_heal import Healer
 
 _guard = threading.Lock()
+_refresh_lock = threading.Lock()     # held by the one thread re-reading the tailnet
 _healer = Healer("percept")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 _nodes_at = 0.0
@@ -127,14 +126,32 @@ def refresh(force: bool = False) -> None:
     """Re-read the tailnet and re-probe every tagged node, if the list is older than
     refresh_s (or force). Failures keep the last good list — a flaky `tailscale
     status` must not empty the pool mid-flight; staleness past 3 min does."""
-    global _nodes, _nodes_at
     s = spec()
     if s is None:
         return
+    if not force and not _stale(s):
+        return
+    # One refresh at a time. A refresh runs `tailscale status` and probes every node,
+    # which takes seconds; every request thread and every in-flight call's liveness
+    # poll arrives here while it runs. They use the list as it stands. Only a forced
+    # refresh waits for its turn.
+    if not _refresh_lock.acquire(blocking=force):
+        return
+    try:
+        if force or _stale(s):                    # another thread may have just finished one
+            _refresh(s)
+    finally:
+        _refresh_lock.release()
+
+
+def _stale(s: dict) -> bool:
     with _guard:
         age = time.time() - _nodes_at
-    if not force and age < float(s.get("refresh_s", 20) or 20):
-        return
+    return age >= float(s.get("refresh_s", 20) or 20)
+
+
+def _refresh(s: dict) -> None:
+    global _nodes, _nodes_at
     try:
         found = parse_peers(_status(s), tag=str(s.get("tag") or "tag:percept"),
                             port=int(s.get("port", 8000) or 8000))
@@ -166,7 +183,7 @@ class NodeLost(httpx.TransportError):
 def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
     """httpx.post, abandoned the moment `alive()` turns False.
 
-    Iris owns the timer, not the caller (goodlux, 2026-10-08): a Salad host can vanish
+    Iris owns the timer, not the caller: a Salad host can vanish
     without a TCP reset, and a plain post would then sit until its read timeout. The
     post runs on a worker thread; this thread polls `alive()` (the roster, refreshed on
     its own cadence) every poll_s and raises NodeLost when the node is gone, so the
@@ -195,9 +212,9 @@ def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
 
 def _url_alive(url: str) -> bool:
     """Is the node a call is waiting on still there? Online on the tailnet is the test,
-    not a passing /healthz (goodlux, 2026-10-14): a busy node can miss its health check
-    while it works on this very call, and abandoning the call then threw the work away
-    and sent Pan a 503. A failed health check only keeps new calls off the node."""
+    not a passing /healthz: a busy node can miss its health check while it works on
+    this very call, and abandoning the call would throw that work away. A failed health
+    check only keeps new calls off the node."""
     refresh()
     with _guard:
         return any(p["url"] == url and p["online"] for p in _nodes.values())
@@ -211,9 +228,9 @@ def ready_urls() -> list[str]:
 
 def online_urls() -> list[str]:
     """Nodes online on the tailnet whose last health check failed. Tried after the ready
-    ones, never refused outright (goodlux, 2026-10-18): the Mac's upload link is full
-    with Pan's images, so a 2-3 s health check to a working node times out in waves,
-    and refusing then sent Pan 503s for nodes that were up. The call itself finds out."""
+    ones, never refused outright: when the upload link is saturated with images, a 2-3 s
+    health check to a working node can time out in waves while the node itself is up.
+    The call itself finds out."""
     refresh()
     with _guard:
         return [p["url"] for p in _nodes.values() if p["online"] and not p["ready"]]
@@ -241,11 +258,10 @@ _MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose", "depth": "dep
 
 def _least_loaded(urls: list[str], gaze: str) -> list[str]:
     """Every answering candidate, shortest queue for this gaze's model first (ties keep
-    round-robin order). Nothing is left out for being busy (goodlux, 2026-10-08): the
-    node queues the gaze on its own model lock and runs it when the model frees, so the
-    caller only ever waits. A node whose /healthz does not answer in 2 s, or reports no
-    queue, sorts last; it is still tried (2026-10-18: the check times out on a full
-    upload link while the node is fine)."""
+    round-robin order). Nothing is left out for being busy: the node queues the gaze on
+    its own model lock and runs it when the model frees, so the caller only ever waits.
+    A node whose /healthz does not answer in 2 s, or reports no queue, sorts last and
+    is still tried (a check can time out on a full upload link while the node is fine)."""
     model = _MODEL_FOR.get(gaze, gaze)
     scored: list[tuple[int, int, str]] = []
     for i, url in enumerate(urls):
@@ -267,8 +283,20 @@ def _least_loaded(urls: list[str], gaze: str) -> list[str]:
     return [u for _, _, u in scored]
 
 
-def _auth(s: dict) -> tuple[str, str] | None:
-    raw = str(s.get("api_auth") or "").strip()
+def _auth(s: dict, roster: str = "percept") -> tuple[str, str] | None:
+    """The user:pass the nodes of one roster ("percept" or "vlm") expect, as a pair.
+
+    Read from the file <roster>.api_auth_file (default <config>/secrets/<roster>-api-auth),
+    then $PERCEPT_API_AUTH / $VLM_API_AUTH, then the older inline `api_auth` key in the
+    config file, which still works and prints one line asking for it to be moved."""
+    raw = secrets.read(s.get("api_auth_file"), default_name=f"{roster}-api-auth",
+                       env=f"{roster.upper()}_API_AUTH", what=f"the {roster} node password")
+    if not raw:
+        raw = str(s.get("api_auth") or "").strip()
+        if raw:
+            secrets._say_once(f"inline:{roster}",
+                              f"{roster}.api_auth is written in the config file; put the user:pass "
+                              f"in {paths.secret_file(roster + '-api-auth')} (mode 600) instead")
     if not raw or ":" not in raw:
         return None
     u, p = raw.split(":", 1)
@@ -281,8 +309,7 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
 
     The caller's whole request body (multipart, JSON, whatever the node's API takes) is
     relayed with its own content-type; the node's status, body and content-type come
-    back untouched. Node selection is the same as `call`: round-robin start, least
-    loaded; a node that cannot be reached, drops out mid-call, or answers 502/503/504 is
+    back untouched. Node selection: round-robin start, least loaded; a node that cannot be reached, drops out mid-call, or answers 502/503/504 is
     marked down and the next is tried. A 4xx or a 500 is the node's answer about this
     image, returned as-is rather than replayed against the rest of the pool. None means
     no node could take it."""
@@ -319,55 +346,3 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
         return r.status_code, r.content, r.headers.get("content-type", "application/json")
     return None
 
-
-def call(gaze: str, *, image: bytes | None = None, filename: str = "image.png",
-         data: dict | None = None) -> dict | None:
-    """One gaze, on the first ready node that answers. Tries each candidate once,
-    starting round-robin so two callers do not pile onto the same card. A node that
-    cannot be reached, or says 5xx, is marked down until the next refresh. A 4xx is
-    the request's fault, not the node's: the first one ends the attempt. Returns
-    None when no node could."""
-    global _rr
-    s = spec()
-    if s is None:
-        return None
-    urls = ready_urls()
-    if not urls:
-        return None
-    with _guard:
-        start = _rr % len(urls)
-        _rr += 1
-    order = urls[start:] + urls[:start]
-    # Ask each candidate how deep its queue is for THIS model (one 2 s GET) and send
-    # to the shortest; a busy node queues the gaze rather than refusing it.
-    order = _least_loaded(order, gaze)
-    if not order:
-        return None
-    timeout = float(s.get("timeout_s", 300) or 300)
-    auth = _auth(s)
-    files = {"image": (filename, image, "application/octet-stream")} if image is not None else None
-    for url in order:
-        try:
-            r = httpx.post(f"{url}/{gaze}", data=data or {}, files=files, auth=auth,
-                           timeout=httpx.Timeout(connect=10.0, read=timeout, write=120.0, pool=5.0))
-        except httpx.HTTPError as e:
-            _mark_down(url, f"{gaze}: {type(e).__name__}")
-            print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next",
-                  file=sys.stderr)
-            continue
-        if r.status_code == 200:
-            try:
-                return r.json()
-            except ValueError:
-                _mark_down(url, f"{gaze}: non-JSON 200")
-                continue
-        if r.status_code >= 500:
-            _mark_down(url, f"{gaze}: HTTP {r.status_code}")
-            print(f"  iris.percept: {url} {gaze} → HTTP {r.status_code}; trying next",
-                  file=sys.stderr)
-            continue
-        # 4xx: our request was wrong for every node; do not burn the rest of the pool
-        print(f"  iris.percept: {url} {gaze} → HTTP {r.status_code} {r.text[:120]}",
-              file=sys.stderr)
-        return None
-    return None

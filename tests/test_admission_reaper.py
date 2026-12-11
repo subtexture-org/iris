@@ -1,6 +1,5 @@
-"""The admission-slot reaper (neoforge_proxy, 2026-09-04): a slot whose Arke call
-never returned must not refuse renders forever. 47 minutes of reason=admission with
-an idle fleet is the bug this guards."""
+"""The admission-slot reaper (neoforge_proxy): a slot whose upstream call never
+returned must not refuse renders forever."""
 import threading
 
 import pytest

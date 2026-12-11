@@ -3,7 +3,7 @@
     POST /embed     image=<file> [patches=true]  → {"vector":[2560], "dim", "model", ...}
     GET  /healthz                                → 200 once the model is loaded, 503 before
 
-The standard (goodlux, 2026-11-25, recipe by tr1pl3x for Punctum). It is fixed: every
+The standard is fixed: every
 machine that makes these vectors runs exactly this code with these constants. If any of
 them changes, the `model` string must change too, because old and new vectors would no
 longer be comparable.
@@ -30,23 +30,23 @@ Model: onnx-community/dinov3-vith16plus-pretrain-lvd1689m-ONNX, fp32 (`onnx/mode
 fp32 on the CPU everywhere, so the vector is the same on every machine. Licence: Meta's
 DINOv3 License (commercial use allowed; military, weapons and espionage uses banned).
 
-Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md):
+Errors:
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 
 Two ways to run the same model (DINO_BACKEND):
-    onnx-cpu   (default) ONNX Runtime on the main processor. katoptron, about 7 s a picture.
+    onnx-cpu   (default) ONNX Runtime on the main processor, about 7 s a picture on a desktop CPU.
     torch-mps  PyTorch on the Apple graphics chip, from the weights copied out of the ONNX
-               file by to_torch.py. Measured 2026-11-25 on 4 picture shapes against
-               katoptron's vectors: fp32 cosine 1.0000000 (largest difference 5e-7), about
+               file by to_torch.py. Measured on 4 picture shapes against the
+               onnx-cpu vectors: fp32 cosine 1.0000000 (largest difference 5e-7), about
                1 s a picture; DINO_DTYPE=fp16 cosine 0.999998 (largest difference 3e-4),
-               about 0.5 s. goodlux ruled fp16 fine for the back-fill (2026-11-25), under
-               the same model string; `precision` records which ran.
+               about 0.5 s. fp16 is accepted under the same model string;
+               `precision` records which ran.
 
-Runs on katoptron (steady state) and on chora, the M2 Ultra (only for the one-time
-back-fill, then stopped). From deploy/dino:
-    katoptron:  DINO_PROVIDER=katoptron .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
-    chora:      DINO_BACKEND=torch-mps DINO_DTYPE=fp16 .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+DINO_PROVIDER names the machine in every answer's `provider` field (default: this
+machine's short host name). From deploy/dino:
+    CPU:            .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+    Apple silicon:  DINO_BACKEND=torch-mps DINO_DTYPE=fp16 .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
 """
 from __future__ import annotations
 

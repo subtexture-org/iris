@@ -1,8 +1,7 @@
 # CI for iris.
 #
-# `uv sync` cannot work here and never will: the package depends on MLX, which exists
-# only on Apple silicon, and on a SAM3 checkout that lives at an absolute path on one
-# Mac. A Linux runner resolves neither. The first run proved it, in 14 seconds.
+# `uv sync` cannot work on Linux: the package depends on MLX, which exists only on Apple
+# silicon, and the optional SAM3 extra is not on PyPI.
 #
 # What CI can do is cover the part that is platform-independent and is where the bugs
 # have actually been: the HTTP front, the relays to the Salad nodes and to Phala, and
@@ -10,9 +9,9 @@
 # fine without it. The install list below is the service subset of pyproject's
 # dependencies — keep the two in step when either changes.
 #
-# IRIS_CONFIG points at an empty override so the suite reads src/iris/iris.default.yml
-# and nothing else. Without it the tests would read whatever iris.yml the machine
-# happens to have, which is how two of them became assertions about a developer's Mac.
+# The suite isolates itself (tests/conftest.py): an empty config file, a throwaway HOME
+# and state directory, and no sockets except loopback test servers. CI therefore runs
+# the same command as a developer, `python -m pytest`, with nothing set by hand.
 name: CI
 
 on:
@@ -41,13 +40,10 @@ jobs:
         run: |
           uv venv
           uv pip install "fastapi>=0.136,<0.138" "httpx>=0.28,<0.29" \
-                         pyyaml python-multipart pillow pytest
+                         pyyaml python-multipart pillow "cryptography>=42" "uvicorn>=0.34" pytest
 
       - name: Byte-compile source
         run: uv run --no-project python -m compileall -q src/
 
       - name: Run tests
-        run: |
-          echo "{}" > "${RUNNER_TEMP}/iris-empty.yml"
-          IRIS_CONFIG="${RUNNER_TEMP}/iris-empty.yml" PYTHONPATH=src \
-            uv run --no-project python -m pytest -q tests
+        run: uv run --no-project python -m pytest -q

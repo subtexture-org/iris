@@ -2,9 +2,8 @@
 
 Salad hands out home machines, and some of them never work: the tailnet path stays on
 a relay that cannot carry an image upload, or the node misses most of its health
-checks for as long as it lives. Salad does not notice either one; the group just runs
-at half strength until a human presses Reallocate (goodlux, 2026-10-20: do that from
-Iris, no separate watcher). The roster refresh in percept.py and vlm.py already looks
+checks for as long as it lives. Salad does not notice either one; without reallocation
+the group runs at half strength. The roster refresh in percept.py and vlm.py already looks
 at every node every few seconds, so it feeds this module what it saw, and this module
 asks Salad for a different machine when a node stays bad.
 
@@ -19,11 +18,12 @@ the group.
 
 Config, per roster in iris.yml (absent = off):
     salad: {org: <salad-org>, project: <salad-project>, group: <container-group>,
-            api_key_file: <path to the Salad API key>}
+            api_key_file: <file holding the Salad API key>}
+The key file is a name inside <config>/secrets/ (default salad-api-key) or a full path;
+$SALAD_API_KEY is used when there is no file.
 """
 from __future__ import annotations
 
-import os
 import re
 import sys
 import threading
@@ -31,6 +31,8 @@ import time
 from collections import deque
 
 import httpx
+
+from . import secrets
 
 WINDOW_S = 15 * 60
 BAD_SHARE = 0.8
@@ -97,7 +99,13 @@ class Healer:
             return
         machine = m.group(0)
         try:
-            key = open(os.path.expanduser(str(salad["api_key_file"]))).read().strip()
+            key = secrets.read(salad.get("api_key_file"), default_name="salad-api-key",
+                               env="SALAD_API_KEY", what="the Salad API key")
+            if not key:
+                print(f"  iris.salad: {self.label} {name} is bad ({why}) but there is no Salad API "
+                      f"key at " + secrets.where(salad.get("api_key_file"), default_name="salad-api-key",
+                                                 env="SALAD_API_KEY"), file=sys.stderr)
+                return
             base = _API.format(org=salad["org"], project=salad["project"], group=salad["group"])
             h = {"Salad-Api-Key": key}
             r = httpx.get(f"{base}/instances", headers=h, timeout=60)

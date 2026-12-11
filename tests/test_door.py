@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 def _door(monkeypatch, port: int):
     """A door whose irisd is a port nobody listens on — the 'irisd down' case."""
-    monkeypatch.setenv("IRIS_CONFIG", "")
     from iris import config, door
     config.reload()
     monkeypatch.setattr(door, "_mlx_port", lambda: port)
@@ -29,7 +28,7 @@ def test_door_serves_the_render_lane_itself(monkeypatch):
         assert expected in paths, f"door must serve {expected} itself"
     # and the gazes are NOT explicit routes here — they ride the catch-all forward.
     # (The Salad perception nodes have their OWN routes, /percept/* — tests/test_percept.py.)
-    for gaze in ("/see", "/see_embed", "/embed", "/segment", "/see_pose", "/generate_text", "/run"):
+    for gaze in ("/see", "/see_embed", "/embed", "/segment", "/see_pose", "/generate_text"):
         assert gaze not in paths, f"{gaze} must be forwarded, not served, by the door"
     assert "/{path:path}" in paths
 
@@ -135,23 +134,23 @@ def test_door_only_stop_leaves_irisd_and_arke(monkeypatch):
     """`iris stop --door-only` must touch ONE port: the door's."""
     door = _door(monkeypatch, 1)
     stopped = []
-    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append(label) or True)
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append(label) or True)
     assert door._stop(door_only=True) is True
     assert stopped == ["iris"]
 
 
 def test_full_stop_waits_on_arke_port(monkeypatch):
-    """The 2026-09-03 outage: a full stop must gate on Arke's PORT, not just signal it."""
+    """A full stop must gate on Arke's port, not just signal it."""
     door = _door(monkeypatch, 1)
     stopped = []
-    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain: stopped.append(label) or True)
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append(label) or True)
     monkeypatch.setattr(door._mlx, "_managed_arke", lambda: ("http://127.0.0.1:1216", 1216))
     assert door._stop() is True
     assert stopped[0] == "iris" and stopped[-1] == "arke"
 
 
 def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
-    """Arke's word and scope must arrive at Horae untouched (2026-09-03 contract)."""
+    """The render gateway's reason and scope must arrive at the caller untouched."""
     from iris.eye import RenderUnavailableError
     from iris import server
     import asyncio
@@ -166,7 +165,7 @@ def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
 
 
 def test_alarm_shouts_on_two_misses_repeats_every_minute_and_says_back():
-    """Failures are loud, not healed (2026-09-05). The alarm never restarts anything;
+    """Failures are loud, not healed. The alarm never restarts anything;
     it crosses the strike line, shouts, repeats while down, and says when it is back."""
     from iris.door import _Alarm
     a = _Alarm(strikes=2, repeat_s=60)
@@ -248,8 +247,8 @@ def test_apple_vision_routes_relay_verbatim(monkeypatch):
 
 def test_gliner_route_bounces_when_disabled(monkeypatch):
     """gliner disabled: /gliner2-decide answers the 503 contract instead of reaching for
-    a server that is not there. Settings are pinned here, because the local iris.yml
-    (read even with IRIS_CONFIG empty) may enable it."""
+    a server that is not there. Settings are pinned here so the test does not depend
+    on the shipped default."""
     door = _door(monkeypatch, 1)
     from iris import gliner
     monkeypatch.setattr(gliner, "settings", lambda: {"enabled": False, "host": "127.0.0.1", "port": 1})

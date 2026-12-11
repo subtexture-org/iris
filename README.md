@@ -7,63 +7,78 @@ and get back generic, application-agnostic facts — a caption, an embedding, re
 a skeleton, a pose. Every agent can *perceive* without running a full application;
 the result is yours to file wherever you keep your memory.
 
-Extracted from [CoPIA](https://github.com/shoresinger/copia)'s `Iris` (Day 66, 2026).
-The "art director" half (turning perception into an application's domain objects)
-stays in the consumer; Iris answers the generic question.
-
-## The gazes
+## Routes
 
 | Route | In | Out |
 |---|---|---|
+| `GET  /iris/health`, `/health` | — | `{ok, configuredCapabilities, ready, sidecars, last2h, …}` |
+| `GET  /iris/whoami` | — | `{identity, caller, actor, service, authMode}` |
 | `POST /see` | image | `{caption, <model>Caption, sceneObjects?}` |
+| `POST /see_embed` | image | `{<see fields>, vector:[…2048], dim}` |
+| `POST /vl` | image + prompt | `{text, model}` |
 | `POST /embed` | image \| text | `{vector:[…2048], dim}` |
 | `POST /segment` | image + prompts | `{regions:[{prompt,score,bbox,polygon,…}]}` |
-| `POST /move` | text + frames | `{npz, frames_dir, n_frames, seconds}` |
 | `POST /see_pose` | image | `{skeleton_png_b64, keypoints?}` |
+| `POST /aes` | image | `{score, scale, model}` |
+| `POST /move` | text + frames | `{npz, frames_dir, n_frames, seconds}` |
 | `POST /generate_text` | prompt | `{text}` |
-| `GET  /health` | — | `{ok, config_source, models}` |
-| `POST /percept/{segment,embed,pose,depth}` | as the local route | the Salad perception node's answer, unchanged |
-| `POST /percept/vlm` | an OpenAI-style chat-completions body | Bonsai 2 27B's answer, unchanged (the Mac's own llama-server, overflow to Salad `tag:vlm` nodes) |
-| `GET  /percept/health` | — | the perception node roster and queues, the vlm backends |
+| `POST /compose`, `/compose2` | brief JSON | `{prompt, loras, dims, compose_model}` |
+| `POST /percept/{segment,embed,pose,depth}` | multipart image (+options) | backend answer unchanged (`percept.mode`: `local` or remote `nodes`) |
+| `POST /percept/vlm` | OpenAI chat-completions JSON | caption backend answer unchanged (`vlm.local`, `tag:vlm` nodes, or `phala`) |
+| `POST /percept/vlm-jev` | `{kind,state,question,options?}` | calibrated option probabilities from Bonsai-JEV |
+| `POST /percept/video-embed` | multipart video (+text?) | `{vector:[…2048], dim, frames, …}` |
+| `POST /percept/{aesthetics,ocr,labels,featureprint}` | multipart image (+options) | Apple Vision percepts on macOS 15+ |
+| `POST /percept/{face,dino}` | multipart image | face / DINOv3 server answer unchanged |
+| `GET  /percept/health` | — | perception roster, queues, and VLM backend status |
+| `POST /gliner2-decide`, `/gliner2-extract` | JSON `{texts, tasks\|schemas, …}` | GLiNER2.5 classification / span & relation extraction |
+| `POST /render`, `/upscale` | sdapi JSON | render bundle / upscaled PNG via the render server |
+| `GET\|POST\|PUT\|DELETE /gen`, `/gen/{path}` | upstream body | queued generation relay (video clips) through Arke |
 
-Image routes accept EITHER a multipart `image` upload OR a server-readable
-`image_path` form field.
+Image routes accept a multipart `image` upload (and in permissive auth mode, a
+server-readable `image_path` form field).
 
-## Models (mlx-first, on-device)
+## Models (MLX-first, on-device)
 
 - **see / caption** and **generate_text / compose** — Qwen3.5-9B-MLX-8bit on `tier: max`,
-  Qwen3.5-4B-MLX-8bit on `tier: medium` (one model for both; mlx-vlm / mlx-lm)
-- **embed** — Qwen3-VL-Embedding-2B-8bit (mlx-embeddings, 2048-d, image↔text shared space)
-- **segment** — SAM3 (mlx) — lazy; install `sam3` + `opencv-python` in the deploy env
-- **see_pose** — RTMW whole-body via rtmlib + onnxruntime, on-device, no forge
-- **move** — HY-Motion-1.0-Lite — runs in its OWN torch venv, driven by subprocess
-- The `/percept/*` routes run on Salad CUDA nodes instead (`deploy/salad-percept`,
-  `deploy/salad-vlm`); the local routes never use them and they never use the Mac.
+  Qwen3.5-4B-MLX-8bit on `tier: medium` (mlx-vlm / mlx-lm; loaded at boot unless `models.load_at_boot: false`)
+- **embed** — Qwen3-VL-Embedding-2B-8bit (mlx-embeddings, 2048-d, shared image/text/video space)
+- **segment** — SAM3 (mlx; install `--extra segment`)
+- **see_pose** — RTMW whole-body via rtmlib + onnxruntime (`--extra pose`), on-device CPU by default
+- **aes** — ERNIE-Image-Aes via torch/MPS (`--extra aes`), loaded on demand
+- **move** — HY-Motion-1.0-Lite in its own torch venv (`paths.hy_motion_spike`), driven by subprocess
+- **`/percept/{segment,embed,pose,depth}`** — routed by `percept.mode`: `local` (default; uses `irisd` for segment, embed, pose) or `nodes` (remote CUDA nodes from `deploy/salad-percept`). The two modes never fall back to one another.
 
 ## Run
 
-Two processes since 2026-09-01 — the models are bound to one main thread, so they
-live in their own process and can no longer block a render (see `src/iris/door.py`
-for the measurement that forced this).
+Iris runs as two processes so MLX model work (bound to one main thread in `irisd`)
+never blocks HTTP relays or renders in the door (`iris`):
 
 ```bash
 uv sync
-uv run iris start      # the DOOR on http://127.0.0.1:1215 (IRIS: i1 r2 i1 s5) —
-                       # raises Arke (:1216) and irisd (:1218), serves renders itself,
-                       # forwards every gaze to irisd. `iris stop|restart|status` = the whole rig.
-uv run irisd start     # the MODEL process alone (:1218) — cycle this for a tier change
-                       # without costing a second of render time. Reached only via the door.
+uv run iris daemon start   # detached door on http://127.0.0.1:1215 — starts irisd (:1218),
+                           # enabled sidecars and a managed Arke (:1216); `iris daemon run` stays in foreground.
+                           # `iris daemon stop|restart|status [--json]` (or `iris start|stop|restart|status`).
+uv run irisd start         # the model process alone (:1218) — cycle for a tier change
+                           # without interrupting renders. Reached through the door.
 ```
 
-## Config
+## Config and state
 
-Iris reads its OWN config (never another app's). Lookup order:
-`$IRIS_CONFIG` → `./iris.yml` → `~/.config/iris/iris.yml` →
-the packaged `iris.default.yml`. See that file for the shape.
+The packaged `src/iris/iris.default.yml` is always the base layer. The **first**
+override file found in this order is deep-merged onto it:
 
-## Why
+1. `$IRIS_CONFIG` (`.toml` or `.yml`)
+2. `./iris.yml` in the working directory
+3. `$SUBTEXTURE_CONFIG_DIR/iris/config.toml`
+4. `~/.config/subtexture/iris/config.toml`
+5. `~/.config/iris/config.toml`
+6. `~/.config/iris/iris.yml`
 
-Perception is 1:many — every agent should be able to drop a screenshot into its own
-memory. A generative-design *application* is 1:1. You can't serve the first with
-copies of the second. Iris is the perception substrate; the application is the
-consumer. (See `docs/2026_06_17_IRIS_AND_THE_THREE_ONTOLOGY_STACK.md` in CoPIA.)
+For a minimal remote-only setup that loads no local weights, copy `config.example.toml`
+to `~/.config/subtexture/iris/config.toml` and place API credentials under
+`~/.config/subtexture/secrets/` (mode `0600`).
+
+Logs and pid files live under `<state>/logs/` (`iris.log`, `irisd.log`,
+`iris-<sidecar>.log`) and `<state>/run/`, where `<state>` is `$SUBTEXTURE_STATE_DIR`,
+else `$XDG_STATE_HOME/subtexture`, else `~/.local/state/subtexture`. Memory samples
+live at `<state>/iris/memlog.csv`.

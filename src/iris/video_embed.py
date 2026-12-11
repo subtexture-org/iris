@@ -3,13 +3,13 @@
 Qwen3-VL-Embedding-2B (the MLX 8-bit copy irisd already uses for image and text) run on
 frames pulled out of the video by ffmpeg. The vector lands in the SAME space as every
 image and text vector from /embed and /percept/embed: same model, same system
-instruction, same last-token pooling, same L2 norm. Mac 8-bit and Salad bf16 vectors for
-one image agree at cosine 0.998 (2026-09-05), so all of them share one index,
+instruction, same last-token pooling, same L2 norm. Mac 8-bit and CUDA bf16 vectors for
+one image agree at cosine ~0.998, so all of them share one index,
 `qwen3-vl-embedding-2b`.
 
-A separate process, not part of irisd and not the Salad perception nodes (goodlux,
-2026-11-13): only videos need it, a 200 MB clip should not cross the internet to be
-embedded, and the Salad image stays as it is. The door relays POST /percept/video-embed
+A separate process, not part of irisd and not the remote perception nodes: only videos
+need it, a large clip need not cross the network to be embedded, and the remote
+perception image stays small. The door relays POST /percept/video-embed
 here verbatim.
 
     .venv/bin/python -m iris.video_embed     # POST /embed on video_embed.url (1223)
@@ -29,12 +29,11 @@ the prompt ("<3.5 seconds>"), as the model was trained.
 mlx_embeddings 0.1.0 refuses video ("not supported by the custom MLX processor"), and
 mlx_vlm's position code treats a video as ONE block of tokens where Qwen3-VL's own code
 splits it per frame (the timestamps sit between frames). So this module brings the
-transformers video processor and passes the grid one frame per row. Checked against the
-bf16 PyTorch model on the same frames; see docs/2026_11_13_VIDEO_EMBED.md for the cosine.
+transformers video processor and passes the grid one frame per row, matching the
+bf16 PyTorch model on the same frames.
 
-Errors follow Pan's perception contract: 422 when the video cannot be decoded (the
-caller stops asking), 500 when the model fails on a readable video (ask again later),
-503 while the model loads.
+Errors: 422 when the video cannot be decoded (the caller stops asking), 500 when the
+model fails on a readable video (ask again later), 503 while the model loads.
 """
 from __future__ import annotations
 

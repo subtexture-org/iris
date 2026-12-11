@@ -6,8 +6,7 @@
     POST /depth     image=<file>                                            → {"depth_png_b64","min","max","width","height"}
     GET  /healthz                                                           → 200 once all four are hot, 503 before
 
-Errors (Pan's perception contract, pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md, since
-2026-10-08): 422 when the image cannot be decoded (the caller stops asking), 500 when a
+Errors: 422 when the image cannot be decoded (the caller stops asking), 500 when a
 model fails on a readable image (ask again later), 503 while the models load. A 200 is
 always a real answer: never an empty body standing in for a failure.
 
@@ -24,10 +23,8 @@ because rtmlib wants a path and SAM3 wants a PIL image; both read it once.
 
 The embed path is a transliteration of mlx_embeddings' qwen3_vl (the model the Mac
 runs): same system instruction, same chat-template call with add_generation_prompt,
-same last-non-padding-token pooling, same L2 normalization. The Pool's vectors all
-come from the Mac's 8-bit copy of this model; a node that computed the vector any
-other way would put its Moments in a different space. Verified against the Mac on
-2026-09-04 — see deploy/salad-percept/RUNBOOK.md for the cosine.
+same last-non-padding-token pooling, same L2 normalization, so vectors from this node
+and from the 8-bit MLX model share one embedding space (see deploy/salad-percept/RUNBOOK.md).
 """
 from __future__ import annotations
 
@@ -69,9 +66,8 @@ _PROVENANCE = {
 }
 EMBED_INSTRUCTION = "Represent the user's input."
 # The model's own documented limit (Qwen/Qwen3-VL-Embedding-2B: "Context Length: 32k").
-# This was 8192 from the first build on 2026-09-05 — a number nobody chose on evidence,
-# a quarter of what the model takes, and it truncated silently so a long text came back
-# as a vector for its first quarter with nothing said (goodlux caught it, 2026-09-20).
+# This was once 8192, a quarter of what the model takes, and it truncated silently so a long text came back
+# as a vector for its first quarter with nothing said.
 # Anything longer than this is still cut, so the server now says so in its answer.
 EMBED_MAX_LENGTH = int(os.environ.get("EMBED_MAX_LENGTH", "32768"))
 # mlx_embeddings.models.qwen3_vl.processor: IMAGE_FACTOR = 32; these ride the image
@@ -111,9 +107,8 @@ def _load_sam3():
     ckpt = os.environ.get("SAM3_CHECKPOINT", "/app/models/sam3/sam3.pt")
     _log(f"loading SAM3 image model from {ckpt}")
     with torch.inference_mode():
-        # fp32 weights as shipped, bf16 only via autocast at call time. v1.2 cast the
-        # whole model to bf16 to save 1.7 GB and SAM3 returned ZERO regions at every
-        # confidence (2026-09-05) — some head does not survive the cast. Reverted (v1.3).
+        # fp32 weights as shipped, bf16 only via autocast at call time: casting the
+        # whole model to bf16 causes SAM3 to return zero regions at every confidence.
         _models["sam3"] = build_sam3_image_model(checkpoint_path=ckpt, load_from_HF=False)
     _ready["sam3"] = True
     _vram("sam3")
@@ -272,23 +267,21 @@ def _locked(name: str, fn, *a):
 
 
 async def _work(name: str, fn, *a):
-    """Wait for the model and run it on a worker thread, never on the web loop. On the
-    loop (v1.9 and before) one gaze froze the whole server for its full run, so
-    /healthz went unanswered under load and Iris saw a busy node as a dead one
-    (2026-10-14)."""
+    """Wait for the model and run it on a worker thread, never on the web loop: running
+    on the loop would block /healthz for the duration of a gaze and make a busy node
+    appear dead."""
     return await run_in_threadpool(_locked, name, fn, *a)
 
 
 def _unreadable(gaze: str, e: Exception):
-    """The image itself cannot be decoded: 422, and the caller stops asking (Pan's
-    perception contract, pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md)."""
+    """The image itself cannot be decoded: 422, and the caller stops asking."""
     _log(f"{gaze}: image unreadable ({type(e).__name__}: {str(e)[:160]})")
     return HTTPException(422, f"{gaze}: image could not be decoded ({type(e).__name__})")
 
 
 def _failed(gaze: str, e: Exception):
     """The model failed on a readable image: 500, and the caller asks again later. Never
-    a 200 that looks like 'found nothing' (it used to be, until 2026-10-08)."""
+    a 200 that looks like 'found nothing'."""
     _log(f"{gaze}: failed ({type(e).__name__}: {str(e)[:160]})")
     return HTTPException(500, f"{gaze}: model failed ({type(e).__name__})")
 
@@ -366,8 +359,8 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
     from sam3.model.sam3_image_processor import Sam3Processor
     regions: list = []
     # bf16 autocast, as in Meta's own example: the checkpoint's heads are bf16 and the
-    # image tower's inputs arrive fp32 — without autocast set_image dies on
-    # "mat1 and mat2 must have the same dtype" (found on the build pod, 2026-09-04).
+    # image tower's inputs arrive fp32 — without autocast set_image fails with
+    # "mat1 and mat2 must have the same dtype".
     autocast = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     try:
         image = Image.open(str(path)).convert("RGB")

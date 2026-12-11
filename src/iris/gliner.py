@@ -2,15 +2,14 @@
 
 fastino/GLiNER2.5-Decide (340M parameters, Apache 2.0, English): labels are passed at
 call time, may carry descriptions, and an ordinal scale scores in the same call. One
-forward pass per text, no generated tokens. Added 2026-11-24 at goodlux's ask, for
-ravel's prompt tagging.
+forward pass per text, no generated tokens.
 
 A separate process, not part of irisd: it is PyTorch on the CPU, so it never waits on
 irisd's MLX thread or on the Bonsai caption server, and it leaves the Apple GPU to
 Bonsai. The door relays POST /gliner2-decide here verbatim.
 
 A second model, fastino/gliner2.5-base-v1 (gliner.extract_model), extracts entity spans
-and subject-relation-object triples for ravel, at goodlux's ask. The door relays POST
+and subject-relation-object triples. The door relays POST
 /gliner2-extract here verbatim. It calls `batch_extract_long`, which splits a text into
 overlapping word chunks (chunk_size, chunk_overlap) and returns character offsets into
 the whole text; plain `batch_extract` reads only the first ~384 subword tokens.

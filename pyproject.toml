@@ -4,17 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "iris"
-version = "0.1.0"
-description = "Iris — an opinionated, on-device, MLX-first perception service for Apple Silicon. Words→image, image→words, image→vector, image→regions, text→motion, image→pose. The seeing eye as a standalone service: every agent can drop a screenshot/PDF and get back generic facts + an embedding, without running a full application. Extracted from CoPIA's Iris (Day 66)."
+dynamic = ["version"]
+description = "Iris: an on-device, MLX-first perception service for Apple Silicon, with relays to remote perception and generation servers. One HTTP door for captions, embeddings, regions, pose and renders."
 readme = "README.md"
 requires-python = ">=3.13"
-license = { text = "MIT" }
-authors = [{ name = "Selkie Shoresinger (lUX)" }, { name = "Rob Kunkle" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "The Subtexture authors" }]
 keywords = ["mlx", "apple-silicon", "vision", "perception", "embeddings", "on-device", "qwen3-vl", "sam3"]
 
-# The ENGINE subset of CoPIA's deps — pinned to the exact known-good versions the
-# running Iris uses (copia/pyproject.toml, Day 38 freeze). Nothing copia-app-specific
-# (no pyoxigraph, no fastembed text-door, no playwright) — Iris is perception only.
+# Pinned to versions known to work together.
 dependencies = [
     # --- the eye (vision + ML) ---
     "mlx-vlm==0.6.1",          # see/watch — Qwen3-VL via mlx (invoked as `mlx_vlm.generate`)
@@ -25,9 +24,10 @@ dependencies = [
     "pillow==12.2.0",          # image open/convert (segment, I/O)
     # --- the service ---
     # fastapi>=0.136 wants starlette>=1.x, which is what mlx-vlm 0.6.1 ALSO requires
-    # (verified against copia's running venv: starlette 1.2.1 + fastapi 0.136.3
-    # coexist with mlx-vlm 0.6.1). An older fastapi pins starlette<0.51 → conflict.
+    # (starlette 1.2.1 + fastapi 0.136.3 coexist with mlx-vlm 0.6.1). An older fastapi
+    # pins starlette<0.51 → conflict.
     "fastapi>=0.136,<0.138",   # the HTTP front
+    "cryptography>=42",        # Ed25519 for the Subtexture token check (subtexture_auth.py)
     "uvicorn>=0.34",           # ASGI server
     "python-multipart==0.0.20",# multipart/form-data (image uploads)
     "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
@@ -42,10 +42,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# segment = SAM3 (mlx). mlx-sam3 is a LOCAL path dep (see tool.uv.sources) — NOT on PyPI.
+# segment = SAM3 (mlx). mlx-sam3 is a local path dep (see tool.uv.sources) — not on PyPI.
 # Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
-# (2026-07-16: sam3 was manually pip-installed → dropped on every uv sync → /segment
-# broke silently after a rename resync. Now tracked so it survives.)
 segment = [
     "mlx-sam3",
     "opencv-python==4.13.0.92",  # SAM3 polygon extraction
@@ -66,6 +64,15 @@ gliner = [
     "gliner2[local]==2.2.0",
 ]
 
+# `uv sync` installs the dev group by default, so `uv run pytest` works from a clean
+# clone. tests/conftest.py isolates config, state and the network for every test.
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]
 mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
@@ -73,6 +80,11 @@ mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
 [project.scripts]
 iris  = "iris.door:main"     # the DOOR (:1215) — the whole rig: raises Arke + irisd, serves renders
 irisd = "iris.server:main"   # the MODEL process (:1218) — MLX, main-thread-bound, reached via the door
+
+# The one place the version is written: src/iris/__init__.py. The door, irisd and the
+# package metadata all read it from there.
+[tool.hatch.version]
+path = "src/iris/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/iris"]

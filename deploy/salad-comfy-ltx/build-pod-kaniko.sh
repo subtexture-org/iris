@@ -6,7 +6,7 @@
 # Usage (the pod's docker-args does the first line BEFORE installing anything):
 #   dpkg-query -W -f='${binary:Package}\n' | sort > /workspace/base-pkgs.txt
 #   apt-get install curl ca-certificates; unpack the context to /workspace/ctx
-#   DOCKERHUB_USER=<u> DOCKERHUB_TOKEN=<t> IMAGE_TAG=goodlux/salad-forge:comfy-ltx-v1.2 \
+#   DOCKERHUB_USER=<u> DOCKERHUB_TOKEN=<t> IMAGE_TAG=<account>/<repo>:<tag> \
 #     ./build-pod-kaniko.sh
 set -euo pipefail
 : "${DOCKERHUB_USER:?}"; : "${DOCKERHUB_TOKEN:?}"; : "${IMAGE_TAG:?}"
@@ -31,10 +31,9 @@ mv /workspace/crane /kaniko/crane 2>/dev/null || true
 # has. The pod installs curl before calling this script (it is how crane gets here),
 # and curl drags in a dozen libraries — krb5, ldap, sasl, nghttp2, psl, ssh — that the
 # Dockerfile's own `apt-get install curl` then finds already present and does not
-# touch, so kaniko records nothing and the image ships without them. Four images went
-# out that way (2026-09-19 and 2026-09-22); the last one purged curl and libcurl by
-# name and still lost libgssapi_krb5. Stop naming packages: put the host back to the
-# base image's package set exactly, from the list taken before anything was installed.
+# touch, so kaniko records nothing and the image ships without them. Purging curl and
+# libcurl by name still leaves transitive libraries behind, so reset the host back to
+# the base image's exact package set from the list recorded before bootstrap.
 if [ "${PURGE_BOOTSTRAP:-1}" = "1" ]; then
   [ -s "$BASE_PKGS" ] || { echo "FATAL: $BASE_PKGS missing — the pod must record the base package list before installing curl"; exit 1; }
   extra=$(comm -13 "$BASE_PKGS" <(dpkg-query -W -f='${binary:Package}\n' | sort))
@@ -72,8 +71,8 @@ echo "verify: exporting the pushed image"
 rm -rf /workspace/img && mkdir -p /workspace/img
 DOCKER_CONFIG=/kaniko/.docker /kaniko/crane export "docker.io/${IMAGE_TAG}" - | tar -x -C /workspace/img
 cp /etc/resolv.conf /workspace/img/etc/resolv.conf
-# torch reads /dev/urandom at import and a bare chroot has no /dev. RunPod pods may not
-# mount (2026-11-08: "permission denied"), so fall back to making the two device nodes.
+# torch reads /dev/urandom at import and a bare chroot has no /dev. Build pods may
+# deny mount, so fall back to creating the two device nodes.
 mount --bind /dev /workspace/img/dev 2>/dev/null \
   || { mknod -m 444 /workspace/img/dev/urandom c 1 9 && mknod -m 666 /workspace/img/dev/null c 1 3; } 2>/dev/null \
   || echo "verify: no /dev inside the chroot — the torch check below will fail; prove the image on a real pod instead"

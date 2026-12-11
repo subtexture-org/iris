@@ -13,30 +13,21 @@ Two entry points:
      CSV row per tick to the memlog file. This is the "over time" baseline.
   2. snapshot() — a one-shot dict (used by the CLI + the /meminfo route) for "right now".
 
-The point (2026-07-03): a baseline to compare against when swapping models/quants
-— so a model change's real GB cost is MEASURED, not guessed from a spec sheet. Pairs
-with the capacity-tier work (auto-pick a roster by RAM) and the small-Qwen A/B (what's
-lost going smaller, at what GB saving).
+Purpose: a baseline to compare against when swapping models or quantizations so a
+model change's real memory cost is measured, not guessed from a spec sheet.
 
 MLX-optional: if mlx.core isn't importable (non-Mac / no MLX), the MLX fields are None
 and only the system view is logged — the logger never crashes the eye.
 
-THE BLIND SPOT THIS MODULE USED TO HAVE (Day 20, 2026-08-20 — read this before
-trusting mlx_active_gb):
-Iris died four times in five days and every one of those deaths was INVISIBLE here.
-The fault was `[metal::malloc] Resource limit (499000) exceeded` — a HARDWARE cap on
-the NUMBER of live Metal buffer objects (mx.device_info()["resource_limit"]), which is
-a COUNT, not bytes. At the moment of death Iris held 15.6GB of a 55.7GB allowance:
-~34GB of headroom, no pressure, nothing wrong on any gauge in this file.
+BUFFER-COUNT EXHAUSTION (why mlx_active_gb alone is not enough):
+Metal enforces a hardware cap on the number of live Metal buffer objects
+(mx.device_info()["resource_limit"]), which is a count, not bytes. mx.get_active_memory()
+counts requested bytes rather than page-aligned Metal allocations, so hundreds of
+thousands of leaked small buffers register near zero GB while approaching the hardware
+buffer-object limit (`[metal::malloc] Resource limit exceeded`).
 
-The reason it was invisible is specific and worth remembering: mx.get_active_memory()
-counts REQUESTED bytes, not the page-aligned Metal allocation. MEASURED: 5,000 live
-4-byte arrays register as 4 bytes each. So ~499,000 leaked small buffers show up as
-approximately ZERO GB. The crashed run's mlx_active_gb drifted +0.19GB across 15 hours
-and looked perfectly healthy right up to the abort.
-
-So: every byte-denominated field below is structurally incapable of seeing a
-buffer-COUNT exhaustion. That is what gpu_regions is for — see _gpu_regions().
+Every byte-denominated field below is therefore unable to detect a buffer-count leak.
+That is what gpu_regions is for — see _gpu_regions().
 """
 from __future__ import annotations
 
@@ -63,7 +54,7 @@ _FIELDS = [
     "sys_free_gb",
     "swap_used_gb",    # the tell — nonzero means the working set exceeded phys RAM
     "hw_total_gb",     # physical RAM (constant; handy for headroom math in the sheet)
-    # --- the buffer-COUNT meter (Day 20) — the only field here that can see the
+    # --- the buffer-COUNT meter — the only field here that can see the
     # resource-limit crash. Bytes-denominated fields above cannot. See module docstring.
     "gpu_regions",     # IOAccelerator VM-region count — the live-Metal-buffer PROXY
     "gpu_regions_gb",  # bytes those regions map (context; the count is the signal)
@@ -114,8 +105,7 @@ def _gpu_regions() -> dict:
     that counts buffers. So we measure from outside, via the VM map.
 
     WHY THIS ONE WORKS: Metal sub-allocates buffers out of IOAccelerator regions, so
-    the region count rises with the buffer count. CALIBRATED (2026-08-20, uniform
-    256-byte buffers, scratchpad/linear.py):
+    the region count rises linearly with the buffer count (uniform 256-byte buffers):
 
         live buffers   IOAccel regions   marginal buffers/region
             15,000            113                132.7
@@ -234,13 +224,13 @@ def snapshot(note: str = "") -> dict:
 
 
 def _logfile() -> Path:
-    """Where the memlog CSV lives. config memlog.path, else next to the eye log."""
+    """Where the memory CSV lives: memlog.path, which defaults to
+    <state>/iris/memlog.csv (config fills the default in; see paths.py)."""
     p = config.get("memlog", "path")
     if p:
         return Path(str(p)).expanduser()
-    # default: the config dir (~/.config/iris). Set memlog.path to relocate (e.g.
-    # ~/.iris/ alongside the runtime log).
-    return Path("~/.config/iris/memlog.csv").expanduser()
+    from . import paths
+    return paths.app_state_dir("iris") / "memlog.csv"
 
 
 def _roll_on_header_change(fp: Path) -> None:
@@ -248,12 +238,10 @@ def _roll_on_header_change(fp: Path) -> None:
     fresh file. Never deletes: the old rows keep their own correct header in a dated
     sidecar, so the historical baseline stays readable.
 
-    WHY (found the hard way, Day 20): DictWriter writes values in _FIELDS order and
-    only writes a header when the file is NEW. Adding the gpu_regions columns meant
-    16-value rows appending under a 13-column header — every row after the upgrade
-    silently misaligned, and gpu_regions read as `note`. Append-safety across restarts
-    was the original design goal here; it holds only while the columns don't change,
-    and nothing enforced that. Now something does."""
+    WHY: DictWriter writes values in _FIELDS order and only writes a header when the
+    file is new. If columns are added, wider rows appended under an older header
+    silently misalign. Rolling on a header mismatch preserves append-safety across
+    column changes."""
     if not fp.exists():
         return
     try:
@@ -299,9 +287,7 @@ def start_sampler(interval_s: int | None = None) -> None:
     if _sampler_started:
         return
     if interval_s is None:
-        # no `or 300` — `interval_s: 0` MEANS disable, and 0 or 300 is 300
-        # (the same falsy-clobber that re-enabled reload_every and cost six
-        # hours of render time on 2026-08-23; see server.py's Eye construction)
+        # no `or 300` — `interval_s: 0` means disable, and `0 or 300` would evaluate to 300
         interval_s = int(config.get("memlog", "interval_s", default=300))
     if interval_s <= 0:                     # 0/negative disables it
         print("  iris.memlog: sampler disabled (interval_s<=0)", file=sys.stderr)
@@ -324,8 +310,7 @@ def start_sampler(interval_s: int | None = None) -> None:
     print(f"  iris.memlog: sampler started (every {interval_s}s → {_logfile()})",
           file=sys.stderr)
     if cap:
-        # In the boot banner deliberately: this is the ceiling that killed Iris four
-        # times, and it belongs in the log BEFORE the run that hits it (task #45).
+        # Logged at startup so the hardware buffer-object ceiling is recorded up front.
         print(f"  iris.memlog: GPU live-buffer ceiling = {cap:,} "
               f"(exceeding it ABORTS the process — watch gpu_regions for the ramp)",
               file=sys.stderr)
