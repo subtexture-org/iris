@@ -36,6 +36,38 @@ Directories follow the Subtexture layout shared by every service in the stack:
 An empty environment variable counts as unset. Iris does not read a `[ports]` table:
 every port is a key of the section it belongs to, as listed below.
 
+## Common setups
+
+Both go in `~/.config/subtexture/iris/config.toml`. Restart Iris after editing.
+
+**On-device, a 16 to 24 GB Mac.** The default `tier = "max"` keeps about 24 GB of
+models resident. The `medium` tier uses 4B caption and text models and about 18 GB.
+
+```toml
+tier = "medium"
+```
+
+**No local models, one OpenAI-compatible endpoint.** Captions go to a hosted or
+self-run chat-completions API. Put the key in
+`~/.config/subtexture/secrets/phala-api-key` (mode 600), or export `PHALA_API_KEY`.
+(The section is named `phala`, but `base_url` can be any OpenAI-style endpoint.)
+
+```toml
+[models]
+load_at_boot = false
+
+[percept]
+enabled = false
+
+[phala]
+enabled = true
+base_url = "https://api.example.com/v1"
+api_key_file = "phala-api-key"
+```
+
+Only `/percept/vlm` works in the second setup; see
+[A remote-only setup](#a-remote-only-setup) for what every other route answers.
+
 ## Secrets
 
 Credentials are files, never keys in the config file. A key such as
@@ -68,7 +100,7 @@ is a protected route. The stack-wide auth mode decides what protected routes req
 
 | Mode | Behaviour |
 |---|---|
-| `permissive` (default) | No `Authorization` header is accepted. A header that is sent but is not a valid token is refused with 401. |
+| `permissive` (default) | No `Authorization` header is required. A header that is sent but is not a valid token is refused with 401. |
 | `enforced` | A valid `Authorization: Bearer <token>` is required, else 401. An identity's own token passes. A service's token also needs the scope `iris:use` in its grant, else 403. A form field `image_path` (a file path on the Iris machine) is refused with 403; upload the image bytes instead. |
 
 The mode is `SUBTEXTURE_AUTH_MODE` if set and not blank, else the top-level
@@ -157,6 +189,8 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 
 ### `render` and `gen` (Arke)
 
+Callers talk to Iris on port 1215. Iris forwards `/render` to Arke, which is on by default because `render.url` points at Arke on 1216. It forwards `/gen` to Arke only when `gen.url` is set (for example `http://127.0.0.1:1216/gen`). It is empty by default, so `/gen` answers 404 until you set it, and 503 when it is set but Arke does not answer.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `render.url` | `http://127.0.0.1:1216/forge-neo` | Base URL of the render server's sdapi, normally Arke. See the note below about an empty value. |
@@ -197,7 +231,6 @@ the other, because the two builds produce vectors that must not share an index.
 | `api_auth_file` | `percept-api-auth` | Secret file with the nodes' `user:password` (HTTP Basic). |
 | `timeout_s` | `120` | One call on one node. |
 | `refresh_s` | `20` | How stale the node roster may get. |
-| `salad` | unset | `{org, project, group, api_key_file}`. When set, Iris asks the cloud provider for a replacement machine when a node stays relayed or fails 80% of its health checks for 15 minutes. Unset means never. |
 
 In `nodes` mode with no ready node, the routes answer 503 `backend_down`.
 
@@ -206,27 +239,10 @@ In `nodes` mode with no ready node, the routes answer 503 `backend_down`.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Use remote caption nodes (found by Tailscale tag). |
-| `tag`, `port`, `bin`, `api_auth_file`, `timeout_s`, `refresh_s`, `salad` | `tag:vlm`, `8000`, `tailscale`, `vlm-api-auth`, `300`, `15`, unset | As for `percept`. |
+| `tag`, `port`, `bin`, `api_auth_file`, `timeout_s`, `refresh_s` | `tag:vlm`, `8000`, `tailscale`, `vlm-api-auth`, `300`, `15` | As for `percept`. |
 | `max_in_flight` | `2` | Concurrent calls per node. |
 | `relay_threads` | `64` | Door threads for `/percept/vlm`; further captions wait for a thread. |
 | `fallback_to_phala` | `true` | Use the hosted API when no node or local server can answer. |
-| `local.enabled` | `false` | Run a local `llama-server` on this Mac. The door starts it with `iris start`. |
-| `local.url` | `http://127.0.0.1:1219` | Its address; its port is read from here. |
-| `local.bin` | empty | Required when enabled. Path to a `llama-server` binary built from the PrismML llama.cpp fork (stock llama.cpp cannot load this model). |
-| `local.model_dir` | empty | Required when enabled. Folder holding the two GGUF files named below. |
-| `local.model_file`, `local.mmproj_file` | `Ternary-Bonsai-2-27B-PQ2_0.gguf`, `Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf` | The model and its vision projector. |
-| `local.alias` | `prism-ml/ternary-bonsai-2-27b` | Model name the server reports. |
-| `local.reasoning_effort` | `medium` | The model template's reasoning level. |
-| `local.ctx_size`, `local.parallel` | `40960`, `4` | Context size and parallel slots (`ctx_size / parallel` tokens each). |
-| `local.kv_type` | `q8_0` | KV cache type. |
-| `local.image_max_tokens` | `1024` | About one megapixel per image. |
-| `local.temp`, `local.min_p`, `local.repeat_penalty` | `0.6`, `0.05`, `1.05` | Sampling. |
-| `local.max_in_flight` | `4` | Match `parallel`. This weights routing; it never refuses a call. |
-| `local.timeout_s` | `300` | Longest wait for this server, queue time included; past it the next backend is tried. 0 waits without limit. |
-| `jev.enabled` | `false` | Bonsai-JEV: calibrated yes/no, 0-5 and multiple-choice answers at `/percept/vlm-jev`. A second `llama-server` on the same weights plus an adapter. |
-| `jev.url`, `jev.llama_port` | `http://127.0.0.1:1222`, `1221` | The decision wrapper and its `llama-server`. |
-| `jev.dir` | empty | Required when enabled: folder with `adapter/adapter.gguf` and `decision.json`. |
-| `jev.ctx_size`, `jev.parallel` | `4096`, `1` | Server sizing. |
 
 Routing for `/percept/vlm`: each request goes to the backend with the lowest
 in-flight-to-slots ratio among the local server and ready nodes (the local server wins
@@ -340,3 +356,39 @@ that read them. A caller that sees `capability_unconfigured` should stop retryin
 because the answer will not change until the configuration does. Routes served by
 `irisd` itself (such as `/see` with models off) return the same keys with
 `unavailable: "models"` and `scope: "irisd"`.
+
+## Advanced
+
+Keys most installs never set.
+
+**Local caption server (`vlm.local`).** Runs a `llama-server` on this Mac that the door
+starts with `iris daemon start`. Needs a `llama-server` built from the PrismML llama.cpp
+fork, because stock llama.cpp cannot load this model.
+
+**Bonsai-JEV (`vlm.jev`).** Calibrated yes/no, 0-5 and multiple-choice answers at
+`/percept/vlm-jev`: a second `llama-server` on the same weights plus an adapter.
+
+**Node reallocation (`salad`).** Under `percept` or `vlm`: `{org, project, group,
+api_key_file}`. When set, Iris asks the cloud provider for a replacement machine when a
+node stays relayed or fails 80% of its health checks for 15 minutes. Unset means never.
+The key is the secret file `salad-api-key` or `$SALAD_API_KEY`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `local.enabled` | `false` | Run a local `llama-server` on this Mac. The door starts it with `iris start`. |
+| `local.url` | `http://127.0.0.1:1219` | Its address; its port is read from here. |
+| `local.bin` | empty | Required when enabled. Path to a `llama-server` binary built from the PrismML llama.cpp fork (stock llama.cpp cannot load this model). |
+| `local.model_dir` | empty | Required when enabled. Folder holding the two GGUF files named below. |
+| `local.model_file`, `local.mmproj_file` | `Ternary-Bonsai-2-27B-PQ2_0.gguf`, `Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf` | The model and its vision projector. |
+| `local.alias` | `prism-ml/ternary-bonsai-2-27b` | Model name the server reports. |
+| `local.reasoning_effort` | `medium` | The model template's reasoning level. |
+| `local.ctx_size`, `local.parallel` | `40960`, `4` | Context size and parallel slots (`ctx_size / parallel` tokens each). |
+| `local.kv_type` | `q8_0` | KV cache type. |
+| `local.image_max_tokens` | `1024` | About one megapixel per image. |
+| `local.temp`, `local.min_p`, `local.repeat_penalty` | `0.6`, `0.05`, `1.05` | Sampling. |
+| `local.max_in_flight` | `4` | Match `parallel`. This weights routing; it never refuses a call. |
+| `local.timeout_s` | `300` | Longest wait for this server, queue time included; past it the next backend is tried. 0 waits without limit. |
+| `jev.enabled` | `false` | Bonsai-JEV: calibrated yes/no, 0-5 and multiple-choice answers at `/percept/vlm-jev`. A second `llama-server` on the same weights plus an adapter. |
+| `jev.url`, `jev.llama_port` | `http://127.0.0.1:1222`, `1221` | The decision wrapper and its `llama-server`. |
+| `jev.dir` | empty | Required when enabled: folder with `adapter/adapter.gguf` and `decision.json`. |
+| `jev.ctx_size`, `jev.parallel` | `4096`, `1` | Server sizing. |

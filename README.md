@@ -42,6 +42,11 @@ callers ──> iris door :1215 ──> irisd :1218      MLX models, on this Mac
 
 ## Install and start
 
+Read this before the first start. The defaults load models at boot at `tier: max`,
+about 24 GB resident plus the downloads. On a 16 to 24 GB Mac set `tier = "medium"` in
+`~/.config/subtexture/iris/config.toml` first, or start from `config.example.toml`,
+which loads no model (`load_at_boot = false`).
+
 ```bash
 git clone https://github.com/repolex-ai/iris.git
 cd iris
@@ -53,10 +58,17 @@ curl http://127.0.0.1:1215/iris/health
 The first start downloads the model weights from Hugging Face, which can take several
 minutes. `ready` in the health body turns all-true when the models are loaded.
 
-Then try a caption:
+On a plain `uv sync` install, without the `segment` extra, SAM3 cannot load. Boot logs
+the failure and keeps going, but `ready.sam3` stays false, so `/iris/health` reports
+`ok: false` with `down: ["models"]` while captions and embeddings work. Install with
+`--extra segment`, or set `models.load_at_boot = false`, to get a green health body.
+
+Then try an embedding. `/percept/*` is the backend-agnostic contract the rest of the stack
+calls; it behaves the same with local models, remote nodes or a hosted API. The bare
+routes (`/see`, `/vl`, `/embed`) reach the local model process directly.
 
 ```bash
-curl -F image=@photo.jpg http://127.0.0.1:1215/see
+curl -F image=@photo.jpg http://127.0.0.1:1215/percept/embed
 ```
 
 Stop everything with `uv run iris daemon stop`.

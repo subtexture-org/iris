@@ -65,7 +65,9 @@ uv run iris daemon status [--json]
 ```
 
 `iris start`, `iris stop`, `iris restart` and `iris status` are the same commands
-without `daemon`. After `uv sync` the `iris` and `irisd` scripts are also in
+without `daemon`; `iris start` detaches exactly as `iris daemon start` does. Arke's own
+`arke start`, by contrast, runs in the foreground. The examples here use the `daemon`
+verbs. After `uv sync` the `iris` and `irisd` scripts are also in
 `.venv/bin/`.
 
 - **`start`** runs the door detached and waits up to `server.start_timeout_s` (90 s)
