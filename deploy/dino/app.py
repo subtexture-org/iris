@@ -30,7 +30,7 @@ Model: onnx-community/dinov3-vith16plus-pretrain-lvd1689m-ONNX, fp32 (`onnx/mode
 fp32 on the CPU everywhere, so the vector is the same on every machine. Licence: Meta's
 DINOv3 License (commercial use allowed; military, weapons and espionage uses banned).
 
-Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md):
+Errors:
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 
@@ -40,7 +40,7 @@ Two ways to run the same model (DINO_BACKEND):
                file by to_torch.py. Measured on 4 picture shapes against the
                onnx-cpu vectors: fp32 cosine 1.0000000 (largest difference 5e-7), about
                1 s a picture; DINO_DTYPE=fp16 cosine 0.999998 (largest difference 3e-4),
-               about 0.5 s. fp16 is accepted under the same model string (per goodlux);
+               about 0.5 s. fp16 is accepted under the same model string;
                `precision` records which ran.
 
 DINO_PROVIDER names the machine in every answer's `provider` field (default: this

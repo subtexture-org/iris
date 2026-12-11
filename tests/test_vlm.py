@@ -1,4 +1,4 @@
-"""tests for iris.vlm — Qwen 3.8 27B chat completions on Salad RTX 5090 nodes."""
+"""Tests for iris.vlm — Bonsai 2 27B chat completions: local llama-server, tag:vlm nodes, and Phala fallback."""
 import json
 import pytest
 
@@ -20,14 +20,8 @@ def _vlm_spec(**over):
 
 @pytest.fixture(autouse=True)
 def _no_ambient_config(monkeypatch):
-    """Every test here decides its own backends.
-
-    These tests read the same iris.yml the server does, so whatever is in
-    ~/.config/iris/iris.yml leaks in: with vlm.local enabled on a developer's Mac the
-    local backend answered first and a test asserting the Salad node got the request
-    failed for no reason of its own (2026-09-18). Local is off unless a test turns it
-    on; a test that wants a Salad or Phala leg still pins that itself.
-    """
+    """Every test here decides its own backends: local is off unless a test turns it
+    on, and a test that wants a Salad or Phala leg pins that itself."""
     from iris import vlm
     monkeypatch.setattr(vlm, "local_spec", lambda: None)
 
@@ -132,7 +126,7 @@ def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
     monkeypatch.setattr(vlm, "_nodes_at", 0.0)
     monkeypatch.setattr(vlm, "spec", lambda: {"enabled": True, "tag": "tag:vlm", "port": 8000, "bin": "x"})
     status = {"Peer": {"a": {"HostName": "salad-vlm-1", "TailscaleIPs": ["10.64.0.9"], "Online": False,
-                             "Tags": ["tag:vlm"], "LastHandshake": "2026-09-16T00:00:00Z"}}}
+                             "Tags": ["tag:vlm"], "LastHandshake": "2000-01-01T00:00:00Z"}}}
     monkeypatch.setattr(vlm, "_status", lambda s: status)
     vlm.refresh(force=True)
     snap = vlm.snapshot()
@@ -315,7 +309,7 @@ def test_vlm_local_takes_bonsai_alias_and_reasoning_effort():
 def test_a_refresh_during_a_call_does_not_lose_its_decrement(monkeypatch):
     """refresh() probes for seconds, then swaps in a new roster. A call that ends inside
     that window must still count as ended, or the node sticks at full and never gets work
-    again (bonsai, 7 hours, 2026-10-13)."""
+    again."""
     import threading, httpx
     from iris import vlm
     monkeypatch.setattr(vlm, "local_spec", lambda: None)
@@ -324,7 +318,7 @@ def test_a_refresh_during_a_call_does_not_lose_its_decrement(monkeypatch):
     monkeypatch.setattr(vlm, "_inflight", {}, raising=False)
     monkeypatch.setattr(vlm, "_nodes_at", 0.0)
     status = {"Peer": {"a": {"HostName": "salad-bonsai-1", "TailscaleIPs": ["10.64.0.9"], "Online": True,
-                             "Tags": ["tag:vlm"], "LastHandshake": "2026-10-13T00:00:00Z"}}}
+                             "Tags": ["tag:vlm"], "LastHandshake": "2000-01-01T00:00:00Z"}}}
     monkeypatch.setattr(vlm, "_status", lambda s: status)
     monkeypatch.setattr(vlm, "_probe", lambda url: (True, None))
     real_refresh = vlm.refresh
@@ -380,9 +374,10 @@ def test_local_servers_name_the_config_key_when_a_path_is_unset(monkeypatch):
 
 def test_one_version_everywhere():
     import iris
-    from iris import door
+    from iris import door, server
     assert iris.__version__ == "0.3.0"
     assert door.app.version == iris.__version__
+    assert server.app.version == iris.__version__
 
 
 def test_a_node_never_holds_more_than_its_slots_under_concurrent_callers(monkeypatch):

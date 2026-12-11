@@ -1,12 +1,18 @@
-# Iris default config — the packaged base layer. Override any key by placing an iris.yml
-# in the cwd, at ~/.config/iris/iris.yml, or at $IRIS_CONFIG; an override only needs the
-# keys it changes. Every remote backend ships disabled and every address is 127.0.0.1:
-# point them at your own machines in your override.
+# Iris default config — the packaged base layer. The FIRST override file found in
+# this order is deep-merged onto it (an override only needs the keys it changes):
+#   1. $IRIS_CONFIG (.toml or .yml)
+#   2. ./iris.yml in the cwd
+#   3. $SUBTEXTURE_CONFIG_DIR/iris/config.toml
+#   4. ~/.config/subtexture/iris/config.toml
+#   5. ~/.config/iris/config.toml
+#   6. ~/.config/iris/iris.yml
+# Every remote backend ships disabled and every address is 127.0.0.1: point them at
+# your own machines in your override.
 
 # --- capacity tier (manual switch; restart to apply) ---
 # The model roster is chosen by tier (config.py:_TIERS). max = the full rig (about 24 GB
-# resident). medium = smaller see/text models and an 8-bit SAM3, about half the footprint,
-# for a 32 GB Mac (workable on 16 GB). The explicit model:/embed_model:/text_model: keys
+# resident). medium = 4B see/text models and full SAM3 (about 18 GB resident), for a
+# 32 GB Mac (workable on 16 GB). The explicit model:/embed_model:/text_model: keys
 # below override the tier one field at a time.
 tier: max                                                   # max | medium
 
@@ -70,8 +76,8 @@ mlx:
   # How the door starts irisd. Empty = the `irisd` script beside the door's own
   # interpreter (same venv). Set only to override.
   ensure_cmd: ""
-  # The door's read timeout on a forwarded gaze. Long on purpose: /see can take about a
-  # minute under load and /run legitimately runs for minutes.
+  # The door's read timeout on a forwarded gaze. Long on purpose: /see and /move can
+  # legitimately run for minutes under load.
   proxy_read_timeout_secs: 900
 
 # --- lifecycle ---

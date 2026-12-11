@@ -4,8 +4,7 @@
 
 Relayed by the door (port 1215) at POST /percept/aesthetics, /percept/ocr,
 /percept/labels and /percept/featureprint. Raised by `iris start`, stopped by
-`iris stop`; log ~/.local/state/iris/apple_vision.log. Decided by goodlux, 2026-11-17: Pan should
-need no second install to get these, so they live in Iris.
+`iris stop`; log <state>/logs/iris-apple-vision.log.
 
     POST /aesthetics    image                 -> overall_score (-1..1), is_utility
     POST /ocr           image [+ options]     -> lines: text, confidence, box
@@ -29,7 +28,7 @@ is done.
 If the Swift program dies, /health turns ok:false and every route answers 503 until a
 human runs `iris stop` and `iris start`. Nothing restarts it.
 
-Measured on the Mac Studio (M2 Ultra, macOS 27.0.1), 1536x1536 PNGs, warm: aesthetics
+Typical warm latencies on Apple Silicon (M2 Ultra), 1536x1536 PNGs: aesthetics
 0.03 s, text 0.3 s, labels 0.05 s, feature print 0.03 s.
 """
 from __future__ import annotations

@@ -1,18 +1,18 @@
-"""phala — a straight forward to Phala's chat-completions API, for callers that must
-not touch the Mac's models.
+"""phala — forward to Phala's attested chat-completions API, used as the remote
+fallback of POST /percept/vlm on the door.
 
-One route on the door, /percept/vlm, next to the Salad gazes under the same prefix;
-never a fallback to irisd, never used by the local routes. The caller sends the exact
-OpenAI-style chat-completions body Phala should see — model, messages (image as a
-data: URL), provider.aci_verified, sampling, chat_template_kwargs, anything — and the
-door forwards those bytes with the API key added, then returns Phala's answer with
-Phala's status. Nothing is parsed, defaulted, reshaped or filtered in between.
+Never falls back to irisd and never used by the local routes. When enabled and a key
+file (or $PHALA_API_KEY) is present, the caller's OpenAI-style chat-completions body —
+model, messages (image as a data: URL), provider.aci_verified, sampling,
+chat_template_kwargs — is forwarded with the API key added, and Phala's answer is
+returned with Phala's status. Nothing is parsed, defaulted, reshaped or filtered in
+between.
 
-Config (iris.yml):
+Config:
     phala:
       enabled: true
       base_url: https://inference.phala.com/v1
-      api_key_file: phala-api-key    # a name inside <config>/secrets/, or a full path
+      api_key_file: phala-api-key    # a name inside <config>/secrets/, or a full path; required unless $PHALA_API_KEY is set
       model: qwen/qwen3.8-27b        # advertised in /percept/health only; the body names the model
       aci_verified: true             # advertised in /percept/health only
       timeout_s: 180

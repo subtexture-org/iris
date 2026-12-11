@@ -15,37 +15,22 @@ rules) applies here unchanged.
 | Qwen3-VL-Embedding-2B (bf16) | Qwen/Qwen3-VL-Embedding-2B | 4.0 GB |
 | Depth Anything V2 Base (fp16) | depth-anything/Depth-Anything-V2-Base-hf, fetched at build | < 0.5 GB |
 
-The first three hot: 9.2 GB used on the card, 16 s from process start (measured before
-/depth was added in c9bec1c). Image: ~17.5 GB (the runpod/pytorch base is most of it).
-`percept-v1.7` (2026-09-16) is the first image that carries /depth: the new app.py,
-nginx.conf and the Depth Anything V2 Base weights in the offline HF cache, layered on
-percept-v1.6 with crane; depth's card and boot cost are unmeasured. `percept-v1.8`
-(2026-09-20) is v1.7 + app.py only: the /embed input cap rose from 8192 tokens to the
-model's documented 32768 and every /embed answer now carries `input_tokens` and
-`truncated`, because the old cap cut anything past roughly 7,500 words and said
-nothing. `EMBED_MAX_LENGTH` overrides the cap without a rebuild.
-`percept-v1.9` (2026-10-08) is v1.8 + app.py only, to meet Pan's perception contract
-(pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md): a model failure answers 500 and an
-undecodable image 422 on all four routes, where they used to answer 200 with an empty
-body that read as "found nothing"; /pose always sends `keypoints` (`[]` = nobody).
-`percept-v1.10` (2026-10-14) is v1.9 + app.py + nginx.conf: model work runs on a worker
-thread instead of the web loop, and /healthz runs on the loop, so a busy node still
-answers its health check (on v1.9 one gaze froze the whole server and Iris read busy
-as dead); nginx worker_connections 64 → 512, which ran out under Pan's load. Group
-`percept-j`.
+All four models fit on a 12 GB card (~9.7 GB VRAM resident, ~17.5 GB container image
+including the `runpod/pytorch` base). `/embed` accepts up to 32,768 tokens (overridable
+via `EMBED_MAX_LENGTH`) and reports `input_tokens` and `truncated` on every answer.
+Model work runs on a worker thread while `/healthz` runs on the event loop so a busy
+node continues answering health probes.
 
-Verified against the Mac's own answers for the same image (2026-09-04, RunPod 3090):
-embed cosine 0.998 (0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment
-boxes IoU 0.96–0.998. The embed path is a transliteration of mlx_embeddings' qwen3_vl
-so the vectors land in the Pool's existing space — do not "improve" it.
+Compared against the Mac's 8-bit MLX models on the same inputs: embed cosine ~0.998
+(0.995 on a 128 px image), pose keypoints mean 0.6 px off, segment boxes IoU 0.96–0.998.
+The embed path is a transliteration of `mlx_embeddings`' `qwen3_vl` so vectors share
+one embedding space — do not alter the pooling or template.
 
 ## Build (RunPod pod, bare kaniko)
 
 1. Pod: `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404`, a GPU with **CUDA 12.x on
    the host** — pass `allowedCudaVersions: ["12.4","12.6","12.8","12.9"]` on the REST
-   create (the MCP tool cannot). 2026-09-04: two community 4090 hosts on driver
-   580.178 / CUDA 13.0 failed `cuInit` outright (error 999); a secure US-NC-1 4090
-   never left "creating". A community 3090 on driver 550 worked. 150 GB disk.
+   create (hosts on CUDA 13.0 drivers can fail `cuInit` with this base image). 150 GB disk.
 2. Ship this directory to `/workspace/ctx` (the ssh proxy needs a PTY; pipe a
    base64 heredoc through `ssh -tt`, `stty -echo` first for anything large).
 3. `HF_TOKEN=<token> CTX=/workspace/ctx ./fetch-models.sh` — Qwen, rtmlib, then
@@ -53,9 +38,8 @@ so the vectors land in the Pool's existing space — do not "improve" it.
    filenames; the script does not use it.
 4. Test before building: `pip install` the Dockerfile's list, start
    `uvicorn app:app --port 7862` with `SAM3_CHECKPOINT`, `HF_HOME`, `HF_HUB_OFFLINE=1`,
-   `XDG_CACHE_HOME` pointed at the ctx models, and run the three gazes against the
-   Mac's answers (the compare script lives in the day-25 session scratch; rebuild it
-   from the table above if lost). Port 7861 is taken by the base image's nginx.
+   `XDG_CACHE_HOME` pointed at the ctx models, and verify `/pose`, `/embed`, `/segment`
+   and `/depth` against the local answers above. Port 7861 is taken by the base image's nginx.
 5. `/kaniko/executor … --no-push --tar-path=/workspace/percept-v1.tar` (build-tar
    shape, ~25 min), then `crane push` with a docker config written from a base64
    heredoc — `crane auth login --password-stdin` through the PTY proxy mangles the
@@ -87,43 +71,33 @@ layer from the Mac, at the path the image expects (`/app/percept/app.py`,
     crane config "$NEW_IMAGE" | jq .config.Entrypoint   # ["/entrypoint.sh"]
 
 `crane append` keeps the base image's config (entrypoint, env) and pushes only the
-new layer. v1.4 and v1.5 (2026-09-05) were built this way. Verify the result LIVE
-before the old group goes: create the new group alongside, wait for its node's
-/healthz 200, call /pose, /embed and /segment on that node directly and check the
-answer (and that /see_pose is a 404), then delete the old.
+new layer. Verify the result live before retiring the old group: create the new group
+alongside, wait for its node's `/healthz` 200, call `/pose`, `/embed`, `/segment` and
+`/depth` on that node directly, then delete the old group.
 
 ## Deploy
 
-`deploy-salad.sh` — 12 GB classes only (3060 12GB is the workhorse), low priority,
-env `TS_AUTHKEY` (a tailnet key tagged tag:percept),
-`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (user:pass, the same value as `percept.api_auth` in the Iris config),
-`TS_DEBUG_MTU=1150`. Tailscale side: `tag:percept` in tagOwners and a grant
+`deploy-salad.sh` — 12 GB classes (RTX 3060 12 GB by default), low priority,
+env `TS_AUTHKEY` (a tailnet key tagged `tag:percept`),
+`TS_TAG=tag:percept`, `PERCEPT_API_AUTH` (`user:pass`, matching `percept.api_auth_file` in Iris),
+`TS_DEBUG_MTU=1150`. Tailscale side: `tag:percept` in `tagOwners` and a grant
 `autogroup:member → tag:percept tcp:8000`; nothing grants `src: tag:percept`.
 
-Iris side: `percept:` block in iris.yml (`enabled`, `tag`, `port`, `bin`,
-`api_auth`, `timeout_s`, `refresh_s`, `max_queue`). The nodes are reachable ONLY at
-the door's `/percept/segment`, `/percept/embed`, `/percept/pose`, `/percept/depth`;
-`/percept/health`
-shows the roster and each ready node's per-model queue. The local `/segment`,
-`/embed`, `/see_pose` never use them (2026-09-05). No node ready → 503
-`backend_down`, never a fallback to the Mac. First caller: Pan.
+Iris side: `percept:` block in config (`enabled`, `mode: "nodes"`, `tag`, `port`, `bin`,
+`api_auth_file`, `timeout_s`, `refresh_s`). In `nodes` mode `/percept/segment`,
+`/percept/embed`, `/percept/pose` and `/percept/depth` route exclusively to these
+nodes (no node ready → 503 `backend_down`, never a fallback to local models), while the
+direct `/segment`, `/embed` and `/see_pose` routes always use `irisd`.
 
-## Live state (2026-09-20)
+## Operational notes
 
-Group `percept-h`, image `percept-v1.8`, RTX 3060 12 GB only, 24 GB RAM, 1 replica,
-priority low. `percept-g` (v1.7) stopped the same day after the roll, kept for
-rollback. Measured on the 3060 after the roll: a 32,166-token text embeds whole in
-10.5 s, a longer one stops at exactly 32,768 and reports `truncated`; all four models
-plus a full-length embedding fit the 12 GB card. The quota is 10
-replicas across ALL groups (forge-3090 holds 8), so a roll goes: old group → 1 replica,
-new group at 1, verify, delete old, new group → 2. A fresh host pulls the 17.5 GB image in
-45–75 min; reallocating a "downloading" instance restarts that from zero, so leave it
-alone under 75 min. The route on the node is `/pose`; `/see_pose` is gone.
-
-**A route lives in two files.** `app.py` serves it and `nginx.conf` allowlists it
-(`location = /...`); nginx answers 404 `{"detail":"not found"}` for anything not
-listed. v1.4 renamed the route in app.py only and shipped a node whose /pose was a
-404 (found by calling the node directly — always do that before the old group goes).
+- Salad counts replica quota across all container groups, running or stopped. Roll a
+  change by creating the new group alongside at 1 replica, verifying a live node,
+  deleting the old group, and scaling up.
+- A fresh host pulls the ~17.5 GB image in 45–75 min; reallocating an instance that is
+  still downloading restarts that pull from zero.
+- **Every route lives in two files:** `app.py` serves it and `nginx.conf` allowlists it
+  (`location = /...`); nginx answers 404 `{"detail":"not found"}` for anything not listed.
 
 ## Verify
 

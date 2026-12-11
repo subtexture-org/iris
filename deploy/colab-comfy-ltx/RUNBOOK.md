@@ -1,9 +1,9 @@
 # Colab clip node
 
 Runs ComfyUI with LTX-2.5 on a Google Colab GPU and joins it to your tailnet as a clip
-server. Arke finds it by its tailnet hostname (it starts with `mvx-`) and sends clips to
+server. Arke finds it by its tailnet hostname (it starts with `ltx-`) and sends clips to
 it like any other clip server. No change to Arke's config is needed if your `gen.kinds.ltx`
-block already has a `tailscale: {hostname_prefix: "mvx-", port: 8000}` server.
+block already has a `tailscale: {hostname_prefix: "ltx-", port: 8000}` server.
 
 ## What you need
 

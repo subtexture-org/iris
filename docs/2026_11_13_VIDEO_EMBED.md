@@ -1,7 +1,7 @@
 # POST /percept/video-embed — one vector per video, on the Mac
 
-*2026-11-13. Decided by goodlux: only videos need it, a 200 MB clip should not cross the
-internet to be embedded, and the Salad perception image stays as it is.*
+Embeds a video clip locally without sending large video files over the network,
+keeping the remote perception image lightweight.
 
 ## Calling it
 
@@ -42,18 +42,10 @@ input."), last-token pooling and unit length. A video vector can be compared dir
 with image and text vectors, so they all belong in the one `qwen3-vl-embedding-2b`
 index.
 
-Checked on 2026-11-13: the same frames through this server and through the bf16
-PyTorch model (the Salad code path) agree at cosine **0.9989, 0.9987 and 0.9986** on
-three clips. That matches the 0.998 measured for images between the Mac and Salad
-on 2026-09-05.
-
-Sanity check on three clips (text-to-video cosine):
-
-| text | kitchen clip (4016) | honeycomb sphere clip (4021) | kitchen film, 193 s |
-|---|---|---|---|
-| "a woman in a rustic kitchen" | **0.640** | 0.263 | **0.635** |
-| "a figure floating inside a glowing honeycomb sphere" | 0.189 | **0.503** | 0.246 |
-| "a city street at night with cars" | 0.122 | 0.108 | 0.194 |
+The same frames run through this server (8-bit MLX) and through the bf16 PyTorch
+model agree at cosine **~0.999**, matching the ~0.998 agreement measured for still
+images between 8-bit MLX and bf16 CUDA. Text queries against matching video clips
+score substantially higher (~0.50–0.64 cosine) than unrelated descriptions (~0.11–0.26).
 
 ## How it looks at a video
 
@@ -79,7 +71,7 @@ Phone clips stored sideways with a rotation tag are read upright.
 | route | `POST /percept/video-embed` on Iris, port 1215, relayed verbatim (600 s timeout) |
 | server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:1223 |
 | config | `video_embed` in iris.yml (`enabled`, `url`, `model`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
-| lifecycle | `iris start` raises it, `iris stop` stops it; log `~/.local/state/iris/video_embed.log` |
+| lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-video-embed.log` |
 | memory | 5.6 GB footprint after a few clips (2.5 GB of weights) |
 | frames | ffmpeg / ffprobe from Homebrew |
 

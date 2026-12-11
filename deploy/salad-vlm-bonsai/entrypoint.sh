@@ -36,8 +36,8 @@ exec > >(tee -a /var/log/vlm.log) 2>&1
 echo "=== salad-vlm-bonsai boot $(date -u +%FT%TZ) ==="
 
 # ── 0. Every tool this script needs, named before anything else runs ─────────
-# Each tool has to actually RUN: a curl on PATH whose libcurl was missing passed
-# `command -v` and then died at the download (2026-09-19).
+# Each tool has to actually run: a binary on PATH whose shared libraries are missing
+# passes `command -v` and then fails when invoked.
 missing=""
 for c in nvidia-smi tailscale tailscaled nginx htpasswd curl; do
     command -v "$c" >/dev/null 2>&1 || { missing="$missing $c(absent)"; continue; }

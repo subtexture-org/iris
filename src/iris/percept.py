@@ -8,7 +8,7 @@ A node serves /segment, /embed, /pose and /depth on a cheap CUDA card. The door'
 `forward` is the one a caller reaches: the request's bytes go to the node exactly as
 they arrived and the node's bytes come back exactly as they were sent, status included.
 Nothing is parsed, defaulted or renamed in either direction, so a caller talks to the
-node's own API whether or not this door is in the path (goodlux, 2026-09-18).
+node's own API whether or not this door is in the path.
 
 Nothing is refused for being busy: a gaze goes to the node with the shortest queue for its model
 and waits there. None means no node could take it — none ready, or every ready node
@@ -183,7 +183,7 @@ class NodeLost(httpx.TransportError):
 def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
     """httpx.post, abandoned the moment `alive()` turns False.
 
-    Iris owns the timer, not the caller (goodlux, 2026-10-08): a Salad host can vanish
+    Iris owns the timer, not the caller: a Salad host can vanish
     without a TCP reset, and a plain post would then sit until its read timeout. The
     post runs on a worker thread; this thread polls `alive()` (the roster, refreshed on
     its own cadence) every poll_s and raises NodeLost when the node is gone, so the
@@ -212,9 +212,9 @@ def watched_post(url: str, alive, poll_s: float = 1.0, **kw) -> httpx.Response:
 
 def _url_alive(url: str) -> bool:
     """Is the node a call is waiting on still there? Online on the tailnet is the test,
-    not a passing /healthz (goodlux, 2026-10-14): a busy node can miss its health check
-    while it works on this very call, and abandoning the call then threw the work away
-    and sent Pan a 503. A failed health check only keeps new calls off the node."""
+    not a passing /healthz: a busy node can miss its health check while it works on
+    this very call, and abandoning the call would throw that work away. A failed health
+    check only keeps new calls off the node."""
     refresh()
     with _guard:
         return any(p["url"] == url and p["online"] for p in _nodes.values())
@@ -228,9 +228,9 @@ def ready_urls() -> list[str]:
 
 def online_urls() -> list[str]:
     """Nodes online on the tailnet whose last health check failed. Tried after the ready
-    ones, never refused outright (goodlux, 2026-10-18): the Mac's upload link is full
-    with Pan's images, so a 2-3 s health check to a working node times out in waves,
-    and refusing then sent Pan 503s for nodes that were up. The call itself finds out."""
+    ones, never refused outright: when the upload link is saturated with images, a 2-3 s
+    health check to a working node can time out in waves while the node itself is up.
+    The call itself finds out."""
     refresh()
     with _guard:
         return [p["url"] for p in _nodes.values() if p["online"] and not p["ready"]]
@@ -258,11 +258,10 @@ _MODEL_FOR = {"segment": "sam3", "embed": "embed", "pose": "pose", "depth": "dep
 
 def _least_loaded(urls: list[str], gaze: str) -> list[str]:
     """Every answering candidate, shortest queue for this gaze's model first (ties keep
-    round-robin order). Nothing is left out for being busy (goodlux, 2026-10-08): the
-    node queues the gaze on its own model lock and runs it when the model frees, so the
-    caller only ever waits. A node whose /healthz does not answer in 2 s, or reports no
-    queue, sorts last; it is still tried (2026-10-18: the check times out on a full
-    upload link while the node is fine)."""
+    round-robin order). Nothing is left out for being busy: the node queues the gaze on
+    its own model lock and runs it when the model frees, so the caller only ever waits.
+    A node whose /healthz does not answer in 2 s, or reports no queue, sorts last and
+    is still tried (a check can time out on a full upload link while the node is fine)."""
     model = _MODEL_FOR.get(gaze, gaze)
     scored: list[tuple[int, int, str]] = []
     for i, url in enumerate(urls):

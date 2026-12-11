@@ -50,8 +50,8 @@ fi
 # ── the allowlisting proxy ───────────────────────────────────────────────────
 htpasswd -bc /etc/nginx/.htpasswd "${PERCEPT_API_AUTH%%:*}" "${PERCEPT_API_AUTH#*:}" >/dev/null 2>&1 \
     || { echo "FATAL: could not write htpasswd"; exit 1; }
-# 644, not 600: nginx's workers run as www-data and must READ this file; at 600 every
-# credentialed route was a bare nginx 500 while /healthz stayed green (v1.1, 2026-09-04).
+# 644, not 600: nginx's workers run as www-data and must read this file; at 600 every
+# credentialed route returns a bare nginx 500 while /healthz stays green.
 chmod 644 /etc/nginx/.htpasswd
 nginx -t -c /etc/nginx/percept.conf || { echo "FATAL: nginx config"; exit 1; }
 nginx -c /etc/nginx/percept.conf -g 'daemon off;' &

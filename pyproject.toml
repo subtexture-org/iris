@@ -42,10 +42,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# segment = SAM3 (mlx). mlx-sam3 is a LOCAL path dep (see tool.uv.sources) — NOT on PyPI.
+# segment = SAM3 (mlx). mlx-sam3 is a local path dep (see tool.uv.sources) — not on PyPI.
 # Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
-# (2026-07-16: sam3 was manually pip-installed → dropped on every uv sync → /segment
-# broke silently after a rename resync. Now tracked so it survives.)
 segment = [
     "mlx-sam3",
     "opencv-python==4.13.0.92",  # SAM3 polygon extraction

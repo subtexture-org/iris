@@ -1,14 +1,13 @@
 """vlm — relay for Bonsai 2 27B chat completions, served at /percept/vlm on port 1215.
 
-Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the one caption model across the stack
-since 2026-10-08 (goodlux: as good as or better than the Q6_K it replaces, and much
-faster on the Mac). Callers send standard OpenAI chat-completions JSON. Backends, in order:
-  the Mac's own llama.cpp server (iris.vlm_local) and the Salad RTX 3060 nodes on the
-  tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai, group bonsai-a), each request to
-  whichever is least busy for its size (in flight ÷ slots; the Mac wins a tie);
-  Phala only when neither is running and fallback_to_phala is true (another model).
+Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the caption model served here.
+Callers send standard OpenAI chat-completions JSON. Backends, in order:
+  the local llama.cpp server (iris.vlm_local) and the Salad CUDA nodes on the
+  tailnet tagged `tag:vlm` (deploy/salad-vlm-bonsai), each request going to
+  whichever is least busy for its size (in flight ÷ slots; local wins a tie);
+  Phala only when neither is running and fallback_to_phala is true.
 
-Iris works like any model API server to its caller (goodlux, 2026-10-08): nothing is
+Iris works like a standard model API server to its caller: nothing is
 refused for being busy, the caller needs no timeout or concurrency tuned to Iris, and
 Iris keeps no line of its own and writes nothing.
   - A Salad node gets at most its slots (max_in_flight, its -np) at a time, so nothing
@@ -24,8 +23,8 @@ Iris keeps no line of its own and writes nothing.
 The wire contract:
 1. Passthrough purity: caller's bytes are sent as-is; node's bytes are returned as-is.
 2. Nothing is added in either direction. No relay headers, no relay fields: a caller
-   cannot tell from the response that a relay was in the path, because Pan must work
-   with or without one (goodlux, 2026-09-18). Which backend answered is visible on
+   cannot tell from the response that a relay was in the path, so clients work
+   with or without one. Which backend answered is visible on
    /percept/health and in this process's log, never in the answer.
 3. A backend that is not running is skipped silently; a backend that answers is final,
    whatever its status code.
@@ -53,8 +52,7 @@ _healer = Healer("vlm")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 # Calls running on each Salad node. Kept OUT of _nodes on purpose: refresh() rebuilds
 # _nodes over several seconds of probing and swaps it in whole, so a count stored there
-# lost every decrement made during the probe. Two such losses pinned bonsai at 2/2 for
-# 7 hours and sent every caption to the Mac (found by w4r3z, 2026-10-13).
+# would lose every decrement made during the probe and pin the node at full capacity.
 _inflight: dict[str, int] = {}
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across candidates
@@ -202,7 +200,7 @@ def snapshot() -> dict:
 
 def _node_alive(name: str) -> bool:
     """Still online on the tailnet; a missed health check does not abandon a call in
-    flight (same rule as percept._url_alive, goodlux, 2026-10-14)."""
+    flight (same rule as percept._url_alive)."""
     refresh()
     with _guard:
         return bool(_nodes.get(name, {}).get("online"))

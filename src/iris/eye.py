@@ -855,11 +855,11 @@ class Eye:
         `item` : a path (image suffix → {"image": path}; else {"text": s}), or the
         dict form explicitly. Uses the canonical `model.embed([{...}], processor)`.
         """
-        import numpy as np
         if isinstance(item, (str, Path)):
             item = {"image": str(item)} if Path(str(item)).suffix.lower() in {
                 ".png", ".jpg", ".jpeg", ".webp"} else {"text": str(item)}
         model, processor = self._load_embed()
+        import numpy as np
         # _mx_settle BEFORE np.asarray — an allocator failure inside the numpy
         # conversion aborts the process instead of raising. See _mx_settle.
         out = _mx_settle(model.embed([item], processor), where="embed")
@@ -954,12 +954,12 @@ class Eye:
             {prompt, score, bbox:[x0,y0,x1,y1], area, polygon:"x,y;…", verts,
              [mask: np.bool array if with_mask]}.  Empty list on failure.
         """
-        import numpy as np
         from PIL import Image as _Image
         if isinstance(prompts, str):
             prompts = [prompts]
         try:
             model = self._load_sam3()     # first: refuses here when models are off
+            import numpy as np
             from sam3.model.sam3_image_processor import Sam3Processor  # lazy
             image = _Image.open(str(image_path)).convert("RGB")
             proc = Sam3Processor(model, confidence_threshold=confidence)

@@ -33,9 +33,9 @@ def test_parse_peers_keeps_tagged_online_v4_and_drops_the_ghost():
     from iris import percept
     status = {"Peer": {
         "a": {"HostName": "percept-1", "TailscaleIPs": ["10.64.0.10", "fd7a::1"], "Online": False,
-              "Tags": ["tag:percept"], "LastHandshake": "2026-09-04T01:00:00Z"},
+              "Tags": ["tag:percept"], "LastHandshake": "2000-01-01T01:00:00Z"},
         "b": {"HostName": "percept-1", "TailscaleIPs": ["10.64.0.11"], "Online": True,
-              "Tags": ["tag:percept"], "LastHandshake": "2026-09-04T08:00:00Z"},
+              "Tags": ["tag:percept"], "LastHandshake": "2000-01-01T08:00:00Z"},
         "c": {"HostName": "forge-9", "TailscaleIPs": ["10.64.0.12"], "Online": True,
               "Tags": ["tag:forge"]},
         "d": {"HostName": "percept-2", "TailscaleIPs": ["fd7a::2"], "Online": True,
@@ -67,7 +67,7 @@ def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(mon
 
 
 def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(monkeypatch):
-    """Separate endpoints (2026-09-05). /segment /embed /see_pose ride the
+    """Separate endpoints: /segment /embed /see_pose ride the
     catch-all to irisd whatever percept is doing; /percept/* go to a node or 503."""
     from iris import door, percept
     _nodes_mode(monkeypatch)
@@ -233,7 +233,7 @@ def test_forward_returns_a_nodes_500_and_422_but_moves_on_from_502(monkeypatch):
 
 def test_a_missed_health_check_does_not_abandon_a_call_in_flight(monkeypatch):
     """A busy node that fails /healthz is still doing the call; only going offline on
-    the tailnet abandons it (2026-10-14: missed checks under load threw work away)."""
+    the tailnet abandons it."""
     from iris import percept
     monkeypatch.setattr(percept, "refresh", lambda force=False: None)
     url = "http://10.0.0.1:8000"
@@ -244,8 +244,8 @@ def test_a_missed_health_check_does_not_abandon_a_call_in_flight(monkeypatch):
 
 
 def test_a_node_online_but_failing_its_health_check_still_gets_the_call(monkeypatch):
-    """2026-10-18: health checks time out in waves on a full upload link while the node
-    is fine. No ready node but one online on the tailnet: try it, never a 503 unasked."""
+    """Health checks can time out on a full upload link while the node is fine.
+    No ready node but one online on the tailnet: try it, never a 503 unasked."""
     from iris import percept
     import httpx
     monkeypatch.setattr(percept, "spec", lambda: _spec())
@@ -279,8 +279,8 @@ def test_least_loaded_keeps_a_node_whose_health_check_timed_out_last(monkeypatch
 
 
 def test_healer_reallocates_a_relayed_or_failing_node_but_not_when_all_look_bad(monkeypatch):
-    """2026-10-20: Iris asks Salad for a different machine when one stays bad; never
-    when every node looks bad at once (that is the Mac's link)."""
+    """Iris asks Salad for a different machine when one stays bad; never when every
+    node looks bad at once (that indicates the local uplink)."""
     from iris import salad_heal
     monkeypatch.setattr(salad_heal.Healer, "_reallocate", lambda self, *a: None)
     monkeypatch.setattr(salad_heal.threading, "Thread",

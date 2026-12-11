@@ -13,9 +13,6 @@ over HTTP (FastAPI) so any agent can perceive without running a full application
     eye.move(text, frames)  -> {npz, frames_dir, n_frames, seconds}
     eye.see_pose(png)       -> {skeleton_png_b64, keypoints?}
     eye.generate_text(prompt) -> text
-
-Extracted from CoPIA's copia.iris.Iris (Day 66). The CoPIA "art director" half
-(conversation→Scene, copia: EXIF writing) stays in CoPIA as a consumer of this eye.
 """
 from __future__ import annotations
 

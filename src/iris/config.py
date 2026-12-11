@@ -17,17 +17,8 @@ that the engine raises loudly when a REQUIRED path (e.g. the HY-Motion spike) is
 both unconfigured AND not at its default location. That's the engine's call, not
 config's: config stays a quiet reader; the gaze decides what's fatal.
 
-Shape (iris.yml):
-    model:   "mlx-community/Qwen3.5-9B-MLX-8bit"          # the see/caption VL
-    embed_model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
-    text_model:  "mlx-community/Qwen3.5-9B-MLX-8bit"      # compose/generate_text (centralized rig)
-    dummy_image: "~/.config/iris/dummy.png"           # 1x1 for text-continuation
-    reload_every: 40
-    timeout: 180
-    paths:
-      hy_motion_spike: "~/models/HY-Motion-1.0"
-    render:
-      url: "http://127.0.0.1:7860"                         # forge, for see_pose
+See iris.default.yml (and config.example.toml at the repository root) for every key
+and its default.
 """
 from __future__ import annotations
 
@@ -41,9 +32,8 @@ _DEFAULT_NAME = "iris.default.yml"
 def _deep_merge(base: dict, over: dict) -> dict:
     """Recursively layer `over` onto `base` (base is the packaged default; over is the
     user's file). Nested dicts merge key-by-key; scalars/lists in `over` replace base.
-    So a partial override only changes the keys it NAMES — it can never silently drop a
-    key it didn't repeat (the footgun that pointed the eye at 127.0.0.1 when a `tier:`-only
-    override shadowed the default's render.url, 2026-07-06)."""
+    So a partial override only changes the keys it names and never silently drops a
+    key it did not repeat."""
     out = dict(base)
     for k, v in over.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
@@ -142,37 +132,30 @@ def reload() -> None:
 
 
 # ── capacity tiers (Mac-focused, manual switch) ─────────────────────────────────
-# A named roster you flip with `tier: max|medium` in iris.yml, then bounce. NOT
-# an adaptive auto-detect (deliberate — measure-first: try one alternate roster + feel
-# what a smaller rig costs before engineering machine-size detection we can't test).
+# A named roster selected with `tier: max|medium` in config, applied on restart.
 #
-# max     = the current production rig, MEASURED at 24.3GB resident (memlog /meminfo,
-#           2026-07-05): Qwen3.5-9B does see+text (one model), 2B embed, full SAM3.
-# medium  = swap the two BIG pieces down — 9B→4B (see+text) + full SAM3→8bit — to roughly
-#           HALVE the footprint (~11GB est.) so it fits a 32GB Mac + is workable on 16GB.
-#           The 2B embed stays (already tiny). PROVISIONAL quality: the 4B see-model's
-#           caption/compose honesty is the thing to A/B (tag a memlog row: note=medium-4b).
-# An explicit `model:`/`embed_model:`/`text_model:` in iris.yml OVERRIDES the tier
-# roster field-by-field (so you can pin one model without leaving the tier).
+# max     = ~24.3 GB resident: Qwen3.5-9B for see and text, 2B embed, full SAM3.
+# medium  = ~18 GB resident: swaps see and text down to 4B while keeping 2B embed and
+#           full SAM3, sized for a 32 GB Mac (workable on 16 GB).
+# An explicit `model:`/`embed_model:`/`text_model:`/`sam3_checkpoint:` in config
+# overrides the tier roster field-by-field.
 _TIERS = {
     "max": {
         "model":       "mlx-community/Qwen3.5-9B-MLX-8bit",
         "text_model":  "mlx-community/Qwen3.5-9B-MLX-8bit",
         "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
         "sam3_checkpoint": None,                       # hub-default full-precision sam3-image
-        "_note": "current rig, ~24.3GB measured",
+        "_note": "full rig, ~24.3GB resident",
     },
     "medium": {
         "model":       "mlx-community/Qwen3.5-4B-MLX-8bit",
         "text_model":  "mlx-community/Qwen3.5-4B-MLX-8bit",
         "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
-        # SAM3 stays FULL: mlx-community/sam3-8bit loads but its quantized conv weights
-        # don't wire into the MLX builder — every segment prompt errors "(0,256,7,7)"
-        # conv shape-mismatch (empty weight), silently → 0 regions (smoke test 2026-07-05).
-        # So the segment win from 8bit is deferred until a working quant/builder fix; the
-        # 4B see+text swap alone still takes medium to ~18GB (from 24.3). See task #29.
+        # SAM3 stays full: mlx-community/sam3-8bit loads with a quantized conv weight
+        # shape mismatch in the MLX builder and returns 0 regions on every prompt.
+        # Swapping see and text to 4B reduces the footprint from ~24.3 GB to ~18 GB.
         "sam3_checkpoint": None,                        # full sam3-image (8bit is broken)
-        "_note": "~18GB measured, PROVISIONAL — A/B the 4B caption/compose (SAM3 full; 8bit broken)",
+        "_note": "~18GB resident (4B see/text, full SAM3)",
     },
 }
 

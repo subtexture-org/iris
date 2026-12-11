@@ -30,10 +30,9 @@ mv /workspace/crane /kaniko/crane 2>/dev/null || true
 # has. The pod installs curl before calling this script (it is how crane gets here),
 # and curl drags in a dozen libraries — krb5, ldap, sasl, nghttp2, psl, ssh — that the
 # Dockerfile's own `apt-get install curl` then finds already present and does not
-# touch, so kaniko records nothing and the image ships without them. Four images went
-# out that way (2026-09-19 and 2026-09-22); the last one purged curl and libcurl by
-# name and still lost libgssapi_krb5. Stop naming packages: put the host back to the
-# base image's package set exactly, from the list taken before anything was installed.
+# touch, so kaniko records nothing and the image ships without them. Purging curl and
+# libcurl by name still leaves transitive libraries behind, so reset the host back to
+# the base image's exact package set from the list recorded before bootstrap.
 if [ "${PURGE_BOOTSTRAP:-1}" = "1" ]; then
   [ -s "$BASE_PKGS" ] || { echo "FATAL: $BASE_PKGS missing — the pod must record the base package list before installing curl"; exit 1; }
   extra=$(comm -13 "$BASE_PKGS" <(dpkg-query -W -f='${binary:Package}\n' | sort))

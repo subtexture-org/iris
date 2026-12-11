@@ -58,14 +58,14 @@ from typing import Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import config
+from . import __version__, config
 from .eye import (Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
                   RenderUnavailableError, TextRequestRejectedError,
                   TextServerUnavailableError)
 
 app = FastAPI(
     title="Iris",
-    version="0.1.0",
+    version=__version__,
     description="On-device, MLX-first perception service for Apple Silicon.",
 )
 

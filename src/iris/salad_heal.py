@@ -2,9 +2,8 @@
 
 Salad hands out home machines, and some of them never work: the tailnet path stays on
 a relay that cannot carry an image upload, or the node misses most of its health
-checks for as long as it lives. Salad does not notice either one; the group just runs
-at half strength until a human presses Reallocate (goodlux, 2026-10-20: do that from
-Iris, no separate watcher). The roster refresh in percept.py and vlm.py already looks
+checks for as long as it lives. Salad does not notice either one; without reallocation
+the group runs at half strength. The roster refresh in percept.py and vlm.py already looks
 at every node every few seconds, so it feeds this module what it saw, and this module
 asks Salad for a different machine when a node stays bad.
 

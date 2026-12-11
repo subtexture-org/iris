@@ -31,7 +31,7 @@ resized to 224x224 bilinear, ImageNet mean/std, exactly as the HSEmotion package
 
 Research use; see the licences below.
 
-Errors follow Pan's perception contract (pan/docs/2026_10_08_PAN_PERCEPTION_CONTRACT.md):
+Errors:
 422 when the image cannot be decoded, 500 when the model fails on a readable image, 503
 while loading.
 

@@ -5,23 +5,21 @@ Bonsai 2 27B, the same model, window and sampling defaults as the Salad caption 
 
     .venv/bin/python -m iris.vlm_local          # foreground; config: vlm.local in iris.yml
 
-Why llama.cpp and Q6_K here (goodlux, 2026-09-18): one engine and one GGUF on the Mac
-and on Salad, so a caption is the same caption wherever it is answered. The 8-bit MLX
-copy is retired with this. llama-server takes the alias itself (--alias), honours
-`chat_template_kwargs` in the request (--jinja), splits thinking into
-reasoning_content, and its 8-bit KV cache costs ~34 KB/token on this model, so a
-32k window over a few slots is about 1 GB.
+Running the same GGUF engine and weights locally and on the remote nodes means a
+caption is produced the same way wherever it is answered. llama-server takes the alias
+itself (--alias), honours `chat_template_kwargs` in the request (--jinja), splits
+thinking into reasoning_content, and uses an 8-bit KV cache (~34 KB/token on this
+model, ~1 GB for a 32k-40k window across a few slots).
 
 `iris start` raises this process when vlm.local.enabled is true and `iris stop` takes
-it down (since 2026-09-22; before that it was hand-started and survived every stop,
-holding ~34 GB while the rest of the rig was gone). Nothing restarts it on a crash:
-the relay finds the port silent and moves on to the next backend.
+it down. Nothing restarts it on a crash: the relay finds the port silent and moves on
+to the next backend.
 
-Bonsai 2 27B replaces the Q6_K here (goodlux, 2026-10-08: as good or better captions,
-much faster on the Mac). It needs PrismML's llama.cpp fork (stock llama.cpp cannot read
-its ternary packing), so `bin`, the model files, `alias` and `reasoning_effort` all come
-from vlm.local in iris.yml. `reasoning_effort: medium` matters: the Bonsai template
-defaults to xhigh and spends a whole answer thinking.
+Ternary Bonsai 2 27B (`Ternary-Bonsai-2-27B-PQ2_0.gguf`) requires PrismML's llama.cpp
+fork (stock llama.cpp cannot read its ternary packing), so `bin`, the model files,
+`alias` and `reasoning_effort` all come from vlm.local in config. `reasoning_effort:
+medium` matters: the Bonsai template defaults to xhigh and spends a whole answer
+thinking.
 """
 from __future__ import annotations
 

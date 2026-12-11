@@ -4,7 +4,7 @@
 # Pinned to one measured combination (ComfyUI v0.44.0 at bdb0816a, torch 2.14.1+cu130,
 # Python 3.12), so timings on different cards compare. gcc and the Python headers are there because Triton (used by
 # comfy-kitchen) compiles small launchers on first use; without them the first clip fails
-# with "Failed to find C compiler" (comfy-ltx-v1.0 on a Salad 5090, 2026-11-09).
+# with "Failed to find C compiler".
 # torch cu130 needs an NVIDIA driver 580 or newer; the entrypoint rejects an older host
 # so Salad moves the replica elsewhere.
 #

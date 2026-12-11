@@ -1,50 +1,44 @@
-"""Iris — the DOOR. The one address every caller knows (:1215), and nothing here
-can block.
+"""Iris — the DOOR. The one address callers use (:1215), and nothing here blocks on a model.
 
-WHY TWO PROCESSES (decided 2026-09-01, after the measurement below):
+WHY TWO PROCESSES:
 
     MLX binds its Metal command stream to the thread that created it. A model call
-    on any other thread aborts in C++ — uncatchable, kills the process (the 9694
-    crash). So every gaze is `async def` and runs ON the event loop, main thread,
-    one at a time. That was the design, and it is still the design for the gazes.
+    on any other thread aborts in C++, so every gaze in irisd runs on its main-thread
+    event loop, one at a time.
 
-    The 2026-08-26 fix moved /render and /upscale to worker threads (they are pure
-    HTTP to Arke, zero MLX). It was necessary and it was not enough: the event loop
-    is still the DOORWAY. It accepts every request, dispatches it to the pool, and
-    sends the response back when the thread finishes. While a 20-second caption
-    holds the loop, a finished render cannot leave and a new one cannot enter.
-    Measured 2026-09-01: /health — a threadpool route that does nothing — stalled
-    11-20s, every ~20s, for four straight minutes under the production load.
+    Offloading network routes (/render, /upscale) to worker threads inside the same
+    process is not enough: the event loop still accepts every request, dispatches it
+    to the thread pool, and writes the response back when the thread finishes. While
+    a multi-second gaze holds the main thread's event loop, no other request can
+    enter or leave.
 
-    A THREAD cannot escape the main thread's loop. A PROCESS can, because it has a
-    main thread of its own. So the models moved out:
+    Giving the models their own process (irisd) gives them a main thread of their
+    own, leaving the door's event loop free at all times:
 
-        Horae ─┐
-               ├─→ iris  :1215  (THIS — router, no MLX imported into memory, never blocks)
-        Pool ──┘        ├─→ arke  :1216  →  forge boxes     (render lane, network)
-                        └─→ irisd :1218  →  MLX models      (local-GPU lane, main thread)
+        callers ──→ iris  :1215  (THIS — router, no MLX loaded, never blocks)
+                      ├─→ arke  :1216       → render & clip servers (/render, /upscale, /gen)
+                      ├─→ irisd :1218       → on-device MLX models (gazes, local /percept/*)
+                      └─→ sidecars & nodes  → local sidecars (:1219-:1227) and remote percept/vlm
 
-    Same shape as Arke — one door in front of a backend that owns its own
-    constraints. Renders never wait on Qwen. Perception blocks only itself.
+WHAT LIVES HERE:
+  * Render lane (/render, /upscale, /neoforge/*): server.py's route functions
+    re-registered on this app so there is one body per route. Importing server.py
+    loads no model: eye.py imports MLX lazily inside methods.
+  * Health and auth (/iris/health, /health, /iris/whoami): Subtexture token gate,
+    unified readiness check, sidecar telemetry and two-hour request counts.
+  * Perception and extraction relays (/percept/*, /gliner2-*): forwards to irisd or
+    remote perception nodes (percept.mode), caption servers (vlm.local, tag:vlm
+    nodes, Phala), Bonsai-JEV, video-embed, Apple Vision, face, dino and GLiNER.
+  * Queued generation relay (/gen, /gen/*): verbatim passthrough to Arke.
+  * Catch-all forward (/{path}): forwards every other route verbatim to irisd
+    (503 backend_down when irisd is unreachable).
 
-WHAT LIVES HERE (network lane): /render, /upscale, /neoforge/*, /health. The route
-BODIES are server.py's own functions, re-registered on this app — one body per route,
-no copy to drift. Importing server.py loads NO model: eye.py imports MLX lazily inside
-methods, Eye() is a bag of names until a gaze fires, and server.app's startup hooks
-belong to server.app, which never starts in this process.
-
-EVERYTHING ELSE is forwarded to irisd verbatim — method, path, query, headers, body in;
-status, body, content-type, Retry-After out. The proxy is `async def` on purpose: it is
-awaiting sockets, never computing, so the loop stays free at all times. irisd down →
-503 {"unavailable": "model_server", "reason": "backend_down"}, the bounce contract
-every caller already honours.
-
-LIFECYCLE: `iris daemon run|start|stop|restart|status` is the whole rig: this door,
-irisd, the enabled sidecars and a managed Arke. `run` stays in the terminal; `start`
-detaches and returns once GET /iris/health answers. `iris start|stop|restart|status`
-are the same commands. `irisd start|stop|restart|status` cycles the models alone, for
-a tier change that should not cost a second of render time. The door starts
-serving renders the instant it binds; perception 503s until irisd's models are hot.
+LIFECYCLE: `iris daemon run|start|stop|restart|status` manages the whole rig: this
+door, irisd, enabled sidecars (vlm.local, vlm.jev, video_embed, apple_vision,
+gliner) and a managed Arke. `run` stays in the terminal; `start` detaches and
+returns once GET /iris/health answers. `iris start|stop|restart|status` are aliases.
+`irisd start|stop|restart|status` cycles the model process alone without
+interrupting renders.
 """
 from __future__ import annotations
 
@@ -381,12 +375,11 @@ def iris_health():
 
 
 # ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
-# 2026-09-05: irisd died overnight with a clean log and the door kept answering
-# ok:true for eight hours. Failures must be loud, not healed in the dark. No launchd, no
-# keeper, no automatic respawn — the door's job is to make the failure impossible to
-# miss: /health goes ok:false with `alarm` and `down`, a banner lands in the door's
-# log every minute for as long as it lasts, and macOS gets a notification on the way
-# down and on the way back. Putting it back is a human's decision (`irisd start`).
+# Failures must be loud, not healed in the dark. No launchd, no keeper, no automatic
+# respawn — the door's job is to make the failure impossible to miss: /health goes
+# ok:false with `alarm` and `down`, a banner lands in the door's log every minute for
+# as long as it lasts, and macOS gets a notification on the way down and on the way
+# back. Putting it back is an operator's decision (`irisd start`).
 _ALARM_TICK_S = 15.0
 _ALARM_STRIKES = 2          # two consecutive misses (30 s) before it is a failure, not a blip
 _ALARM_REPEAT_S = 60.0
@@ -485,10 +478,10 @@ _aclient: httpx.AsyncClient | None = None
 
 
 def _client() -> httpx.AsyncClient:
-    """One pooled client per process. Read timeout is LONG by design: a gaze is
-    55s under load today, and /run can legitimately run minutes — a short timeout
-    here would 504 healthy work. Connect is short: irisd's blocked loop does not
-    stop the kernel accepting, so connect failing means it is genuinely gone."""
+    """One pooled client per process. Read timeout is LONG by design: gazes such as
+    /see or /move can run for minutes under load, and a short timeout here would 504
+    healthy work. Connect is short: irisd's blocked loop does not stop the kernel
+    accepting, so connect failing means it is genuinely gone."""
     global _aclient
     if _aclient is None:
         read = float(config.get("mlx", "proxy_read_timeout_secs", default=900) or 900)
@@ -563,7 +556,7 @@ _IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image,
 # interchangeable. Every answer is stamped with model/precision/provider so a caller
 # can keep them apart.
 #
-# One route per model, and each is a pure relay of that model's own API (per goodlux):
+# One route per model, and each is a pure relay of that model's own API:
 # the caller's bytes go to the backend as they arrived, the backend's bytes come back as
 # they were sent, status and content-type included. This door declares no fields, fills
 # in no defaults and reads no files. The node's API is the contract; see
@@ -588,7 +581,7 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
     out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is None:
         snap = percept.snapshot()
-        # Never `busy` (per goodlux): a busy node queues the gaze, so the only 503 here
+        # Never `busy`: a busy node queues the gaze, so the only 503 here
         # is no node ready, or every ready node failing the call.
         return _unavailable(503, f"no percept node could take {gaze} "
                                  f"(ready: {snap.get('ready') or []})", reason="backend_down")
@@ -922,7 +915,7 @@ async def percept_face(request: Request):
                           "per 16x16 patch, row by row, with `grid` = [rows, cols]; default false"}}, ["image"]))
 async def percept_dino(request: Request):
     """Relayed verbatim to the dino server's own POST /embed (deploy/dino/app.py), at the
-    one address in iris.yml `dino.url`. The standard (goodlux, 2026-11-25): short side 512,
+    one address in iris.yml `dino.url`. Vector recipe: short side 512,
     aspect kept, long side at most 1024, sides rounded to multiples of 16, never cropped;
     vector = concat(L2(CLS), L2(mean of patch tokens)) / sqrt(2). NOT in /percept/embed's
     space, so keep it in an index of its own, keyed on `model`. Its answer is forwarded
@@ -1002,8 +995,8 @@ async def percept_vlm(request: Request):
     """POST the OpenAI-style chat-completions body the provider should receive (see the example).
     Tries the Mac's own Bonsai server, then ready Salad Bonsai nodes (tag:vlm). Request and
     response are standard OpenAI chat-completions, byte for byte, with NOTHING added in
-    either direction: a caller cannot tell a relay was in the path, because Pan has to work
-    the same with or without one (goodlux, 2026-09-18). Which backend answered is on
+    either direction: a caller cannot tell a relay was in the path, so clients work
+    the same with or without one. Which backend answered is on
     /percept/health, not on the answer. 503 backend_down only when no backend can be
     reached."""
     from . import phala, vlm
@@ -1030,11 +1023,11 @@ async def percept_vlm(request: Request):
 
 
 # ── /gen: generation servers that queue their own work (video), through Arke ────
-# goodlux, 2026-11-20: one address on Iris for clip rendering, shaped like the image
-# route. Arke keeps the table of servers and picks one (arke/gen.py holds the whole
-# contract); this is a relay and nothing else. The request reaches Arke as it
-# arrived and the answer comes back as Arke gave it, including X-Arke-Server, which
-# names the server a `pick` request landed on.
+# One address on Iris for clip rendering, shaped like the image route. Arke keeps the
+# table of servers and picks one (arke/gen.py holds the whole contract); this is a
+# relay and nothing else. The request reaches Arke as it arrived and the answer comes
+# back as Arke gave it, including X-Arke-Server, which names the server a `pick`
+# request landed on.
 _GEN_RELAY_HEADERS = _RELAY_HEADERS | {"content-disposition", "cache-control", "last-modified",
                                        "etag", "x-arke-server"}
 
@@ -1190,7 +1183,7 @@ def _boot():
     telemetry.start()                         # sidecar states for /iris/health, every 10 s
     threading.Thread(target=_housekeeping_loop, name="iris-housekeeping", daemon=True).start()
     # Learn the Salad rosters now, not on the first request: a burst arriving right after
-    # a restart otherwise finds them empty and all of it lands on the Mac (seen 2026-10-08).
+    # a restart otherwise finds them empty and all of it lands on the local server.
     threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
     try:
         _mlx._ensure_arke()
@@ -1242,9 +1235,9 @@ def _stop_port(port: int, label: str, drain_s: int, *, daemon: str | None = None
 def _stop(*, door_only: bool = False) -> bool:
     """Door, then irisd, then Arke — the reverse of how they come up. The door goes
     first so no new render is accepted while the perimeter drains behind it.
-    `door_only` (the --door-only flag, 2026-09-03): bounce the router and leave
-    the loaded models and the live perimeter standing — a door-code change should
-    not cost a minute of MLX reload or a drain of in-flight renders."""
+    `door_only` (--door-only): bounce the router and leave the loaded models and
+    the live perimeter standing — a door-code change should not cost a minute of
+    MLX reload or a drain of in-flight renders."""
     # The door holds nothing: its in-flight requests are relays, and a relay to a
     # dying node can sit on a long read timeout. 5 s, then SIGKILL; the caller retries
     # the one request that died.
@@ -1493,9 +1486,8 @@ def _status_lines(h: dict, pid: int | None) -> list[str]:
     return lines
 
 
-# One handler, seven methods. A multi-method api_route gives every method the SAME
-# operation id, and OpenAPI wants them unique — the document failed a strict validator
-# on `_forward__path__` seven times over (found 2026-09-18). Registering per method is
+# One handler, seven methods. A multi-method api_route gives every method the same
+# operation id, and OpenAPI requires them to be unique. Registering per method is
 # the only way FastAPI lets each one carry its own id. Still registered LAST, so every
 # explicit route above wins.
 for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):

@@ -58,9 +58,8 @@ def test_health_endpoint(monkeypatch, tmp_path):
 
 
 def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
-    """A PARTIAL override must inherit un-named keys from the packaged default — it must
-    NOT shadow the whole default (the 2026-07-06 footgun: a tier-only override dropped
-    render.url → the eye rendered at 127.0.0.1). Deep-merge is the single clear path."""
+    """A partial override must inherit unnamed keys from the packaged default rather
+    than shadowing the whole default."""
     from iris import config
     over = tmp_path / "iris.yml"
     over.write_text("tier: medium\n")            # names ONLY tier

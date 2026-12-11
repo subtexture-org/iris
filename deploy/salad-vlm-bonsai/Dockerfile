@@ -42,9 +42,8 @@ RUN mkdir -p /app/llama /app/models /var/lib/tailscale /run/tailscale /etc/nginx
 
 WORKDIR /app
 
-# Run every tool the entrypoint needs, here, so a broken image fails the BUILD instead
-# of restart-looping on a GPU (two caption images shipped without a working curl on
-# 2026-09-19). Each tool has to actually RUN; `command -v` is not the test. The server
+# Run every tool the entrypoint needs, here, so a broken image fails the build instead
+# of restart-looping on a GPU. Each tool has to actually run; `command -v` is not enough. The server
 # must also know every flag the entrypoint passes — a flag this fork lacks would be one
 # line in a restart loop on a Salad host.
 RUN curl --version >/dev/null \

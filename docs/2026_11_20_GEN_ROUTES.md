@@ -1,8 +1,7 @@
 # The /gen routes: video clips and other queued generation
 
-Decided by goodlux, 2026-11-20: one address on Iris for rendering video clips, shaped
-like the image route, and usable as the pattern for any later model whose jobs are slow
-and queued.
+One address on Iris for rendering video clips, shaped like the image route, and usable
+as the pattern for any model whose jobs are slow and queued.
 
 Iris relays `/gen` to Arke. Arke keeps the table of servers and picks one. Neither of
 them reads, wraps or changes a request or a response. The caller speaks the upstream
@@ -11,11 +10,10 @@ answers back.
 
 ## Words
 
-- A **kind** is one model reached through one API. Today there is one kind, `ltx`:
+- A **kind** is one model reached through one API. For example, `ltx` serves
   LTX-2.5 video through ComfyUI.
-- A **server** is one machine that serves a kind. `ltx` has `clxbox` (ComfyUI on
-  port 8188) and, while the Salad group `comfy-ltx-c` runs, one server per Salad
-  machine, named by its tailnet hostname (`ltx-<machine id>`).
+- A **server** is one machine that serves a kind: a static box (e.g. `gpu-box`, ComfyUI
+  on port 8188) or dynamically discovered tailnet machines (`ltx-<machine id>`).
 
 ## Routes (Iris, port 1215)
 
@@ -31,7 +29,7 @@ its content type go through as sent. The upstream's status, body and content typ
 back as given.
 
 `GET /health` on Iris also carries a short form:
-`"gen": {"ltx": {"available": true, "servers_up": ["clxbox"]}}`.
+`"gen": {"ltx": {"available": true, "servers_up": ["gpu-box"]}}`.
 
 ## One clip, start to finish
 
@@ -42,18 +40,18 @@ request of that job uses `on/<the server pick named>`.
 ```
 # 1. Upload the start image. Arke picks the server.
 curl -i -F image=@start.png -F overwrite=true http://127.0.0.1:1215/gen/ltx/pick/upload/image
-#    → ComfyUI's answer, plus the header  X-Arke-Server: clxbox
+#    → ComfyUI's answer, plus the header  X-Arke-Server: gpu-box
 
 # 2. Queue the workflow on that server. The body is ComfyUI's own /prompt body.
 curl -X POST -H 'content-type: application/json' -d @workflow.json \
-     http://127.0.0.1:1215/gen/ltx/on/clxbox/prompt
+     http://127.0.0.1:1215/gen/ltx/on/gpu-box/prompt
 #    → {"prompt_id": "...", "number": ..., "node_errors": {}}
 
 # 3. Ask until the job is in the history.
-curl http://127.0.0.1:1215/gen/ltx/on/clxbox/history/<prompt_id>
+curl http://127.0.0.1:1215/gen/ltx/on/gpu-box/history/<prompt_id>
 
 # 4. Fetch the file the history names.
-curl -o clip.mp4 'http://127.0.0.1:1215/gen/ltx/on/clxbox/view?filename=<name>&subfolder=video&type=output'
+curl -o clip.mp4 'http://127.0.0.1:1215/gen/ltx/on/gpu-box/view?filename=<name>&subfolder=video&type=output'
 ```
 
 A job with no upload starts at step 2 with `pick/prompt` instead.
@@ -69,9 +67,9 @@ Other ComfyUI paths work the same way: `queue`, `interrupt`, `system_stats`,
 {"api": "comfyui",
  "available": true,
  "servers": {
-   "clxbox": {"url": "http://100.76.220.61:8188", "up": true, "running": 1, "pending": 0,
-              "error": null, "info": {"max_seconds": 15, "paid": false},
-              "checked_age_s": 4.2}}}
+   "gpu-box": {"url": "http://192.0.2.10:8188", "up": true, "running": 1, "pending": 0,
+               "error": null, "info": {"max_seconds": 15, "paid": false},
+               "checked_age_s": 4.2}}}
 ```
 
 - `up` is the result of the last probe (`GET /queue`, every 15 seconds).
@@ -83,16 +81,16 @@ Other ComfyUI paths work the same way: `queue`, `interrupt`, `system_stats`,
 
 ## When video is not available
 
-clxbox has one graphics card. It runs either Forge (images, port 7860) or ComfyUI
-(clips, port 8188). While it runs Forge and no Salad machine is up, `ltx` has no
+If a single-GPU machine runs either Forge (images, port 7860) or ComfyUI (clips,
+port 8188), then while it runs Forge and no remote clip machine is up, `ltx` has no
 server:
 
 - `GET /gen/ltx` says `"available": false`.
 - `pick` answers `503` with
   `{"origin": "arke", "reason": "backend_down", "scope": "fleet", "kind": "ltx", "servers": {...}}`.
 
-The reverse case, images unavailable while clxbox runs ComfyUI, is reported by the
-image route as before: Arke's `503` with `"reason": "backend_down"`.
+The reverse case, images unavailable while that machine runs ComfyUI, is reported by
+the image route as before: Arke's `503` with `"reason": "backend_down"`.
 
 ## Statuses that are not the upstream's
 
@@ -117,8 +115,8 @@ Two things about ComfyUI worth knowing, since nothing here hides them:
 
 ## Adding a model
 
-A new kind is a block in `~/.config/arke/arke.yml` and a restart of Arke
-(`arke stop`, `arke start`). No code changes in Arke or Iris.
+A new kind is a block in Arke's config (`~/.config/subtexture/arke/config.toml` or
+`~/.config/arke/arke.yml`) and a restart of Arke. No code changes in Arke or Iris.
 
 ```yaml
 gen:
@@ -130,12 +128,12 @@ gen:
         running: queue_running       # (a list or a number), used to pick the
         pending: queue_pending       # least busy server
       servers:
-        clxbox:
-          url: http://100.76.220.61:8188
+        gpu-box:
+          url: http://192.0.2.10:8188
           info: {max_seconds: 10}
-        salad:
+        rented:
           tailscale: {hostname_prefix: "helios-", port: 8000}
-          auth_file: ~/.config/arke/comfy-api-auth
+          auth_file: comfy-api-auth
 ```
 
 - A server that is not ComfyUI works too: set `probe_path` to any cheap GET it answers,
@@ -143,10 +141,11 @@ gen:
 - A `tailscale` server stands for every online tailnet machine whose hostname starts
   with the prefix (or that carries `tag:`), so a provider swapping machines needs no
   edit.
-- `auth_file` holds `user:password`; Arke sends it as HTTP Basic to that server.
+- `auth_file` names a file in `<config>/secrets/` holding `user:password`; Arke sends
+  it as HTTP Basic to that server.
 
-What the half hour goes on: start the model's server on clxbox, add the block, restart
-Arke, read `GET /gen/<kind>`, and send one job through `pick`. Moving it to Salad is
+Start the model's server on your GPU host, add the block, restart Arke, read
+`GET /gen/<kind>`, and send one job through `pick`. Moving it to rented nodes is
 the `tailscale` server entry.
 
 ## Where the code is

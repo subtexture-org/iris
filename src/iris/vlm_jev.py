@@ -7,12 +7,11 @@ probabilities over the options; no text is generated. Two processes:
     .venv/bin/python -m iris.vlm_jev llama   # PrismML llama-server, adapter loaded, on vlm.jev.llama_port (1221)
     .venv/bin/python -m iris.vlm_jev         # this wrapper, POST /v1/decide, on vlm.jev.url (1222)
 
-The llama-server is a second one beside the caption server (vlm_local, port 1219), not an
-add-on to it (goodlux, 2026-11-07): it maps the SAME model and mmproj files, so macOS keeps
-one copy of the weights for both and this one costs ~2 GB (measured 2026-11-07: 1.9 GB
-footprint after image decisions, swap unchanged). Decisions never wait for a caption slot,
-and the caption server never mixes adapter and non-adapter requests in one batch. Both
-share the GPU, so a caption running beside a decision slows for those ~11 s.
+The llama-server is a second instance beside the caption server (vlm_local, port 1219),
+not an add-on to it: it maps the same model and mmproj files, so macOS keeps one copy
+of the weights in memory and this instance adds ~2 GB. Decisions never wait for a
+caption slot, and the caption server never mixes adapter and non-adapter requests in
+one batch. Both share the GPU, so a caption running beside a decision slows briefly.
 
 The door relays POST /percept/vlm-jev here verbatim.
 
@@ -138,9 +137,9 @@ def _app(s: dict):
 
     @app.post("/v1/decide")
     def decide(req: Decide):
-        # Every 5xx is written to the log with its reason (2026-11-25): a 500 in spacegoat's
-        # 1,734-call run left no trace here, and its cause could only be found later in
-        # llama-server's own lines. 4xx are the caller's mistake and are not logged.
+        # Every 5xx is written to the log with its reason so an upstream failure during
+        # a long batch leaves a trace here as well as in llama-server's log. 4xx are the
+        # caller's mistake and are not logged.
         try:
             return _decide(req)
         except HTTPException as e:
@@ -176,12 +175,10 @@ def _app(s: dict):
                   + "\n".join(lines) + "\n[decision]:")
         # The answer is the option log-probabilities, read from the raw logits BEFORE any
         # sampling (post_sampling_probs false). The one token llama-server must still emit
-        # is thrown away, so it is picked greedily, not at random. 2026-11-25 (goodlux's go):
-        # until then it was sampled at temperature 1 with no top-k, and about 1 call in 850
-        # drew a partial UTF-8 byte ("unparsed Content-only output: �" in the log);
-        # llama-server then rejected the whole reply with a 500. Checked on the live server
-        # on 4 real prompts (score, choice, noul): option log-probabilities identical to the
-        # last digit, sampled or greedy. Results do not change; only those 500s stop.
+        # is thrown away, so it is picked greedily (temperature 0, top_k 1): random
+        # sampling at temperature 1 can draw a partial UTF-8 byte token that causes
+        # llama-server to reject the reply with a 500, whereas greedy selection leaves the
+        # pre-sampling option log-probabilities identical and avoids the 500.
         body = {"prompt": {"prompt_string": prompt, "multimodal_data": images} if images else prompt,
                 "n_predict": 1, "n_probs": 1000, "post_sampling_probs": False, "cache_prompt": True,
                 **lora_on, "temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "samplers": ["top_k"]}
