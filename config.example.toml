@@ -10,7 +10,8 @@
 # With this file:
 #   GET  /iris/health          200, ok true, configuredCapabilities ["vlm"]
 #   POST /percept/vlm          forwarded to the remote API below
-#   every other POST           503 {"error": "capability_unconfigured", "capability": ..., "hint": ...}
+#   every other perception POST  503 {"error": "capability_unconfigured", "capability": ..., "hint": ...}
+#   POST /render, /upscale      503 backend_down unless a render server answers
 
 [models]
 # irisd still starts (the door reports it in health) but loads no weights and
@@ -32,6 +33,7 @@ enabled = true
 api_key_file = "phala-api-key"
 
 [render]
-# No render server. Set this to your Arke address to turn POST /render on, e.g.
+# Empty is not "off": POST /render then tries http://127.0.0.1:7860 and answers 503
+# backend_down if nothing is there. To render, set this to your Arke address, e.g.
 # "http://127.0.0.1:1216/forge-neo".
 url = ""

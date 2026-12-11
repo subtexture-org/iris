@@ -1,84 +1,94 @@
 # Iris
 
-**An opinionated, on-device, MLX-first perception service for Apple Silicon.**
+Iris is an HTTP service that looks at images for you. It captions them, turns them
+into embedding vectors, finds and outlines objects, reads whole-body pose, scores
+aesthetics, reads text, and writes image prompts. Most of it runs on your Mac through
+MLX (Apple's machine-learning framework for Apple Silicon). Anything you would rather
+not run locally can be sent to your own GPU machines or to a hosted API.
 
-The seeing eye as a standalone service. Drop an image (or text, or a motion prompt)
-and get back generic, application-agnostic facts — a caption, an embedding, regions,
-a skeleton, a pose. Every agent can *perceive* without running a full application;
-the result is yours to file wherever you keep your memory.
+It is one part of the open-source Subtexture stack and has no application logic of its
+own: every route takes bytes or text and returns plain JSON. What you do with the
+result is up to the caller.
 
-## Routes
+## Where it sits
 
-| Route | In | Out |
-|---|---|---|
-| `GET  /iris/health`, `/health` | — | `{ok, configuredCapabilities, ready, sidecars, last2h, …}` |
-| `GET  /iris/whoami` | — | `{identity, caller, actor, service, authMode}` |
-| `POST /see` | image | `{caption, <model>Caption, sceneObjects?}` |
-| `POST /see_embed` | image | `{<see fields>, vector:[…2048], dim}` |
-| `POST /vl` | image + prompt | `{text, model}` |
-| `POST /embed` | image \| text | `{vector:[…2048], dim}` |
-| `POST /segment` | image + prompts | `{regions:[{prompt,score,bbox,polygon,…}]}` |
-| `POST /see_pose` | image | `{skeleton_png_b64, keypoints?}` |
-| `POST /aes` | image | `{score, scale, model}` |
-| `POST /move` | text + frames | `{npz, frames_dir, n_frames, seconds}` |
-| `POST /generate_text` | prompt | `{text}` |
-| `POST /compose`, `/compose2` | brief JSON | `{prompt, loras, dims, compose_model}` |
-| `POST /percept/{segment,embed,pose,depth}` | multipart image (+options) | backend answer unchanged (`percept.mode`: `local` or remote `nodes`) |
-| `POST /percept/vlm` | OpenAI chat-completions JSON | caption backend answer unchanged (`vlm.local`, `tag:vlm` nodes, or `phala`) |
-| `POST /percept/vlm-jev` | `{kind,state,question,options?}` | calibrated option probabilities from Bonsai-JEV |
-| `POST /percept/video-embed` | multipart video (+text?) | `{vector:[…2048], dim, frames, …}` |
-| `POST /percept/{aesthetics,ocr,labels,featureprint}` | multipart image (+options) | Apple Vision percepts on macOS 15+ |
-| `POST /percept/{face,dino}` | multipart image | face / DINOv3 server answer unchanged |
-| `GET  /percept/health` | — | perception roster, queues, and VLM backend status |
-| `POST /gliner2-decide`, `/gliner2-extract` | JSON `{texts, tasks\|schemas, …}` | GLiNER2.5 classification / span & relation extraction |
-| `POST /render`, `/upscale` | sdapi JSON | render bundle / upscaled PNG via the render server |
-| `GET\|POST\|PUT\|DELETE /gen`, `/gen/{path}` | upstream body | queued generation relay (video clips) through Arke |
-
-Image routes accept a multipart `image` upload (and in permissive auth mode, a
-server-readable `image_path` form field).
-
-## Models (MLX-first, on-device)
-
-- **see / caption** and **generate_text / compose** — Qwen3.5-9B-MLX-8bit on `tier: max`,
-  Qwen3.5-4B-MLX-8bit on `tier: medium` (mlx-vlm / mlx-lm; loaded at boot unless `models.load_at_boot: false`)
-- **embed** — Qwen3-VL-Embedding-2B-8bit (mlx-embeddings, 2048-d, shared image/text/video space)
-- **segment** — SAM3 (mlx; install `--extra segment`)
-- **see_pose** — RTMW whole-body via rtmlib + onnxruntime (`--extra pose`), on-device CPU by default
-- **aes** — ERNIE-Image-Aes via torch/MPS (`--extra aes`), loaded on demand
-- **move** — HY-Motion-1.0-Lite in its own torch venv (`paths.hy_motion_spike`), driven by subprocess
-- **`/percept/{segment,embed,pose,depth}`** — routed by `percept.mode`: `local` (default; uses `irisd` for segment, embed, pose) or `nodes` (remote CUDA nodes from `deploy/salad-percept`). The two modes never fall back to one another.
-
-## Run
-
-Iris runs as two processes so MLX model work (bound to one main thread in `irisd`)
-never blocks HTTP relays or renders in the door (`iris`):
-
-```bash
-uv sync
-uv run iris daemon start   # detached door on http://127.0.0.1:1215 — starts irisd (:1218),
-                           # enabled sidecars and a managed Arke (:1216); `iris daemon run` stays in foreground.
-                           # `iris daemon stop|restart|status [--json]` (or `iris start|stop|restart|status`).
-uv run irisd start         # the model process alone (:1218) — cycle for a tier change
-                           # without interrupting renders. Reached through the door.
+```
+callers ──> iris door :1215 ──> irisd :1218      MLX models, on this Mac
+                           ├──> arke  :1216      render and video servers (separate project)
+                           └──> sidecars/nodes   caption servers, Apple Vision, GLiNER,
+                                                 face, DINO, video embed, remote percept nodes
 ```
 
-## Config and state
+- The **door** (`iris`, port 1215) is the one address callers use. It authenticates,
+  routes and relays. It loads no model, so it never blocks.
+- **irisd** (port 1218) holds the MLX models. It listens on loopback only and is
+  reached through the door.
+- **Arke** (port 1216) is a sibling service that fronts image and video render
+  servers. Iris forwards `/render`, `/upscale` and `/gen` to it. Arke is installed
+  separately, and Iris works without it if you do not render.
 
-The packaged `src/iris/iris.default.yml` is always the base layer. The **first**
-override file found in this order is deep-merged onto it:
+## Requirements
 
-1. `$IRIS_CONFIG` (`.toml` or `.yml`)
-2. `./iris.yml` in the working directory
-3. `$SUBTEXTURE_CONFIG_DIR/iris/config.toml`
-4. `~/.config/subtexture/iris/config.toml`
-5. `~/.config/iris/config.toml`
-6. `~/.config/iris/iris.yml`
+- For on-device models: a Mac with Apple Silicon and enough
+  unified memory for the model tier you pick (about 18 GB resident at `tier: medium`,
+  about 24 GB at `tier: max`).
+- Python 3.13 or later, and [uv](https://docs.astral.sh/uv/).
+- Apple Vision routes (`/percept/aesthetics`, `ocr`, `labels`, `featureprint`) need
+  macOS 15 or later and the Xcode command line tools (`swiftc`).
+- Without Apple Silicon, or with `models.load_at_boot: false`, the door still runs
+  and relays to remote backends. See
+  [Configuration](docs/2026_12_10_CONFIGURATION.md) for a remote-only setup. It is not
+  tested off macOS.
 
-For a minimal remote-only setup that loads no local weights, copy `config.example.toml`
-to `~/.config/subtexture/iris/config.toml` and place API credentials under
-`~/.config/subtexture/secrets/` (mode `0600`).
+## Install and start
 
-Logs and pid files live under `<state>/logs/` (`iris.log`, `irisd.log`,
-`iris-<sidecar>.log`) and `<state>/run/`, where `<state>` is `$SUBTEXTURE_STATE_DIR`,
-else `$XDG_STATE_HOME/subtexture`, else `~/.local/state/subtexture`. Memory samples
-live at `<state>/iris/memlog.csv`.
+Read this before the first start. The defaults load models at boot at `tier: max`,
+about 24 GB resident plus the downloads. On a 16 to 24 GB Mac set `tier = "medium"` in
+`~/.config/subtexture/iris/config.toml` first, or start from `config.example.toml`,
+which loads no model (`load_at_boot = false`).
+
+```bash
+git clone https://github.com/repolex-ai/iris.git
+cd iris
+uv sync                    # core install; add --extra pose, --extra aes, --extra gliner as needed
+uv run iris daemon start   # detached; returns once the door answers
+curl http://127.0.0.1:1215/iris/health
+```
+
+The first start downloads the model weights from Hugging Face, which can take several
+minutes. `ready` in the health body turns all-true when the models are loaded.
+
+On a plain `uv sync` install, without the `segment` extra, SAM3 cannot load. Boot logs
+the failure and keeps going, but `ready.sam3` stays false, so `/iris/health` reports
+`ok: false` with `down: ["models"]` while captions and embeddings work. Install with
+`--extra segment`, or set `models.load_at_boot = false`, to get a green health body.
+
+Then try an embedding. `/percept/*` is the backend-agnostic contract the rest of the stack
+calls; it behaves the same with local models, remote nodes or a hosted API. The bare
+routes (`/see`, `/vl`, `/embed`) reach the local model process directly.
+
+```bash
+curl -F image=@photo.jpg http://127.0.0.1:1215/percept/embed
+```
+
+Stop everything with `uv run iris daemon stop`.
+
+## Documentation
+
+- [Install and run](docs/2026_12_10_INSTALL_AND_RUN.md): requirements, extras, the
+  `iris` and `irisd` commands, logs and pid files, health.
+- [Configuration](docs/2026_12_10_CONFIGURATION.md): where config is read from, every
+  key and its default, tiers, secrets, auth mode, and a remote-only setup.
+- [HTTP API](docs/2026_12_10_HTTP_API.md): every route with its request, response and
+  error shapes.
+- [Video embeddings](docs/2026_11_13_VIDEO_EMBED.md)
+- [Apple Vision percepts](docs/2026_11_17_APPLE_VISION_PERCEPTS.md)
+- [Generation routes (`/gen`)](docs/2026_11_20_GEN_ROUTES.md)
+
+`config.example.toml` at the repository root is a minimal configuration that loads no
+local model. The packaged defaults, with a comment on every key, are in
+`src/iris/iris.default.yml`.
+
+## License
+
+Apache-2.0. See `LICENSE`.
