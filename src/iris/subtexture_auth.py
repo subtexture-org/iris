@@ -1,6 +1,6 @@
 """subtexture_auth — Subtexture's auth mode and token check, for a Python service.
 
-A port of the `tessera` crate, version 0.1.3: the same rules, the same order of
+A port of the `tessera` crate, version 0.2.0: the same rules, the same order of
 checks and the same refusal messages, so a token one Subtexture daemon accepts is
 accepted here and one it refuses is refused here. This file imports nothing from the
 service it sits in; copy it unchanged into another one.
@@ -54,7 +54,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 __all__ = [
-    "AUDIENCE", "AuthError", "Caller", "Denial", "Gate", "GrantRecord", "Grants", "GraphAccess",
+    "AUDIENCE", "AuthError", "Caller", "LEGACY_PLATFORM_ROOT", "canonical_platform_iri", "Denial", "Gate", "GrantRecord", "Grants", "GraphAccess",
     "HostKeys", "Jwks", "Key", "Keyring", "Owner", "Policy", "SubtexturePaths", "auth_mode",
     "bearer", "check_machine_owner", "check_read", "parse_auth_mode", "parse_visibility",
     "require_scope", "verify_caller", "verify_plain", "whoami_body",
@@ -62,9 +62,13 @@ __all__ = [
 ]
 
 AUDIENCE = "subtexture"
-PLATFORM_ROOT = "https://repolex.ai/"
+PLATFORM_ROOT = "https://subtexture.org/"
+# The earlier platform root. Addresses under it are accepted as equal to the same
+# address under PLATFORM_ROOT, so tokens, grants and key lists issued before the
+# move keep verifying.
+LEGACY_PLATFORM_ROOT = "https://repolex.ai/"
 # The unscoped address of a key listed without a `sub` of its own.
-SOUL_IRI = "https://repolex.ai/soul/Soul/"
+SOUL_IRI = "https://subtexture.org/soul/Soul/"
 MAX_LIFETIME_SECS = 7 * 24 * 3600
 SKEW_SECS = 60
 MIN_GRANT_SECS = 8 * 24 * 3600
@@ -73,6 +77,18 @@ _HARD_MAX_GRANT_SECS = 10 * 366 * 24 * 3600
 GRANT_TYP = "grant+jwt"
 PERMISSIVE, ENFORCED = "permissive", "enforced"
 _U64_MAX = 2 ** 64 - 1
+
+
+def canonical_platform_iri(iri: str) -> str:
+    """The address under PLATFORM_ROOT: one under LEGACY_PLATFORM_ROOT is moved there,
+    any other is returned unchanged."""
+    if iri.startswith(LEGACY_PLATFORM_ROOT):
+        return PLATFORM_ROOT + iri[len(LEGACY_PLATFORM_ROOT):]
+    return iri
+
+
+def _canonical(iri: str | None) -> str | None:
+    return canonical_platform_iri(iri) if iri is not None else None
 
 
 class AuthError(Exception):
@@ -254,7 +270,7 @@ class Key:
 
     def subject(self) -> str:
         """The only `sub` (and, in a grant, `iss`) accepted from this key."""
-        return self.sub if self.sub is not None else f"{SOUL_IRI}{self.kid}"
+        return canonical_platform_iri(self.sub) if self.sub is not None else f"{SOUL_IRI}{self.kid}"
 
 
 class Jwks:
@@ -382,10 +398,14 @@ class Caller:
 
 
 def _parse_store_scoped_soul(subject: str) -> tuple[str | None, str | None]:
-    """(squad, username) from https://repolex.ai/{squad}/{user}/soul/Soul/{user}."""
-    if not subject.startswith(PLATFORM_ROOT):
+    """(squad, username) from https://subtexture.org/{squad}/{user}/soul/Soul/{user}."""
+    if subject.startswith(PLATFORM_ROOT):
+        rest = subject[len(PLATFORM_ROOT):]
+    elif subject.startswith(LEGACY_PLATFORM_ROOT):
+        rest = subject[len(LEGACY_PLATFORM_ROOT):]
+    else:
         return None, None
-    parts = subject[len(PLATFORM_ROOT):].split("/")
+    parts = rest.split("/")
     if len(parts) == 5 and parts[2] == "soul" and parts[3] == "Soul" \
             and parts[0] and parts[1] and parts[1] == parts[4]:
         return parts[0], parts[1]
@@ -524,7 +544,7 @@ def _verify_plain_parts(t: _Jwt, key_for, policy: Policy, now: int) -> Caller:
         raise AuthError("the signature does not match the listed key for this squaddie")
     # 4. `sub` must equal the exact address recorded on the key list.
     expected_sub = listed.subject()
-    if _text(t.claims, "sub") != expected_sub:
+    if _canonical(_text(t.claims, "sub")) != expected_sub:
         raise AuthError("the token says it is a different squaddie than the one whose key signed it")
     # 5. Dates and the longest lifetime.
     _, exp = _check_times(t.claims, now, 0, policy.max_token_secs, "token")
@@ -550,7 +570,7 @@ def _verify_service(outer: _Jwt, key_for, grants, policy: Policy, now: int) -> C
         raise AuthError("the grant's signature does not match the listed key of the one it "
                         "says granted it")
     grantor = listed.subject()
-    if _text(g.claims, "sub") != grantor or _text(g.claims, "iss") != grantor:
+    if _canonical(_text(g.claims, "sub")) != grantor or _canonical(_text(g.claims, "iss")) != grantor:
         raise AuthError("the grant says it is from a different identity than the one whose "
                         "key signed it")
     _, grant_exp = _check_times(g.claims, now, policy.min_grant_secs, policy.max_grant_secs, "grant")
@@ -638,7 +658,8 @@ class Owner:
             raise AuthError(f"{path}: {e}") from e
 
     def matches(self, caller: Caller) -> bool:
-        return caller.genesis == self.genesis or caller.subject == self.owner
+        return caller.genesis == self.genesis \
+            or canonical_platform_iri(caller.subject) == canonical_platform_iri(self.owner)
 
 
 # ── paths ────────────────────────────────────────────────────────────────────────
@@ -1033,12 +1054,14 @@ def check_read(caller: Caller | None, graph: GraphAccess, machine_owner: Owner |
         raise Denial.unauthenticated("this graph is not public; send Authorization: Bearer <token>")
     if machine_owner is not None and machine_owner.matches(caller):
         return
-    if graph.owner == caller.subject:
+    caller_sub = canonical_platform_iri(caller.subject)
+    if _canonical(graph.owner) == caller_sub:
         return
     if graph.visibility == SHARED:
         squad_iri = caller.squad_iri()
         for entry in graph.readable_by:
-            if entry == caller.subject or (squad_iri is not None and entry.rstrip("/") == squad_iri):
+            norm = canonical_platform_iri(entry)
+            if norm == caller_sub or (squad_iri is not None and norm.rstrip("/") == squad_iri):
                 return
     raise Denial.forbidden(f"{caller.subject} is not permitted to read this {graph.visibility} graph")
 
