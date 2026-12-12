@@ -43,10 +43,11 @@ Optional extras, each added with `--extra <name>` (combine them in one command):
 uv sync --extra pose --extra gliner
 ```
 
-The `segment` extra depends on `mlx-sam3`, which is not on PyPI and is declared as a
-local path source in `pyproject.toml` (`[tool.uv.sources]`). Point that entry at your
-own checkout of `mlx-sam3` before you install with `--extra segment`. Without the
-extra, `/segment` fails when it first loads SAM3.
+The `segment` extra depends on `mlx-sam3`, which is not on PyPI. uv installs it from
+git, pinned to one commit of `github.com/subtexture-org/mlx_sam3` (`[tool.uv.sources]`
+in `pyproject.toml`). SAM3 and its weights are under Meta's SAM License; the
+weights download from Hugging Face (`mlx-community/sam3-image`) on first use. Without the extra, `/segment`
+fails when it first loads SAM3.
 
 Model weights are fetched from Hugging Face on first use or at first start and cached
 under `~/.cache/huggingface`. RTMW pose weights go to `~/.cache/rtmlib`.

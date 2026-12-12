@@ -42,7 +42,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# segment = SAM3 (mlx). mlx-sam3 is a local path dep (see tool.uv.sources) — not on PyPI.
+# segment = SAM3 (mlx). mlx-sam3 is not on PyPI; it installs from git (see tool.uv.sources).
 # Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
 segment = [
     "mlx-sam3",
@@ -75,7 +75,7 @@ pythonpath = ["src"]
 
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]
-mlx-sam3 = { path = "/Users/rob/repos/mlx_sam3", editable = true }
+mlx-sam3 = { git = "https://github.com/subtexture-org/mlx_sam3", rev = "8797c966775556b5a5fcf405f7e46d4d2f555f0f" }
 
 [project.scripts]
 iris  = "iris.door:main"     # the DOOR (:1215) — the whole rig: raises Arke + irisd, serves renders

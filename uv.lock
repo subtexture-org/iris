@@ -1159,7 +1159,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<0.29" },
     { name = "mlx-embeddings", specifier = "==0.1.0" },
     { name = "mlx-lm", specifier = "==0.31.3" },
-    { name = "mlx-sam3", marker = "extra == 'segment'", editable = "/Users/rob/repos/mlx_sam3" },
+    { name = "mlx-sam3", marker = "extra == 'segment'", git = "https://github.com/subtexture-org/mlx_sam3?rev=8797c966775556b5a5fcf405f7e46d4d2f555f0f" },
     { name = "mlx-vlm", specifier = "==0.6.1" },
     { name = "numpy", specifier = "==2.4.6" },
     { name = "onnxruntime", marker = "extra == 'pose'", specifier = ">=1.27.0" },
@@ -1595,7 +1595,7 @@ wheels = [
 [[package]]
 name = "mlx-sam3"
 version = "0.1.0"
-source = { editable = "/Users/rob/repos/mlx_sam3" }
+source = { git = "https://github.com/subtexture-org/mlx_sam3?rev=8797c966775556b5a5fcf405f7e46d4d2f555f0f#8797c966775556b5a5fcf405f7e46d4d2f555f0f" }
 dependencies = [
     { name = "ftfy" },
     { name = "huggingface-hub" },
@@ -1613,26 +1613,6 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "torch" },
     { name = "torchvision" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ftfy", specifier = ">=6.3.1" },
-    { name = "huggingface-hub", specifier = ">=1.1.6" },
-    { name = "iopath", specifier = ">=0.1.10" },
-    { name = "ipykernel", specifier = ">=7.1.0" },
-    { name = "ipympl", specifier = ">=0.9.3" },
-    { name = "ipywidgets", specifier = ">=8.1.8" },
-    { name = "matplotlib", specifier = ">=3.10.8" },
-    { name = "mlx", specifier = ">=0.30.0" },
-    { name = "numpy", specifier = ">=2.3.5" },
-    { name = "pillow", specifier = ">=12.0.0" },
-    { name = "regex", specifier = ">=2025.11.3" },
-    { name = "requests", specifier = ">=2.32.5" },
-    { name = "scikit-image", specifier = ">=0.25.2" },
-    { name = "scikit-learn", specifier = ">=1.8.0" },
-    { name = "torch", specifier = ">=2.9.1" },
-    { name = "torchvision", specifier = ">=0.24.1" },
 ]
 
 [[package]]
