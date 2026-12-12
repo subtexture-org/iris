@@ -16,10 +16,12 @@ HORAE="${HORAE:-http://127.0.0.1:1220}"
 ARKE="${ARKE:-http://127.0.0.1:1216}"
 STATE="${STATE:-$HOME/.local/state/iris/colab}"
 IDLE_MIN="${IDLE_MIN:-20}"
+MAX_FAILS="${MAX_FAILS:-3}"     # setups in a row that never come up before giving up
 CARDS="${CARDS:-G4;A100 --high-mem;A100;H100}"
 export HF_TOKEN_FILE TS_AUTHKEY_FILE
 : "${HF_TOKEN_FILE:?}" "${TS_AUTHKEY_FILE:?}"
 mkdir -p "$STATE"
+fails=0
 ts() { date '+%F %T'; }
 hq() { curl -s -m 10 "$HORAE/horae/health" | python3 -c 'import json,sys; print(json.load(sys.stdin)["clips"]["queued"])' 2>/dev/null || echo "?"; }
 card() { curl -s -m 10 "$ARKE/gen/ltx" | python3 -c 'import json,sys; d=json.load(sys.stdin)["servers"]; c=[v for k,v in d.items() if "colab" in k]; print("gone" if not c else ("down" if not c[0]["up"] else (c[0]["running"] or 0)+(c[0]["pending"] or 0)))' 2>/dev/null || echo "?"; }
@@ -61,13 +63,19 @@ while true; do
         sleep 30
         c=$(card); [[ "$c" =~ ^[0-9]+$ ]] && { up=1; break; }
         grep -q '^STOP' "$LOG" && break
+        # The cell exits only when setup or the kernel connection fails; waiting the
+        # rest of the 30 minutes would just bill an idle card.
+        kill -0 $CELL 2>/dev/null || { echo "$(ts) the setup cell on $S exited: $(grep -a -E 'Error|STOP' "$LOG" | tail -1)"; break; }
     done
     grep -a -E '^stage: (hardware|weights|tailnet device|torch|ready)' "$LOG" | sed "s/^/$(ts) /"
     if [ $up -eq 0 ]; then
-        echo "$(ts) $S did not come up as a clip server in 30 min; stopping it. $(grep -a '^STOP' "$LOG" | tail -1)"
+        fails=$((fails+1))
+        echo "$(ts) $S did not come up as a clip server ($fails in a row); stopping it. $(grep -a '^STOP' "$LOG" | tail -1)"
         $C stop -s "$S" >/dev/null 2>&1; kill $CELL 2>/dev/null
-        exit 1
+        [ $fails -ge $MAX_FAILS ] && { echo "$(ts) $MAX_FAILS setups in a row failed; giving up"; exit 1; }
+        sleep 60; continue
     fi
+    fails=0
     echo "$(ts) $S is up in Arke"
 
     idle=0; gone=0
