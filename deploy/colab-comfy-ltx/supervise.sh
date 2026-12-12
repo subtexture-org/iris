@@ -29,53 +29,72 @@ active() { $C usage 2>&1 | grep -o 'Active assignments: [0-9]*' | tr -dc 0-9; }
 name_of() { echo "ltx-$(echo "$1" | tr -d ' -' | tr 'A-Z' 'a-z')"; }
 
 while true; do
-    said=0
-    while true; do
-        q=$(hq); [ "$q" != "?" ] && [ "$q" -gt 0 ] && break
-        [ $said -eq 0 ] && { echo "$(ts) no clips queued in horae; waiting"; said=1; }
-        sleep 60
-    done
-    echo "$(ts) horae has $q clips queued; asking for a card"
-    IFS=';' read -ra tries <<< "$CARDS"
-    for t in "${tries[@]}"; do $C stop -s "$(name_of "$t")" >/dev/null 2>&1; done
+    if [ -n "${ADOPT:-}" ]; then
+        # Take over a session that is already up as a clip server (after a restart of
+        # this script), instead of stopping it and asking for a new card.
+        S=$ADOPT; ADOPT=; LOG="${ADOPT_LOG:-/dev/null}"; CELL=
+        echo "$(ts) adopted $S"
+    else
+        said=0
+        while true; do
+            q=$(hq); [ "$q" != "?" ] && [ "$q" -gt 0 ] && break
+            [ $said -eq 0 ] && { echo "$(ts) no clips queued in horae; waiting"; said=1; }
+            sleep 60
+        done
+        echo "$(ts) horae has $q clips queued; asking for a card"
+        IFS=';' read -ra tries <<< "$CARDS"
+        for t in "${tries[@]}"; do $C stop -s "$(name_of "$t")" >/dev/null 2>&1; done
 
-    S=; n=0
-    while [ -z "$S" ]; do
-        for t in "${tries[@]}"; do
-            set -- $t
-            if $C new -s "$(name_of "$t")" --gpu "$@" 2>&1 | grep -q 'Session READY'; then
-                S=$(name_of "$t"); echo "$(ts) assigned: $t ($($C usage 2>&1 | grep -o 'Usage rate: [0-9.]*/hr'))"; break
+        S=; n=0
+        while [ -z "$S" ]; do
+            for t in "${tries[@]}"; do
+                set -- $t
+                if $C new -s "$(name_of "$t")" --gpu "$@" 2>&1 | grep -q 'Session READY'; then
+                    S=$(name_of "$t"); echo "$(ts) assigned: $t ($($C usage 2>&1 | grep -o 'Usage rate: [0-9.]*/hr'))"; break
+                fi
+            done
+            [ -n "$S" ] && break
+            n=$((n+1)); [ $((n % 20)) -eq 1 ] && echo "$(ts) no card yet (round $n)"
+        done
+
+        LOG="$STATE/cell-$S-$(date +%m%d-%H%M).log"
+        launch() {
+            python3 "$HERE/make_cell.py" "$STATE/cell.py"
+            $C exec -s "$S" --timeout 0 -f "$STATE/cell.py" >> "$LOG" 2>&1 &
+            CELL=$!
+            sleep 20; rm -f "$STATE/cell.py"
+        }
+        launch; relaunch=0
+        echo "$(ts) setup running on $S (log $LOG)"
+
+        up=0
+        for i in $(seq 1 60); do
+            sleep 30
+            c=$(card); [[ "$c" =~ ^[0-9]+$ ]] && { up=1; break; }
+            grep -q '^STOP' "$LOG" && break
+            # The cell exits only when setup or the kernel connection fails; waiting the
+            # rest of the 30 minutes would just bill an idle card.
+            # `colab exec` can lose its kernel connection in the first seconds and then hang
+            # instead of exiting. The card is fine: run the cell again on it, twice at most.
+            if grep -a -q 'Connection was lost' "$LOG" && [ $relaunch -lt 2 ]; then
+                kill $CELL 2>/dev/null; relaunch=$((relaunch+1))
+                echo "$(ts) kernel connection lost on $S; running setup again ($relaunch)"
+                : > "$LOG"; launch; continue
+            fi
+            if ! kill -0 $CELL 2>/dev/null || grep -a -q 'Connection was lost' "$LOG"; then
+                echo "$(ts) the setup cell on $S failed: $(grep -a -E 'Error|STOP' "$LOG" | tail -1)"; break
             fi
         done
-        [ -n "$S" ] && break
-        n=$((n+1)); [ $((n % 20)) -eq 1 ] && echo "$(ts) no card yet (round $n)"
-    done
-
-    LOG="$STATE/cell-$S-$(date +%m%d-%H%M).log"
-    python3 "$HERE/make_cell.py" "$STATE/cell.py"
-    $C exec -s "$S" --timeout 0 -f "$STATE/cell.py" > "$LOG" 2>&1 &
-    CELL=$!
-    sleep 20; rm -f "$STATE/cell.py"
-    echo "$(ts) setup running on $S (log $LOG)"
-
-    up=0
-    for i in $(seq 1 60); do
-        sleep 30
-        c=$(card); [[ "$c" =~ ^[0-9]+$ ]] && { up=1; break; }
-        grep -q '^STOP' "$LOG" && break
-        # The cell exits only when setup or the kernel connection fails; waiting the
-        # rest of the 30 minutes would just bill an idle card.
-        kill -0 $CELL 2>/dev/null || { echo "$(ts) the setup cell on $S exited: $(grep -a -E 'Error|STOP' "$LOG" | tail -1)"; break; }
-    done
-    grep -a -E '^stage: (hardware|weights|tailnet device|torch|ready)' "$LOG" | sed "s/^/$(ts) /"
-    if [ $up -eq 0 ]; then
-        fails=$((fails+1))
-        echo "$(ts) $S did not come up as a clip server ($fails in a row); stopping it. $(grep -a '^STOP' "$LOG" | tail -1)"
-        $C stop -s "$S" >/dev/null 2>&1; kill $CELL 2>/dev/null
-        [ $fails -ge $MAX_FAILS ] && { echo "$(ts) $MAX_FAILS setups in a row failed; giving up"; exit 1; }
-        sleep 60; continue
+        grep -a -E '^stage: (hardware|weights|tailnet device|torch|ready)' "$LOG" | sed "s/^/$(ts) /"
+        if [ $up -eq 0 ]; then
+            fails=$((fails+1))
+            echo "$(ts) $S did not come up as a clip server ($fails in a row); stopping it. $(grep -a '^STOP' "$LOG" | tail -1)"
+            $C stop -s "$S" >/dev/null 2>&1; kill $CELL 2>/dev/null
+            [ $fails -ge $MAX_FAILS ] && { echo "$(ts) $MAX_FAILS setups in a row failed; giving up"; exit 1; }
+            sleep 60; continue
+        fi
+        fails=0
     fi
-    fails=0
     echo "$(ts) $S is up in Arke"
 
     idle=0; gone=0
