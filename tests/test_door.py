@@ -164,6 +164,21 @@ def test_render_503_carries_scope_and_verbatim_reason(monkeypatch):
     assert body2["reason"] == "backend_down" and body2["scope"] == "fleet"
 
 
+def test_render_4xx_from_the_render_server_is_a_422_not_a_500(monkeypatch):
+    """The render server rejecting the request is the request's fault: 422 with its
+    status and body, so a caller fails the job instead of retrying it forever."""
+    from iris import door, neoforge_proxy
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(neoforge_proxy, "_request",
+                        lambda *a, **k: (400, b'{"detail": "bad sampler"}', {}))
+    monkeypatch.setattr(neoforge_proxy, "_family_recipe", lambda *a, **k: {}, raising=False)
+    r = TestClient(door.app).post("/render", json={"prompt": "x"})
+    body = r.json()
+    assert r.status_code == 422, (r.status_code, body)
+    assert body["error"] == "render_request_rejected" and body["upstream_status"] == 400
+    assert body["scope"] == "request" and "bad sampler" in body["detail"]
+
+
 def test_alarm_shouts_on_two_misses_repeats_every_minute_and_says_back():
     """Failures are loud, not healed. The alarm never restarts anything;
     it crosses the strike line, shouts, repeats while down, and says when it is back."""

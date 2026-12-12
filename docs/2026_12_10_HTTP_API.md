@@ -180,7 +180,8 @@ Returns:
 ```
 
 Status: 422 for a wrong request (no prompt, a non-numeric number, malformed `loras`),
-503 when the render server is down, busy, or Iris is at `render.max_in_flight` (see the
+or when the render server itself rejects it with a 4xx (`error`
+`render_request_rejected`, with `upstream_status` and `detail`; do not retry); 503 when the render server is down, busy, or Iris is at `render.max_in_flight` (see the
 503 table above). The call waits for the image; there is no progress route.
 
 ### `POST /upscale`

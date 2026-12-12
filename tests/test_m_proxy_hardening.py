@@ -127,9 +127,10 @@ def test_a_non_utf8_error_body_is_still_the_right_error(monkeypatch):
         np_.submit_gpu_job("sdapi/v1/txt2img", {"prompt": "a rock"})
     assert ex.value.reason == "backend_down"
     np_ = fresh_proxy(monkeypatch, lambda *a, **k: (400, b"\xff\xfe\xfa nope", "text/html"))
-    with pytest.raises(RuntimeError) as ex:
+    from iris.eye import RenderRequestRejectedError
+    with pytest.raises(RenderRequestRejectedError) as ex:
         np_.submit_gpu_job("sdapi/v1/txt2img", {"prompt": "a rock"})
-    assert not isinstance(ex.value, (UnicodeDecodeError, RenderUnavailableError))
+    assert ex.value.upstream_status == 400
     assert np_.admission_state()["current_in_flight"] == 0
 
 

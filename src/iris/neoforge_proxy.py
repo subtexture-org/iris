@@ -54,7 +54,7 @@ import urllib.error
 import urllib.request
 
 from . import config
-from .eye import RenderUnavailableError
+from .eye import RenderRequestRejectedError, RenderUnavailableError
 
 # ── proxied paths + their visibility scope ──────────────────────────────────────
 # The KEY is the upstream path (also the Iris path suffix: neoforge/<key>).
@@ -463,8 +463,7 @@ def submit_gpu_job(endpoint: str, payload: dict, *, what: str = "render",
                 err.scope = upstream_scope
             raise err
         if status >= 400:
-            raise RuntimeError(
-                f"forge {what} HTTP {status}: {raw.decode('utf-8', 'replace')[:200]}")
+            raise RenderRequestRejectedError(status, raw.decode("utf-8", "replace"))
         try:
             result = _json.loads(raw)
             if not isinstance(result, dict):

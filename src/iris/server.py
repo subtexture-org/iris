@@ -60,7 +60,7 @@ from fastapi.responses import JSONResponse, Response
 
 from . import __version__, config
 from .eye import (Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
-                  RenderUnavailableError, TextRequestRejectedError,
+                  RenderUnavailableError, RenderRequestRejectedError, TextRequestRejectedError,
                   TextServerUnavailableError)
 
 app = FastAPI(
@@ -372,6 +372,16 @@ async def _text_server_unavailable_handler(request: Request,
                         content={"unavailable": "text_server", "reason": "backend_down",
                                  "scope": "irisd", "detail": str(exc)},
                         headers={"Retry-After": "10"})
+
+
+@app.exception_handler(RenderRequestRejectedError)
+async def _render_request_rejected_handler(request: Request, exc: RenderRequestRejectedError):
+    """The render server said the request is wrong (4xx): 422, not a retryable 503
+    and not a 500. Retrying the same request will not help."""
+    return JSONResponse(status_code=422,
+                        content={"error": "render_request_rejected", "scope": "request",
+                                 "upstream_status": exc.upstream_status,
+                                 "detail": exc.body[:2000]})
 
 
 @app.exception_handler(TextRequestRejectedError)
