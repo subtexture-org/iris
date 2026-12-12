@@ -31,7 +31,7 @@ dummy_image:  "~/.config/iris/dummy.png"
 # nothing in the door blocks on a model.
 server:
   host: "127.0.0.1"
-  port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5.
+  # port: 1215        # empty = [ports] iris in the stack config.toml, else 1215.
   # The door always writes its output to this file, however it was launched. Every line
   # is flushed on write: if the OS kills Iris for memory (SIGKILL), a buffered line would
   # be lost exactly when it is the only record of the death.

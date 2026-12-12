@@ -33,8 +33,9 @@ Directories follow the Subtexture layout shared by every service in the stack:
 | config dir | `$SUBTEXTURE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/subtexture`, else `~/.config/subtexture` |
 | state dir | `$SUBTEXTURE_STATE_DIR`, else `$XDG_STATE_HOME/subtexture`, else `~/.local/state/subtexture` |
 
-An empty environment variable counts as unset. Iris does not read a `[ports]` table:
-every port is a key of the section it belongs to, as listed below.
+An empty environment variable counts as unset. The door's port is `server.port` if
+set, else `iris` in the `[ports]` table of the stack-wide `config.toml`, else 1215.
+Every other port is a key of the section it belongs to, as listed below.
 
 ## Common setups
 
@@ -146,8 +147,8 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host` | `127.0.0.1` | Bind address of the door and also of `irisd`, which checks no credentials. Leave it on loopback unless you accept that anything that can reach the machine can call `irisd` directly. |
-| `port` | `1215` | The door's port. |
+| `host` | `127.0.0.1` | Bind address of the door. `irisd` and the sidecars always stay on loopback, since they check no credentials. |
+| `port` | empty | The door's port. Empty means `[ports] iris` in the stack config, else `1215`. |
 | `log_file` | empty | Empty means `<state>/logs/iris.log`. |
 | `log_max_mb` | `50` | Size cap for every log (door, `irisd`, sidecars). |
 | `log_keep` | `1` | Old files kept per log. |
@@ -202,9 +203,8 @@ Callers talk to Iris on port 1215. Iris forwards `/render` to Arke, which is on 
 | `render.ensure_arke_cmd` | empty | Command that starts a local Arke. When set and `render.url` is local, `iris start` starts Arke if it does not answer and `iris stop` stops whatever listens on that port. |
 | `gen.url` | empty | Arke's `/gen` address, for example `http://127.0.0.1:1216/gen`. Empty makes the `/gen` routes answer 404. |
 
-Note on an empty `render.url`: `/iris/health` then omits `render` from
-`configuredCapabilities`, but `/render` itself falls back to `http://127.0.0.1:7860`
-and answers 503 `backend_down` when nothing is there. It does not answer
+An empty `render.url` turns rendering off: `/iris/health` omits `render` from
+`configuredCapabilities`, and `/render`, `/upscale` and `/neoforge/*` answer 503
 `capability_unconfigured`.
 
 ### `aes` and `pose`

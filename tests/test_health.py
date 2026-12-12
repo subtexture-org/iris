@@ -268,7 +268,7 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
     assert str(example) in config.source()
     assert config.get("models", "load_at_boot") is False
     assert config.get("phala", "enabled") is True
-    assert config.get("server", "port") == 1215               # everything else: the packaged default
+    assert config.port() == 1215                              # everything else: the packaged default
     key = paths.secret_file("phala-api-key")
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("k\n")
@@ -282,3 +282,33 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
         assert door._down(True, NONE, {}) == []                # irisd up, models off: ok
     finally:
         key.unlink()
+
+
+def test_render_with_no_render_url_says_it_is_unconfigured(monkeypatch):
+    """An empty render.url makes the render lane answer 503 capability_unconfigured,
+    matching health, instead of trying a default address."""
+    from iris import config, door
+    real = config.get
+    monkeypatch.setattr(config, "get", lambda *k, default=None:
+                        "" if k == ("render", "url") else real(*k, default=default))
+    c = TestClient(door.app)
+    for method, route in (("post", "/render"), ("post", "/upscale"),
+                          ("get", "/neoforge/sdapi/v1/sd-models")):
+        r = getattr(c, method)(route, json={}) if method == "post" else c.get(route)
+        body = r.json()
+        assert r.status_code == 503, route
+        assert body["error"] == "capability_unconfigured" and body["capability"] == "render", route
+        assert "render.url" in body["hint"], route
+
+
+def test_the_door_port_comes_from_the_stack_ports_table(monkeypatch, tmp_path):
+    """No server.port in Iris's own config: the door uses [ports] iris from the
+    stack-wide config.toml, and 1215 when that is absent too."""
+    from iris import config
+    monkeypatch.setenv("SUBTEXTURE_CONFIG_DIR", str(tmp_path))
+    real = config.get
+    monkeypatch.setattr(config, "get", lambda *k, default=None:
+                        None if k == ("server", "port") else real(*k, default=default))
+    assert config.port() == 1215
+    (tmp_path / "config.toml").write_text("[ports]\niris = 2215\n")
+    assert config.port() == 2215

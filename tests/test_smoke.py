@@ -67,5 +67,5 @@ def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
     config.reload()
     assert config.resolve_tier()["tier"] == "medium"       # from the override
     assert config.get("render", "url")                      # INHERITED from the default
-    assert config.get("server", "port")                     # inherited
+    assert config.get("server", "host")                     # inherited
     config.reload()

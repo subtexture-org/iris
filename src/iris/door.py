@@ -83,6 +83,20 @@ async def _count(request: Request, call_next):
                                 (time.monotonic() - t0) * 1000)
 
 
+_RENDER_PATHS = ("/render", "/upscale", "/neoforge/")
+
+
+@app.middleware("http")
+async def _render_configured(request: Request, call_next):
+    """With render.url empty, the render lane answers 503 capability_unconfigured,
+    the same as /iris/health reporting render as not configured."""
+    p = request.url.path
+    if (p in _RENDER_PATHS[:2] or p.startswith(_RENDER_PATHS[2])) \
+            and not str(config.get("render", "url", default="") or "").strip():
+        return _unconfigured("render", "render.url", "no render server is configured")
+    return await call_next(request)
+
+
 # ── who may call what ────────────────────────────────────────────────────────────
 # The rules are Subtexture's and live in subtexture_auth; this block only sorts the
 # door's routes into classes and applies the gate to every request.
@@ -182,7 +196,7 @@ app.get("/neoforge/sdapi/v1/loras")(_mlx.neoforge_loras)
 
 # ── where irisd lives ───────────────────────────────────────────────────────────
 def _door_port() -> int:
-    return int(config.get("server", "port", default=1215) or 1215)
+    return config.port()
 
 
 def _mlx_port() -> int:
