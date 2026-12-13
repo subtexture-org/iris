@@ -1,0 +1,15 @@
+# percept v1.6 — v1.5 + app.py: /embed takes image AND text as one joint vector. v1.5 — layered on v1.3: app.py + nginx.conf (/pose replaces /see_pose in
+# both; every answer carries model/precision/provider from the node itself, so a
+# caller gets the same fields with or without the Iris door). v1.3 already holds every
+# package, so this is COPY only. The live tags were built without a pod, one file per
+# layer with crane (RUNBOOK "Build, one file at a time"); this is the equivalent.
+# History: v1.3 = SAM3 back to fp32 weights (the bf16 cast in v1.2 made segment return
+# nothing); v1.2 = htpasswd mode + per-model locks; v1.1 = the interpreter fix.
+# BASE is the full image built from ./Dockerfile; there is no default.
+ARG BASE
+FROM ${BASE}
+COPY app.py /app/percept/app.py
+COPY nginx.conf /etc/nginx/percept.conf
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]

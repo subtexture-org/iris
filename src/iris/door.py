@@ -1,0 +1,1536 @@
+"""Iris — the DOOR. The one address callers use (:1215), and nothing here blocks on a model.
+
+WHY TWO PROCESSES:
+
+    MLX binds its Metal command stream to the thread that created it. A model call
+    on any other thread aborts in C++, so every gaze in irisd runs on its main-thread
+    event loop, one at a time.
+
+    Offloading network routes (/render, /upscale) to worker threads inside the same
+    process is not enough: the event loop still accepts every request, dispatches it
+    to the thread pool, and writes the response back when the thread finishes. While
+    a multi-second gaze holds the main thread's event loop, no other request can
+    enter or leave.
+
+    Giving the models their own process (irisd) gives them a main thread of their
+    own, leaving the door's event loop free at all times:
+
+        callers ──→ iris  :1215  (THIS — router, no MLX loaded, never blocks)
+                      ├─→ arke  :1216       → render & clip servers (/render, /upscale, /gen)
+                      ├─→ irisd :1218       → on-device MLX models (gazes, local /percept/*)
+                      └─→ sidecars & nodes  → local sidecars (:1219-:1227) and remote percept/vlm
+
+WHAT LIVES HERE:
+  * Render lane (/render, /upscale, /neoforge/*): server.py's route functions
+    re-registered on this app so there is one body per route. Importing server.py
+    loads no model: eye.py imports MLX lazily inside methods.
+  * Health and auth (/iris/health, /health, /iris/whoami): Subtexture token gate,
+    unified readiness check, sidecar telemetry and two-hour request counts.
+  * Perception and extraction relays (/percept/*, /gliner2-*): forwards to irisd or
+    remote perception nodes (percept.mode), caption servers (vlm.local, tag:vlm
+    nodes, Phala), Bonsai-JEV, video-embed, Apple Vision, face, dino and GLiNER.
+  * Queued generation relay (/gen, /gen/*): verbatim passthrough to Arke.
+  * Catch-all forward (/{path}): forwards every other route verbatim to irisd
+    (503 backend_down when irisd is unreachable).
+
+LIFECYCLE: `iris daemon run|start|stop|restart|status` manages the whole rig: this
+door, irisd, enabled sidecars (vlm.local, vlm.jev, video_embed, apple_vision,
+gliner) and a managed Arke. `run` stays in the terminal; `start` detaches and
+returns once GET /iris/health answers. `iris start|stop|restart|status` are aliases.
+`irisd start|stop|restart|status` cycles the model process alone without
+interrupting renders.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from . import __version__, config, proc, service_token, sidecars
+from . import subtexture_auth as auth
+from . import server as _mlx
+from . import telemetry
+from .eye import RenderUnavailableError, SeePassError
+
+app = FastAPI(
+    title="Iris",
+    version=__version__,
+    description="The door. Render lane served here; every gaze forwarded to irisd.",
+)
+
+# ── the network lane, re-registered from server.py (one body per route) ─────────
+
+
+@app.middleware("http")
+async def _count(request: Request, call_next):
+    """One count per finished request in telemetry.last2h (GETs are polls, not work)."""
+    if request.method == "GET":
+        return await call_next(request)
+    t0 = time.monotonic()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        telemetry.last2h.record(telemetry.kind_of(request.url.path), status < 500,
+                                (time.monotonic() - t0) * 1000)
+
+
+# ── who may call what ────────────────────────────────────────────────────────────
+# The rules are Subtexture's and live in subtexture_auth; this block only sorts the
+# door's routes into classes and applies the gate to every request.
+#   open  GET /iris/health, /health, /iris/whoami, /openapi.json: never checked.
+#   use   everything else. Permissive (the default): no Authorization header is fine;
+#         a header that is sent and is not a valid token is 401. Enforced: a valid
+#         token is required; an identity's own token passes (the machine owner's
+#         included), a service's token needs the scope iris:use in its grant.
+# The mode is read again at most every two seconds, so it changes without a restart.
+#
+# Onward hops. irisd and the sidecars listen on loopback only and check nothing; the
+# caller's Authorization header is dropped before a request goes to them. Remote
+# percept and vlm nodes and the caption API get their own credentials and never the
+# caller's token. Arke runs the same check as this door: /gen passes the caller's
+# header through, and calls with no caller's header to pass (the render lane, the
+# door's own reads) present Iris's service token in enforced mode (service_token.py).
+SCOPE = "iris:use"
+_OPEN = {"/iris/health", "/health", "/iris/whoami", "/openapi.json"}
+gate = auth.Gate()
+
+
+def route_class(method: str, path: str) -> str:
+    return "open" if method == "GET" and path in _OPEN else "use"
+
+
+def _denied(denial: auth.Denial) -> JSONResponse:
+    body = {"error": denial.reason, "origin": "iris",
+            "reason": "unauthorized" if denial.status == 401 else "forbidden"}
+    if denial.required_scope:
+        body["scope_required"] = denial.required_scope
+    headers = {"WWW-Authenticate": denial.www_authenticate} if denial.www_authenticate else {}
+    return JSONResponse(status_code=denial.status, content=body, headers=headers)
+
+
+@app.middleware("http")
+async def _authorize(request: Request, call_next):
+    """The gate, outermost: a refused request reaches no handler and is not counted
+    as work in last2h."""
+    kind = route_class(request.method, request.url.path)
+    if kind != "open":
+        try:
+            gate.check(kind, request.headers.get("authorization"), SCOPE)
+        except auth.Denial as denial:
+            return _denied(denial)
+    return await call_next(request)
+
+
+async def _refuse_local_path(request: Request) -> JSONResponse | None:
+    """In enforced mode a caller may not name a file on this machine. irisd's routes
+    (/see, /aes, /vl, /see_embed, /embed, /segment, /see_pose, reached through the
+    relay below and through /percept/segment|embed|pose in local mode) accept an
+    `image_path` form field and open that path themselves; with it, anyone holding a
+    token could have the server read any image file the service user can. Enforced,
+    such a request is refused here and the caller uploads the bytes as `image`.
+    Permissive, nothing changes. Returns the refusal, or None to go on."""
+    if gate.mode() != auth.ENFORCED:
+        return None
+    ctype = request.headers.get("content-type", "").lower()
+    if not ctype.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        return None
+    await request.body()                              # cached: the handler reads it again
+    try:
+        form = await request.form()
+    except Exception:                                 # noqa: BLE001 — not a form irisd will accept either
+        return None
+    if not str(form.get("image_path") or "").strip():
+        return None
+    return JSONResponse(status_code=403, content={
+        "error": "image_path is refused in enforced mode: upload the image bytes in the "
+                 "`image` field instead of naming a file on this machine",
+        "origin": "iris", "reason": "forbidden", "field": "image_path"})
+
+
+# Arke requests made by the shared render code go through one function. In the door
+# process it is wrapped so that, in enforced mode, a request with no Authorization
+# header carries Iris's service token.
+from . import neoforge_proxy as _np                   # noqa: E402
+
+_arke_request = _np._request
+
+
+def _arke_request_with_token(upstream_path: str, *, headers: dict | None = None, **kw):
+    return _arke_request(upstream_path, headers=service_token.headers(gate.mode(), headers), **kw)
+
+
+_np._request = _arke_request_with_token
+
+app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
+app.exception_handler(SeePassError)(_mlx._see_pass_handler)
+
+app.post("/render")(_mlx.render)
+app.post("/upscale")(_mlx.upscale)
+app.get("/neoforge/internal/ping")(_mlx.neoforge_ping)
+app.get("/neoforge/sdapi/v1/sd-models")(_mlx.neoforge_sd_models)
+app.get("/neoforge/sdapi/v1/loras")(_mlx.neoforge_loras)
+
+
+# ── where irisd lives ───────────────────────────────────────────────────────────
+def _door_port() -> int:
+    return int(config.get("server", "port", default=1215) or 1215)
+
+
+def _mlx_port() -> int:
+    return int(config.get("mlx", "port", default=1218) or 1218)
+
+
+def _mlx_base() -> str:
+    host = config.get("mlx", "host") or "127.0.0.1"
+    return f"http://{host}:{_mlx_port()}"
+
+
+# ── health: one definition of ok, used by /health, /iris/health and `iris status` ──
+# The door is ok when all of these hold:
+#   * irisd answers (busy inside a gaze counts as answering);
+#   * every model irisd should hold is loaded, unless models.load_at_boot is false:
+#     then "models off" is the intended state, not a fault;
+#   * every ENABLED sidecar is up, which means it answers and its model reports loaded;
+#   * the alarm holds nothing (irisd or a managed Arke missing for two checks running).
+# Whatever fails is named in `down`. GET /iris/health reads only memory (the telemetry
+# poller's last reading, at most telemetry.POLL_S old). GET /health applies the same
+# rule to a live probe of irisd, so the two can differ only by the age of the reading.
+_last_mlx: dict = {}
+_last_mlx_at: float | None = None
+_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+_NOT_READY = {"sam3": False, "vl": False, "embed": False, "text": False}
+
+
+def _models_off() -> bool:
+    """models.load_at_boot false: irisd holds nothing on purpose."""
+    return config.get("models", "load_at_boot", default=True) is False
+
+
+def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
+    """The one rule. Everything that makes the door not ok, by name."""
+    down = set(_alarm.down_now())
+    if not irisd_up:
+        down.add("irisd")
+    elif not _models_off() and not (ready and all(ready.values())):
+        down.add("models")
+    down |= {n for n, s in side.items()
+             if n != "irisd" and s.get("enabled") and s.get("up") is not True}
+    return sorted(down)
+
+
+def _irisd_cached(side: dict) -> tuple[bool, dict]:
+    """(answering, model readiness) from the poller's last reading of irisd."""
+    s = side.get("irisd") or {}
+    up = s.get("up") is True
+    ready = dict(s.get("ready") or _last_mlx.get("ready") or _NOT_READY)
+    return up, (ready if up else {k: False for k in ready})
+
+
+@app.get("/health")
+def health():
+    """The door's health with a live reading of irisd. irisd is a field here, never a
+    dependency: the probe distinguishes refused (down), accepted but silent for 0.5 s
+    (up and busy inside a gaze, which is normal) and answered (up; its model roster is
+    cached so a busy tick still reports the last true one)."""
+    global _last_mlx, _last_mlx_at
+    base = _mlx_base()
+    mlx: dict = {"url": base, "up": False, "busy": False}
+    try:
+        # read=0.5 is the ceiling on this route's latency while irisd is in a gaze; an
+        # idle irisd answers in well under that.
+        r = httpx.get(base + "/health",
+                      timeout=httpx.Timeout(connect=1.0, read=0.5, write=1.0, pool=1.0))
+        if r.status_code == 200:
+            _last_mlx, _last_mlx_at = r.json(), time.time()
+            mlx["up"] = True
+        else:
+            mlx["up"] = True
+            mlx["error"] = f"HTTP {r.status_code}"
+    except httpx.ReadTimeout:
+        mlx["up"], mlx["busy"] = True, True     # listener accepted; the loop is in a gaze
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        mlx["up"] = False
+    except Exception as e:                       # never let the probe take health down
+        mlx["error"] = f"{type(e).__name__}: {e}"[:160]
+    if _last_mlx_at is not None:
+        mlx["age_s"] = round(time.time() - _last_mlx_at, 1)
+    ready = dict(_last_mlx.get("ready") or _NOT_READY)
+    if not mlx["up"]:
+        ready = {k: False for k in ready}         # a dead irisd is not ready, whatever it said last
+    from . import percept
+    if percept.spec() is not None:            # keep the roster warm; never block on it
+        threading.Thread(target=percept.refresh, name="percept-refresh", daemon=True).start()
+    side = telemetry.sidecars()
+    down = _down(mlx["up"], ready, side)
+    body = {
+        "ok": not down,
+        "role": "door",
+    }
+    if down:
+        body["alarm"] = _alarm.text() or "; ".join(down)
+        body["down"] = down
+    return body | {
+        "config_source": config.source(),
+        "tier": _last_mlx.get("tier") or config.get("tier") or "max",
+        "models": _last_mlx.get("models") or {},
+        "ready": ready,
+        "models_off": _models_off(),
+        "mlx": mlx,
+        "percept": percept.snapshot(),
+        "last2h": telemetry.last2h.snapshot(),
+        "sidecars": side,
+    } | ({"gen": g} if (g := _gen_summary()) is not None else {})
+
+
+def _configured_capabilities() -> list[str]:
+    """What this door is set up to serve, from config alone: the names a caller can
+    expect to work once the processes behind them are up."""
+    from . import percept, phala, vlm
+    caps = []
+    try:
+        m = percept.mode()
+    except ValueError:
+        m = "off"
+    if m == "nodes":
+        caps += ["segment", "embed", "pose", "depth"]
+    elif m == "local" and not _models_off():
+        caps += ["segment", "embed", "pose"]
+    if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
+        caps.append("vlm")
+    for name in ("face", "dino"):
+        sec = config.section(name)
+        if sec.get("enabled") and sec.get("url"):
+            caps.append(name)
+    caps += [sc.name for sc in sidecars.SIDECARS
+             if sc.probed and sc.name != "vlm.local" and sc.enabled()]
+    if str(config.get("render", "url", default="") or "").strip():
+        caps.append("render")
+    if _gen_base() is not None:
+        caps.append("gen")
+    return caps
+
+
+def _upstream_last_answer(side: dict) -> dict:
+    """By name, for each enabled process behind the door: how its last health probe
+    went and when. Built from the poller's cache; nothing is asked here."""
+    out = {}
+    for name, s in side.items():
+        if not s.get("enabled") or "at" not in s:
+            continue
+        status = ("busy" if s.get("busy") else "up" if s.get("up") is True
+                  else "loading" if s.get("loading") else "down")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["at"]))
+        out[name] = {"ok": s.get("up") is True, "status": status,
+                     "detail": s.get("error"), "asOf": at, "at": at}
+    return out
+
+
+@app.get("/iris/whoami", tags=["health"], summary="Who the door takes the caller to be")
+def iris_whoami(request: Request) -> dict:
+    """No Authorization header: `caller` and `actor` are null. A valid token: the
+    caller's address, and the service acting for it when it is a service token. A
+    token that is not accepted: 401, in either mode. Never needs a token itself."""
+    try:
+        caller = gate.identify(request.headers.get("authorization"))
+    except auth.Denial as denial:
+        return _denied(denial)
+    return auth.whoami_body(caller, service="iris", authMode=gate.mode())
+
+
+@app.get("/iris/health", tags=["health"],
+         summary="The door's health from memory only: alarms, sidecars, two-hour counts")
+def iris_health():
+    """Reads memory and nothing else, so it answers in milliseconds whatever irisd or a
+    sidecar is doing. Sidecar states are at most telemetry.POLL_S old (see age_s). `ok`
+    follows the same rule as /health; /health additionally probes irisd live."""
+    from . import paths, percept
+    side = telemetry.sidecars()
+    irisd_up, ready = _irisd_cached(side)
+    down = _down(irisd_up, ready, side)
+    body = {"ok": not down, "service": "iris", "role": "door", "version": __version__,
+            "port": _door_port(), "startedAt": _STARTED_AT, "authMode": gate.mode()}
+    if gate.mode_error:
+        body["authModeError"] = gate.mode_error       # the setting is malformed: enforced
+    if down:
+        body["down"] = down
+    return body | {
+        "config_source": config.source(),
+        "configuredCapabilities": _configured_capabilities(),
+        "ready": ready,
+        "models_off": _models_off(),
+        "sidecars": side,
+        "upstreamLastAnswer": _upstream_last_answer(side),
+        "percept": percept.snapshot(),
+        "last2h": telemetry.last2h.snapshot(),
+    }
+
+
+# ── the alarm: a sibling that dies is SHOUTED about, never quietly restarted ────────
+# Failures must be loud, not healed in the dark. No launchd, no keeper, no automatic
+# respawn — the door's job is to make the failure impossible to miss: /health goes
+# ok:false with `alarm` and `down`, a banner lands in the door's log every minute for
+# as long as it lasts, and macOS gets a notification on the way down and on the way
+# back. Putting it back is an operator's decision (`irisd start`).
+_ALARM_TICK_S = 15.0
+_ALARM_STRIKES = 2          # two consecutive misses (30 s) before it is a failure, not a blip
+_ALARM_REPEAT_S = 60.0
+
+
+class _Alarm:
+    """State for one door: which managed siblings are down and since when. The
+    decision half is pure (observe/text) so it can be tested with a fake clock."""
+
+    def __init__(self, *, strikes: int = _ALARM_STRIKES, repeat_s: float = _ALARM_REPEAT_S):
+        self.strikes, self.repeat_s = strikes, repeat_s
+        self.misses: dict[str, int] = {}
+        self.since: dict[str, float] = {}
+        self.last_shout: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def observe(self, name: str, up: bool, now: float) -> str | None:
+        """One reading. Returns 'down' the moment a sibling crosses the strike line,
+        'repeat' when a standing alarm is due another shout, 'back' when it
+        recovers, else None."""
+        with self._lock:
+            if up:
+                self.misses[name] = 0
+                if name in self.since:
+                    del self.since[name]
+                    self.last_shout.pop(name, None)
+                    return "back"
+                return None
+            self.misses[name] = self.misses.get(name, 0) + 1
+            if self.misses[name] < self.strikes:
+                return None
+            if name not in self.since:
+                self.since[name] = now
+                self.last_shout[name] = now
+                return "down"
+            if now - self.last_shout.get(name, 0) >= self.repeat_s:
+                self.last_shout[name] = now
+                return "repeat"
+            return None
+
+    def down_now(self) -> list[str]:
+        with self._lock:
+            return list(self.since)
+
+    def text(self) -> str:
+        with self._lock:
+            parts = [f"{n} DOWN since {time.strftime('%H:%M:%SZ', time.gmtime(t))} "
+                     f"({time.time() - t:.0f}s)" for n, t in self.since.items()]
+        return "; ".join(parts) or ""
+
+
+_alarm = _Alarm()
+
+
+def _shout(kind: str, name: str, port: int) -> None:
+    stamp = time.strftime("%H:%M:%SZ", time.gmtime())
+    if kind == "back":
+        msg = f"{name} is back on :{port}"
+        print(f"  iris.alarm: {stamp} {msg}", file=sys.stderr)
+    else:
+        msg = f"{name} is NOT listening on :{port} — {_alarm.text()}. Nothing restarts it: `{name} start`"
+        print("\n" + "!" * 78 + f"\n  iris.alarm: {stamp} {msg}\n" + "!" * 78 + "\n", file=sys.stderr)
+    if kind in ("down", "back") and config.get("server", "notify", default=True) and sys.platform == "darwin":
+        try:
+            import subprocess
+            subprocess.Popen(["osascript", "-e",
+                              f'display notification "{msg}" with title "Iris" sound name "Basso"'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:                                # noqa: BLE001 — a notification is a courtesy
+            pass
+
+
+def _alarm_loop() -> None:
+    while True:
+        time.sleep(_ALARM_TICK_S)
+        now = time.time()
+        try:
+            port = _mlx_port()                    # watched whether or not this door manages it
+            kind = _alarm.observe("irisd", proc.listener_pid(port) is not None, now)
+            if kind:
+                _shout(kind, "irisd", port)
+            managed = _mlx._managed_arke()
+            if managed:
+                kind = _alarm.observe("arke", proc.listener_pid(managed[1]) is not None, now)
+                if kind:
+                    _shout(kind, "arke", managed[1])
+        except Exception as ex:                          # noqa: BLE001 — the alarm never dies
+            print(f"  iris.alarm: check failed ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
+# ── the forward: everything not claimed above goes to irisd verbatim ────────────
+_HOP_BY_HOP = {"host", "content-length", "transfer-encoding", "connection", "keep-alive"}
+_RELAY_HEADERS = {"content-type", "retry-after"}
+_aclient: httpx.AsyncClient | None = None
+
+
+def _client() -> httpx.AsyncClient:
+    """One pooled client per process. Read timeout is LONG by design: gazes such as
+    /see or /move can run for minutes under load, and a short timeout here would 504
+    healthy work. Connect is short: irisd's blocked loop does not stop the kernel
+    accepting, so connect failing means it is genuinely gone."""
+    global _aclient
+    if _aclient is None:
+        read = float(config.get("mlx", "proxy_read_timeout_secs", default=900) or 900)
+        _aclient = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=2.0, read=read, write=60.0, pool=10.0),
+            limits=httpx.Limits(max_connections=256, max_keepalive_connections=32),
+        )
+    return _aclient
+
+
+async def _relay(url: str, request: Request, *, label: str, timeout: float,
+                 default_ctype: str, stream: bool = False) -> Response:
+    """POST the caller's body to `url` and return the answer unchanged: status, body
+    and content-type. The body is read whole, or passed through as it arrives when
+    `stream` is set (large uploads). A transport failure is 503 backend_down. Every
+    relay shares the one pooled client; `timeout` applies to this request only."""
+    content = request.stream() if stream else await request.body()
+    try:
+        r = await _client().post(url, content=content, timeout=httpx.Timeout(timeout),
+                                 headers={"content-type": request.headers.get("content-type",
+                                                                              default_ctype)})
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"{label} {url} unreachable ({type(e).__name__})")
+    return Response(content=r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"))
+
+
+def _unavailable(status: int, detail: str, reason: str = "backend_down") -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={"unavailable": "model_server", "reason": reason, "scope": "fleet", "detail": detail},
+        headers={"Retry-After": "10"},
+    )
+
+
+def _unconfigured(capability: str, key: str, detail: str) -> JSONResponse:
+    """503 for a capability this install has not turned on. The body says so in a form
+    a program can act on: `error` is "capability_unconfigured", `capability` names it
+    and `hint` names the config key to set. The older fields (`unavailable`, `reason`,
+    `scope`, `detail`) and Retry-After are still there for callers that read them."""
+    from . import paths
+    where = str(paths.config_dir() / "iris" / "config.toml").replace(str(Path.home()), "~", 1)
+    r = _unavailable(503, detail)
+    body = {"error": "capability_unconfigured", "capability": capability,
+            "hint": f"set {key} in {where}"}
+    import json
+    return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                        content=body | json.loads(r.body))
+
+
+def _node_form(props: dict, required: list[str]) -> dict:
+    """OpenAPI for a route that relays a multipart body verbatim.
+
+    The route takes the raw request, so FastAPI can infer nothing: these schemas are
+    written by hand to match the perception node's own signature
+    (deploy/salad-percept/app.py). Defaults shown are the NODE's — this door sends
+    only what the caller sent, and a field left out is defaulted there, not here."""
+    return {"requestBody": {"required": True, "content": {"multipart/form-data": {
+        "schema": {"type": "object", "properties": props, "required": required}}}}}
+
+
+_IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image, as an upload"}
+
+
+# ── /percept/*: one backend, chosen by percept.mode ─────────────────────────────
+# /percept/segment, /percept/embed, /percept/pose and /percept/depth go to exactly one
+# place, set in config and never switched at runtime:
+#   nodes → a tailnet percept node (no node ready → 503 backend_down);
+#   local → irisd's own models on this machine (no local depth model → 503).
+# Never a quiet fallback from one to the other: the two are different builds of each
+# model (precision, runtime, embed instruction), so their vectors are not
+# interchangeable. Every answer is stamped with model/precision/provider so a caller
+# can keep them apart.
+#
+# One route per model, and each is a pure relay of that model's own API:
+# the caller's bytes go to the backend as they arrived, the backend's bytes come back as
+# they were sent, status and content-type included. This door declares no fields, fills
+# in no defaults and reads no files. The node's API is the contract; see
+# deploy/salad-percept/app.py for it. irisd's routes take the same fields.
+_LOCAL_PERCEPT = {"segment": "segment", "embed": "embed", "pose": "see_pose"}
+
+
+async def _percept_gaze(gaze: str, request: Request) -> Response:
+    from . import percept
+    m = percept.mode()
+    if m == "off":
+        return _unconfigured(gaze, "percept.enabled = true",
+                             "percept is disabled in iris.yml (percept.enabled)")
+    if m == "local":
+        if gaze not in _LOCAL_PERCEPT:
+            return _unconfigured(gaze, 'percept.mode = "nodes"',
+                                 f"no local {gaze} model; percept.mode is local "
+                                 f"(set it to nodes to use remote percept nodes)")
+        return await _forward(_LOCAL_PERCEPT[gaze], request)
+    body = await request.body()
+    ctype = request.headers.get("content-type", "application/octet-stream")
+    out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
+    if out is None:
+        snap = percept.snapshot()
+        # Never `busy`: a busy node queues the gaze, so the only 503 here
+        # is no node ready, or every ready node failing the call.
+        return _unavailable(503, f"no percept node could take {gaze} "
+                                 f"(ready: {snap.get('ready') or []})", reason="backend_down")
+    status, content, out_ctype = out
+    return Response(content=content, status_code=status, media_type=out_ctype)
+
+
+@app.post("/percept/segment", tags=["percept"], summary="Grounded regions from the percept backend (percept.mode: local or nodes)",
+          openapi_extra=_node_form({
+              "prompts": {"type": "string", "description": "comma-separated nouns to ground, e.g. woman,dog"},
+              "image": _IMAGE_FIELD,
+              "confidence": {"type": "number", "description": "node default 0.4"},
+              "polygon_verts": {"type": "integer", "description": "node default 16"}},
+              ["prompts"]))
+async def percept_segment(request: Request):
+    """Relayed verbatim to the perception node's own POST /segment (mode nodes), or
+    to irisd's POST /segment (mode local) (multipart: image,
+    prompts, and whatever else that route takes). Its answer is returned unchanged."""
+    return await _percept_gaze("segment", request)
+
+
+@app.post("/percept/embed", tags=["percept"], summary="Recall vector from the percept backend (percept.mode: local or nodes)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "text": {"type": "string", "description": "embedded jointly with the image, or alone"}},
+              []))
+async def percept_embed(request: Request):
+    """Relayed verbatim to the perception node's own POST /embed (mode nodes), or
+    to irisd's POST /embed (mode local). Its answer is
+    returned unchanged."""
+    return await _percept_gaze("embed", request)
+
+
+@app.post("/percept/pose", tags=["percept"], summary="Whole-body pose from the percept backend (percept.mode: local or nodes)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "with_keypoints": {"type": "boolean", "description": "node default true"}},
+              []))
+async def percept_pose(request: Request):
+    """Relayed verbatim to the perception node's own POST /pose (mode nodes), or
+    to irisd's POST /see_pose (mode local). Its answer is
+    returned unchanged."""
+    return await _percept_gaze("pose", request)
+
+
+@app.post("/percept/depth", tags=["percept"], summary="Monocular depth from a remote percept node (percept.mode nodes only)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, []))
+async def percept_depth(request: Request):
+    """Relayed verbatim to the perception node's own POST /depth (mode nodes only). Its answer is
+    returned unchanged."""
+    return await _percept_gaze("depth", request)
+
+
+_JEV_IMG = {"image": "data:image/png;base64,iVBORw0KGgo..."}
+_VLM_JEV_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {
+        "schema": {"type": "object", "required": ["kind", "state", "question"], "properties": {
+            "kind": {"type": "string", "enum": ["noul", "score", "choice"],
+                     "description": "noul = yes/no (options false, true); score = 0-5; "
+                                    "choice = one of the 2-16 `options` you pass"},
+            "state": {"description": "What the question is about: a string, or a list of strings "
+                                     "and {\"image\": \"data:image/...;base64,...\"} objects. Images "
+                                     "only as data: URLs; file paths and web addresses get a 400.",
+                      "oneOf": [{"type": "string"}, {"type": "array", "items": {"oneOf": [
+                          {"type": "string"},
+                          {"type": "object", "required": ["image"],
+                           "properties": {"image": {"type": "string"}}}]}}]},
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 16,
+                        "description": "choice only"},
+            "debug": {"type": "boolean", "default": False,
+                      "description": "adds raw logprobs, bias, temperature and timings"}}},
+        "examples": {
+            "yes/no": {"value": {"kind": "noul", "state": [_JEV_IMG],
+                                 "question": "Is there a person in this image?"}},
+            "score 0-5": {"value": {"kind": "score", "state": [_JEV_IMG],
+                                    "question": "How well lit is this scene?"}},
+            "choice": {"value": {"kind": "choice", "state": [_JEV_IMG],
+                                 "question": "What is the main colour of the walls?",
+                                 "options": ["white", "green", "blue", "red"]}}}}}},
+    "responses": {"200": {"description": "Probabilities over the options, from one forward pass",
+                          "content": {"application/json": {"example": {
+                              "kind": "noul", "options": ["false", "true"],
+                              "probabilities": [0.037, 0.963], "choice_index": 1, "choice": "true",
+                              "elapsed_seconds": 11.2, "n_prompt_tokens": 1068, "n_cached": 0,
+                              "model": "dakebakery/Bonsai-JEV", "protocol": "jev27-bare-v1"}}}},
+                  "400": {"description": "bad kind, wrong number of options, or an image that is not a data: URL"},
+                  "500": {"description": "llama-server failed on a valid request"},
+                  "503": {"description": "vlm-jev disabled in iris.yml or its servers unreachable"}}}
+
+
+@app.post("/percept/vlm-jev", tags=["percept"], summary="Calibrated yes/no, 0-5 or choice answers about images (Bonsai-JEV on the Mac)",
+          openapi_extra=_VLM_JEV_DOC)
+async def percept_vlm_jev(request: Request):
+    """Relayed verbatim to Bonsai-JEV's POST /v1/decide (iris/vlm_jev.py) at vlm.jev.url.
+    JSON body {kind, state, question, options?}; images only as data: URLs. Its answer
+    is forwarded unchanged; disabled or unreachable → 503 backend_down."""
+    from . import vlm_jev
+    s = vlm_jev.settings()
+    if not s["enabled"]:
+        return _unconfigured("vlm.jev", "vlm.jev.enabled = true (and vlm.jev.dir)",
+                             "vlm-jev is disabled in iris.yml (vlm.jev.enabled)")
+    url = f"http://{s['host']}:{s['port']}/v1/decide"
+    return await _relay(url, request, label="vlm-jev", timeout=600, default_ctype="application/json")
+
+
+_VIDEO_EMBED_DOC = {
+    "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["video"], "properties": {
+            "video": {"type": "string", "format": "binary",
+                      "description": "the video, as an upload (anything ffmpeg reads: mp4, mov, webm ...)"},
+            "text": {"type": "string", "description": "optional text embedded jointly with the video"},
+            "fps": {"type": "number", "description": "frames per second of video to look at; server default 1"},
+            "max_frames": {"type": "integer",
+                           "description": "most frames, spread evenly over the clip; server default 64"}}}}}},
+    "responses": {"200": {"description": "One vector for the whole video, in the same space as /percept/embed",
+                          "content": {"application/json": {"example": {
+                              "vector": [0.0123, -0.0456, "... 2048 numbers"], "dim": 2048, "frames": 12,
+                              "frame_times": [0.0, 1.0, 2.0, "..."], "duration_seconds": 12.042,
+                              "input_tokens": 3725, "truncated": False, "elapsed_seconds": 6.1,
+                              "model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
+                              "precision": "8bit-mlx", "provider": "mac"}}}},
+                  "422": {"description": "the upload is not a video ffmpeg can decode; do not retry"},
+                  "500": {"description": "the model failed on a readable video; retry later"},
+                  "503": {"description": "video-embed disabled in iris.yml, still loading, or unreachable"}}}
+
+
+@app.post("/percept/video-embed", tags=["percept"],
+          summary="Recall vector for a whole video (Qwen3-VL-Embedding-2B on the Mac) — video only",
+          openapi_extra=_VIDEO_EMBED_DOC)
+async def percept_video_embed(request: Request):
+    """Relayed verbatim to iris/video_embed.py's POST /embed at video_embed.url: multipart
+    `video` (+ optional `text`, `fps`, `max_frames`). For VIDEOS only; images and text go
+    to /percept/embed. The vector shares /percept/embed's index (same model, cosine
+    0.999 to the bf16 model). Its answer is forwarded unchanged; disabled or unreachable
+    → 503 backend_down."""
+    from . import video_embed
+    s = video_embed.settings()
+    if not s["enabled"]:
+        return _unconfigured("video_embed", "video_embed.enabled = true",
+                             "video-embed is disabled in iris.yml (video_embed.enabled)")
+    url = f"http://{s['host']}:{s['port']}/embed"
+    return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
+
+
+async def _apple_vision(route: str, request: Request):
+    """Relay a multipart body verbatim to iris/apple_vision.py at apple_vision.url and
+    return its answer unchanged; disabled or unreachable → 503 backend_down. Every
+    answer carries `model`, `revision` (Apple's request revision), `os_version`,
+    `provider`, `image_width`, `image_height` and `elapsed_seconds`."""
+    from . import apple_vision
+    s = apple_vision.settings()
+    if not s["enabled"]:
+        return _unconfigured("apple_vision", "apple_vision.enabled = true",
+                             "apple-vision is disabled in iris.yml (apple_vision.enabled)")
+    url = f"http://{s['host']}:{s['port']}/{route}"
+    return await _relay(url, request, label="apple-vision", timeout=120, default_ctype="", stream=True)
+
+
+@app.post("/percept/aesthetics", tags=["percept"],
+          summary="Aesthetics score and utility flag (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+async def percept_aesthetics(request: Request):
+    """Apple's CalculateImageAestheticsScoresRequest. `overall_score` runs from -1 to 1.
+    `is_utility` is true for screenshots, documents, receipts and diagrams; on many of
+    those the score is exactly 0, so read the flag, not the score. Relayed verbatim to
+    iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("aesthetics", request)
+
+
+@app.post("/percept/ocr", tags=["percept"],
+          summary="Text in the image, line by line with confidence (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "languages": {"type": "string", "description": "comma-separated, e.g. en-US,zh-Hans; absent = Apple's default"},
+              "detect_language": {"type": "boolean", "description": "absent = Apple's default"},
+              "language_correction": {"type": "boolean", "description": "absent = Apple's default"},
+              "level": {"type": "string", "description": "accurate or fast; server default accurate"}},
+              ["image"]))
+async def percept_ocr(request: Request):
+    """Apple's RecognizeTextRequest. `lines` holds one entry per line found: `text`,
+    `confidence` (0 to 1) and `box` (x, y, width, height as fractions of the image,
+    measured from the top-left corner). Keep the confidence: text that a render only
+    imitates comes back as nonsense lines, and confidence is the only filter. Relayed
+    verbatim to iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("ocr", request)
+
+
+@app.post("/percept/labels", tags=["percept"],
+          summary="Labels from Apple's fixed list of 1,303 (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "confidence": {"type": "number", "description": "lowest confidence returned; server default 0.3"}},
+              ["image"]))
+async def percept_labels(request: Request):
+    """Apple's ClassifyImageRequest. `labels` holds every label at or above `confidence`,
+    highest first, each with its own confidence; the answer echoes the threshold used.
+    Relayed verbatim to iris/apple_vision.py; 422 = not an image, do not retry."""
+    return await _apple_vision("labels", request)
+
+
+@app.post("/percept/featureprint", tags=["percept"],
+          summary="Image similarity vector, 768 numbers (Apple Vision, on the Mac)",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]))
+async def percept_featureprint(request: Request):
+    """Apple's GenerateImageFeaturePrintRequest. `vector` is 768 floats exactly as Apple
+    returns them, with `dim`. It compares images with images only, and it is NOT in
+    /percept/embed's space: keep it in an index of its own, keyed on `model`, `revision`
+    and `os_version`. Relayed verbatim to iris/apple_vision.py; 422 = not an image."""
+    return await _apple_vision("featureprint", request)
+
+
+_GLINER_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {
+        "type": "object", "required": ["texts", "tasks"], "properties": {
+            "texts": {"type": "array", "items": {"type": "string"}},
+            "tasks": {"type": "object", "description": "exactly what gliner2's classify_text takes: "
+                      "{head: [labels]} or {head: {labels: {label: description}, multi_label, cls_threshold}}"},
+            "threshold": {"type": "number"}, "include_confidence": {"type": "boolean"},
+            "include_spans": {"type": "boolean"}, "batch_size": {"type": "integer"},
+            "max_len": {"type": "integer"}}},
+        "example": {"texts": ["no, that's wrong, switch back"],
+                    "tasks": {"tone": ["correcting", "celebrating", "frustrated", "neutral"]},
+                    "include_confidence": True}}}},
+    "responses": {"200": {"description": "one result per text, in order, as batch_classify_text returns it",
+                          "content": {"application/json": {"example": {
+                              "results": [{"tone": {"label": "correcting", "confidence": 0.64}}],
+                              "model": "fastino/GLiNER2.5-Decide", "queued_seconds": 0.0,
+                              "elapsed_seconds": 0.08}}}},
+                  "400": {"description": "the body or tasks are invalid; do not retry"},
+                  "500": {"description": "the model failed on a valid body; retry later"},
+                  "503": {"description": "gliner disabled in iris.yml, still loading, or unreachable"}}}
+
+
+@app.post("/gliner2-decide", tags=["text"],
+          summary="Classify texts with labels given at call time (GLiNER2.5-Decide, on the Mac's processor)",
+          openapi_extra=_GLINER_DOC)
+async def gliner2_decide(request: Request):
+    """Relayed verbatim to iris/gliner.py's POST /classify at gliner.url. The body is
+    gliner2's own batch_classify_text arguments (`texts`, `tasks`, optional `threshold`,
+    `include_confidence`, `include_spans`, `batch_size`, `max_len`); its answer is
+    forwarded unchanged. Disabled or unreachable → 503 backend_down."""
+    from . import gliner
+    s = gliner.settings()
+    if not s["enabled"]:
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
+    url = f"http://{s['host']}:{s['port']}/classify"
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
+
+
+_GLINER_EXTRACT_DOC = {
+    "requestBody": {"required": True, "content": {"application/json": {"schema": {
+        "type": "object", "required": ["texts", "schemas"], "properties": {
+            "texts": {"type": "array", "items": {"type": "string"}},
+            "schemas": {"description": "exactly what gliner2's batch_extract_long takes, in the "
+                        "plain form create_schema().build() returns: one object for every text, or "
+                        "a list with one per text. Keys: entities (list of labels, or {label: "
+                        "description}), relations (list of {name: {\"head\": \"\", \"tail\": \"\"}}), "
+                        "entity_descriptions, relation_descriptions",
+                        "oneOf": [{"type": "object"}, {"type": "array", "items": {"type": "object"}}]},
+            "threshold": {"type": "number"}, "include_confidence": {"type": "boolean"},
+            "include_spans": {"type": "boolean"}, "batch_size": {"type": "integer"},
+            "chunk_size": {"type": "integer", "description": "words per chunk (library default 384)"},
+            "chunk_overlap": {"type": "integer", "description": "words shared by neighbouring chunks "
+                              "(library default 64)"}}},
+        "example": {"texts": ["Ada moved the server to the attic in Portland."],
+                    "schemas": {"entities": ["person", "city"],
+                                "relations": [{"moved_to": {"head": "", "tail": ""}}]},
+                    "include_spans": True, "include_confidence": True}}}},
+    "responses": {"200": {"description": "one result per text, in order, as batch_extract_long returns it; "
+                          "spans are character offsets into the whole text",
+                          "content": {"application/json": {"example": {
+                              "results": [{"entities": {"person": [{"text": "Ada", "confidence": 0.99,
+                                                                    "start": 0, "end": 3}],
+                                                         "city": [{"text": "Portland", "confidence": 0.99,
+                                                                   "start": 37, "end": 45}]},
+                                           "relation_extraction": {"moved_to": [{
+                                               "head": {"text": "Ada", "confidence": 0.99, "start": 0, "end": 3},
+                                               "tail": {"text": "Portland", "confidence": 0.99,
+                                                        "start": 37, "end": 45},
+                                               "confidence": 0.97}]}}],
+                              "model": "fastino/gliner2.5-base-v1", "queued_seconds": 0.0,
+                              "elapsed_seconds": 0.2}}}},
+                  "400": {"description": "the body or schemas are invalid; do not retry"},
+                  "500": {"description": "the model failed on a valid body; retry later"},
+                  "503": {"description": "gliner disabled, extraction off, still loading, or unreachable"}}}
+
+
+@app.post("/gliner2-extract", tags=["text"],
+          summary="Extract entity spans and relations from texts, labels given at call time "
+                  "(GLiNER2.5 base, on the Mac's processor)",
+          openapi_extra=_GLINER_EXTRACT_DOC)
+async def gliner2_extract(request: Request):
+    """Relayed verbatim to iris/gliner.py's POST /extract at gliner.url, which runs
+    batch_extract_long on gliner.extract_model. Long texts are read in overlapping chunks,
+    so nothing past the first chunk is dropped. Disabled or unreachable → 503 backend_down."""
+    from . import gliner
+    s = gliner.settings()
+    if not s["enabled"]:
+        return _unconfigured("gliner", "gliner.enabled = true",
+                             "gliner is disabled in iris.yml (gliner.enabled)")
+    url = f"http://{s['host']}:{s['port']}/extract"
+    return await _relay(url, request, label="gliner", timeout=600, default_ctype="application/json")
+
+
+@app.post("/percept/face", tags=["percept"], summary="Faces and their fingerprints from the face server (face.url); affect=true adds facial expression",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "affect": {"type": "boolean", "description": "also read each face's expression "
+                         "(HSEmotion enet_b0_8_va_mtl): valence, arousal, 8 expression "
+                         "probabilities, 1280 raw features; default false"}}, ["image"]))
+async def percept_face(request: Request):
+    """Relayed verbatim to the face server's own POST /face (deploy/face/app.py), at the
+    one address in iris.yml `face.url` — no tailnet discovery, a single fixed machine.
+    Its answer is forwarded unchanged; unreachable → 503 backend_down."""
+    s = config.get("face", default=None)
+    if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
+        return _unconfigured("face", "face.enabled = true and face.url",
+                             "face is disabled in iris.yml (face.enabled, face.url)")
+    url = str(s["url"]).rstrip("/") + "/face"
+    return await _relay(url, request, label="face server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
+
+
+@app.post("/percept/dino", tags=["percept"],
+          summary="DINOv3 ViT-H+/16 image vector, 2560 floats, standard dinov3-vith16plus-s512-clsmean (the dino server at dino.url)",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "patches": {"type": "boolean", "description": "also return one raw 1280-float vector "
+                          "per 16x16 patch, row by row, with `grid` = [rows, cols]; default false"}}, ["image"]))
+async def percept_dino(request: Request):
+    """Relayed verbatim to the dino server's own POST /embed (deploy/dino/app.py), at the
+    one address in iris.yml `dino.url`. Vector recipe: short side 512,
+    aspect kept, long side at most 1024, sides rounded to multiples of 16, never cropped;
+    vector = concat(L2(CLS), L2(mean of patch tokens)) / sqrt(2). NOT in /percept/embed's
+    space, so keep it in an index of its own, keyed on `model`. Its answer is forwarded
+    unchanged; unreachable → 503 backend_down."""
+    s = config.get("dino", default=None)
+    if not isinstance(s, dict) or not s.get("enabled") or not s.get("url"):
+        return _unconfigured("dino", "dino.enabled = true and dino.url",
+                             "dino is disabled in iris.yml (dino.enabled, dino.url)")
+    url = str(s["url"]).rstrip("/") + "/embed"
+    return await _relay(url, request, label="dino server", timeout=float(s.get("timeout_s", 60)),
+                        default_ctype="application/octet-stream")
+
+
+@app.get("/percept/health", tags=["percept"], summary="Perception backends: Salad percept nodes (segment/embed/pose/depth) and the vlm backends (Salad tag:vlm nodes or Phala)")
+def percept_health():
+    """What the door knows about the perception nodes: roster, who is ready, queue
+    depth per model on each ready node (one 2 s probe each)."""
+    from . import percept, phala, vlm
+    if vlm.spec():
+        vlm.refresh()                 # the roster must reflect the tailnet without waiting for traffic
+        vlm_info = vlm.snapshot()
+    else:
+        vlm_info = phala.health()
+    m = percept.mode()
+    if m != "nodes":
+        return {"enabled": m != "off", "mode": m, "vlm": vlm_info}
+    percept.refresh()
+    snap = percept.snapshot()
+    queues = {}
+    for name, node in (snap.get("nodes") or {}).items():
+        if node.get("ready"):
+            try:
+                r = httpx.get(node["url"] + "/healthz", timeout=2.0)
+                queues[name] = (r.json().get("queue") if r.status_code == 200 else None)
+            except Exception:                            # noqa: BLE001
+                queues[name] = None
+    return snap | {"queues": queues, "vlm": vlm_info}
+
+
+# ── /percept/vlm: chat completions for Bonsai 2 27B (the Mac's own server, then Salad) ──
+# The caller writes the exact request the model sees; Iris sends it to the Mac's own
+# llama-server while it has a free slot, else to a ready Salad node (tag:vlm). The
+# caller's body and the response body are byte-for-byte passthroughs; nothing is added.
+_VLM_EXAMPLE = {
+    "model": "prism-ml/ternary-bonsai-2-27b",
+    "messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,<base64 of the image bytes>"}},
+        {"type": "text", "text": "Describe this image in two sentences."}]}],
+    "provider": {"aci_verified": True},
+    "chat_template_kwargs": {"enable_thinking": False},
+    "max_tokens": 400,
+}
+
+
+_vlm_pool = None
+
+
+def _vlm_executor():
+    """Threads for /percept/vlm only. A caption can wait a long time on the local
+    server's queue, and each waiting caption holds a thread. On the loop's shared
+    default pool those threads were the same ones the nodes-mode /percept/* routes
+    use, so a slow caption server could stall segment, embed, pose and depth. Sized
+    by vlm.relay_threads; captions beyond that wait here for a thread, in order."""
+    global _vlm_pool
+    if _vlm_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        n = int(config.get("vlm", "relay_threads", default=64) or 64)
+        _vlm_pool = ThreadPoolExecutor(max_workers=max(1, n), thread_name_prefix="iris-vlm")
+    return _vlm_pool
+
+
+@app.post("/percept/vlm", tags=["percept"],
+          summary="Forward a chat-completions request to Bonsai 2 27B (Mac first, then Salad) unchanged",
+          openapi_extra={"requestBody": {"required": True, "content": {"application/json": {
+              "schema": {"type": "object"}, "example": _VLM_EXAMPLE}}}})
+async def percept_vlm(request: Request):
+    """POST the OpenAI-style chat-completions body the provider should receive (see the example).
+    Tries the Mac's own Bonsai server, then ready Salad Bonsai nodes (tag:vlm). Request and
+    response are standard OpenAI chat-completions, byte for byte, with NOTHING added in
+    either direction: a caller cannot tell a relay was in the path, so clients work
+    the same with or without one. Which backend answered is on
+    /percept/health, not on the answer. 503 backend_down only when no backend can be
+    reached."""
+    from . import phala, vlm
+    body = await request.body()
+    try:
+        status, content, ctype, hdrs = await asyncio.get_running_loop().run_in_executor(
+            _vlm_executor(), vlm.forward, body)
+    except (vlm.VLMUnavailableError, phala.PhalaError) as e:
+        unavail = "phala" if isinstance(e, phala.PhalaError) else "vlm"
+        reason = getattr(e, "reason", "backend_down")
+        if vlm.spec() is None and vlm.local_spec() is None and phala.spec() is None:
+            import json
+            r = _unconfigured("vlm", "vlm.local.enabled, vlm.enabled or phala.enabled",
+                              "no caption backend is configured (vlm.local, vlm, phala)")
+            return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                                content=json.loads(r.body) | {"unavailable": "vlm"})
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                            content={"unavailable": unavail, "reason": reason, "scope": "fleet",
+                                     "detail": str(e)[:300]})
+    resp = Response(content=content, status_code=status, media_type=ctype)
+    for k, v in hdrs.items():
+        resp.headers[k] = v
+    return resp
+
+
+# ── /gen: generation servers that queue their own work (video), through Arke ────
+# One address on Iris for clip rendering, shaped like the image route. Arke keeps the
+# table of servers and picks one (arke/gen.py holds the whole contract); this is a
+# relay and nothing else. The request reaches Arke as it arrived and the answer comes
+# back as Arke gave it, including X-Arke-Server, which names the server a `pick`
+# request landed on.
+_GEN_RELAY_HEADERS = _RELAY_HEADERS | {"content-disposition", "cache-control", "last-modified",
+                                       "etag", "x-arke-server"}
+
+
+def _gen_base() -> str | None:
+    url = str(config.get("gen", "url", default="") or "").strip().rstrip("/")
+    return url or None
+
+
+def _gen_summary() -> dict | None:
+    """For /health: which kinds have a server answering. None when gen.url is unset.
+    Arke answers this from memory, so half a second is a generous ceiling."""
+    base = _gen_base()
+    if base is None:
+        return None
+    try:
+        r = httpx.get(base, headers=service_token.headers(gate.mode()),
+                      timeout=httpx.Timeout(connect=0.5, read=0.5, write=0.5, pool=0.5))
+        kinds = r.json()["kinds"]
+    except Exception as e:                            # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"[:160]}
+    return {k: {"available": v["available"],
+                "servers_up": sorted(n for n, s in v["servers"].items() if s["up"])}
+            for k, v in kinds.items()}
+
+
+async def _gen(request: Request, path: str = ""):
+    base = _gen_base()
+    if base is None:
+        return JSONResponse(status_code=404, content={
+            "error": "generation routes are off: gen.url is not set in iris.yml", "origin": "iris"})
+    body = await request.body()
+    # The caller's Authorization header goes on to Arke, which checks it again.
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    url = f"{base}/{path}" if path else base
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    try:
+        r = await _client().request(request.method, url, content=body, headers=headers)
+    except httpx.HTTPError as e:
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"}, content={
+            "error": f"arke did not answer at {base}: {type(e).__name__}: {e}",
+            "origin": "iris", "reason": "backend_down", "scope": "fleet"})
+    out = {k: v for k, v in r.headers.items() if k.lower() in _GEN_RELAY_HEADERS}
+    return Response(content=r.content, status_code=r.status_code, headers=out)
+
+
+app.add_api_route("/gen", _gen, methods=["GET"], tags=["gen"],
+                  summary="Every generation kind and which of its servers answer")
+for _m in ("GET", "POST", "PUT", "DELETE"):
+    app.add_api_route("/gen/{path:path}", _gen, methods=[_m], tags=["gen"],
+                      operation_id=f"gen_{_m.lower()}",
+                      summary="Relay to Arke's /gen: /gen/{kind}, /gen/{kind}/pick/{upstream path}, "
+                              "/gen/{kind}/on/{server}/{upstream path}")
+
+
+async def _forward(path: str, request: Request):
+    """Verbatim relay to irisd. Registered LAST so every explicit route above wins;
+    /docs and /openapi.json are registered by FastAPI at construction and win too.
+    The multipart boundary rides in content-type, so headers pass through untouched
+    save the hop-by-hop set httpx must own."""
+    refusal = await _refuse_local_path(request)
+    if refusal is not None:
+        return refusal
+    body = await request.body()
+    headers = {k: v for k, v in request.headers.items()
+               if k.lower() not in _HOP_BY_HOP and k.lower() != "authorization"}
+    url = f"{_mlx_base()}/{path}"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    try:
+        r = await _client().request(request.method, url, content=body, headers=headers)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        return _unavailable(503, f"irisd not answering at {_mlx_base()}: {e}")
+    except httpx.ReadTimeout as e:
+        return _unavailable(504, f"irisd did not finish {request.method} /{path}: {e}",
+                            reason="busy")
+    except httpx.HTTPError as e:
+        return _unavailable(503, f"irisd relay failed: {type(e).__name__}: {e}")
+    out = {k: v for k, v in r.headers.items() if k.lower() in _RELAY_HEADERS}
+    return Response(content=r.content, status_code=r.status_code, headers=out)
+
+
+# ── boot: the door raises what it depends on ────────────────────────────────────
+def _irisd_cmd() -> list[str] | None:
+    """How to start irisd, or None when it is somebody else's lifecycle
+    (mlx.managed: false). Default is the `irisd` console script beside our own
+    interpreter — same venv, no path to hand-maintain in a config file."""
+    if not config.get("mlx", "managed", default=True):
+        return None
+    explicit = str(config.get("mlx", "ensure_cmd", default="") or "").strip()
+    if explicit:
+        return explicit.split()
+    sibling = Path(sys.executable).parent / "irisd"
+    if sibling.exists():
+        return [str(sibling), "start"]
+    return [sys.executable, "-m", "iris.server", "start"]
+
+
+def _ensure_irisd() -> None:
+    """Spawn irisd detached if nothing listens on its port. Degraded-not-broken: the
+    door serves renders regardless; gazes 503 into the bounce-no-burn requeue until
+    the models are hot (~a minute). irisd tees its own log (mlx.log_file), so the
+    spawn's stdio goes nowhere — a failure BEFORE its tee installs is therefore
+    silent here; `iris status` shows irisd DOWN and `irisd start` by hand says why."""
+    import subprocess
+    cmd = _irisd_cmd()
+    if cmd is None:
+        print("  iris.boot: mlx.managed is false — irisd left to its own lifecycle",
+              file=sys.stderr)
+        return
+    port = _mlx_port()
+    pid = proc.listener_pid(port)
+    if pid is not None:
+        print(f"  iris.boot: irisd already listening on :{port} (pid {pid})", file=sys.stderr)
+        return
+    child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    proc.write_pid("irisd", child.pid)
+    print(f"  iris.boot: irisd not listening on :{port} — spawned `{' '.join(cmd)}` "
+          f"(log: {_mlx._log_path()})", file=sys.stderr)
+
+
+def _warm_rosters() -> None:
+    from . import percept, vlm
+    for name, mod in (("vlm", vlm), ("percept", percept)):
+        try:
+            if mod.spec() is not None:
+                mod.refresh(force=True)
+        except Exception as ex:                       # noqa: BLE001
+            print(f"  iris.boot: {name} roster warm skipped ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
+def _housekeeping_loop() -> None:
+    """Once a minute: keep every sidecar's log under the size cap."""
+    while True:
+        time.sleep(60)
+        try:
+            sidecars.cap_logs()
+        except Exception as ex:                          # noqa: BLE001 — never dies
+            print(f"  iris.housekeeping: log cap failed ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+
+
+@app.on_event("startup")
+def _boot():
+    """Arke first (renders need it now), irisd second (gazes can wait for it), then
+    the recipe warm so a bare {prompt} render fills from the forge's own defaults.
+    Every step best-effort — the door serves the moment it binds. Then the alarm
+    thread watches both siblings for the life of the door — and only shouts."""
+    threading.Thread(target=_alarm_loop, name="iris-alarm", daemon=True).start()
+    telemetry.start()                         # sidecar states for /iris/health, every 10 s
+    threading.Thread(target=_housekeeping_loop, name="iris-housekeeping", daemon=True).start()
+    # Learn the Salad rosters now, not on the first request: a burst arriving right after
+    # a restart otherwise finds them empty and all of it lands on the local server.
+    threading.Thread(target=_warm_rosters, name="iris-rosters", daemon=True).start()
+    try:
+        _mlx._ensure_arke()
+    except Exception as ex:
+        print(f"  iris.boot: arke ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        _ensure_irisd()
+    except Exception as ex:
+        print(f"  iris.boot: irisd ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    for sc in sidecars.SIDECARS:
+        try:
+            sidecars.ensure(sc)
+        except Exception as ex:
+            print(f"  iris.boot: {sc.label} ensure skipped ({type(ex).__name__}: {str(ex)[:120]})",
+                  file=sys.stderr)
+    try:
+        telemetry.poll_now()                  # /iris/health has a reading from the first request on
+    except Exception as ex:
+        print(f"  iris.boot: first sidecar poll skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+    try:
+        from . import neoforge_proxy
+        neoforge_proxy.refresh_recipes(force=True)
+    except Exception as ex:
+        print(f"  iris.boot: recipe warm skipped ({type(ex).__name__}: {str(ex)[:120]})",
+              file=sys.stderr)
+
+
+# ── lifecycle: iris start | stop | restart | status — the whole rig ─────────────
+_DOOR_MARKERS = ("iris.door", "bin/iris")     # what the door's command line contains
+
+
+def _door_log_path() -> str:
+    """server.log_file; config fills in <state>/logs/iris.log when it is empty."""
+    import os
+    from . import paths
+    return os.path.expanduser(str(config.get("server", "log_file") or paths.log_file("iris")))
+
+
+def _stop_port(port: int, label: str, drain_s: int, *, daemon: str | None = None,
+               markers: tuple[str, ...] = ()) -> bool:
+    """One stop rule for the whole rig; see proc.stop_port. `daemon` names the pid
+    file to use; the pid in it is confirmed before it is signalled."""
+    return proc.stop_port(port, label, drain_s, daemon=daemon, markers=markers)
+
+
+def _stop(*, door_only: bool = False) -> bool:
+    """Door, then irisd, then Arke — the reverse of how they come up. The door goes
+    first so no new render is accepted while the perimeter drains behind it.
+    `door_only` (--door-only): bounce the router and leave the loaded models and
+    the live perimeter standing — a door-code change should not cost a minute of
+    MLX reload or a drain of in-flight renders."""
+    # The door holds nothing: its in-flight requests are relays, and a relay to a
+    # dying node can sit on a long read timeout. 5 s, then SIGKILL; the caller retries
+    # the one request that died.
+    ok = _stop_port(_door_port(), "iris", 5, daemon="iris", markers=_DOOR_MARKERS)
+    if door_only:
+        print("iris: --door-only — the sidecars, irisd and arke left running")
+        return ok
+    for sc in reversed(sidecars.SIDECARS):
+        port = sc.port()
+        if port is not None:
+            ok = _stop_port(port, sc.stop_label(), sc.drain_s, daemon=sc.daemon,
+                            markers=sc.markers()) and ok
+    if _irisd_cmd() is not None:
+        ok = _stop_port(_mlx_port(), "irisd", 150, daemon="irisd",
+                        markers=("irisd", "iris.server")) and ok
+    else:
+        print("iris: mlx.managed is false — irisd left running")
+    managed = _mlx._managed_arke()
+    if managed:
+        # A SIGTERM'd Arke keeps answering /health while it drains, so the boot after
+        # a `restart` would see "already up" and skip the spawn. Wait for the process.
+        ok = _stop_port(managed[1], "arke", 150, daemon="arke", markers=("arke",)) and ok
+    return ok
+
+
+class _LogOnly:
+    """stdout/stderr for a detached door: everything goes to the log file and nowhere
+    else. (A foreground door uses a tee, so the terminal still shows it.)"""
+
+    def __init__(self, stream, logfile):
+        self._stream, self._log = stream, logfile
+
+    def write(self, data):
+        self._log.write(data)
+        return len(data)
+
+    def flush(self):
+        self._log.flush()
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return self._stream.fileno()
+
+
+def _old_state_notes() -> None:
+    """Say once, at start, which files from the older layout are no longer written."""
+    import os
+    old_logs = os.path.expanduser("~/.local/state/iris")
+    old_mem = os.path.expanduser("~/.config/iris/memlog.csv")
+    new_mem = str(config.get("memlog", "path") or "")
+    if os.path.isdir(old_logs) and os.path.dirname(_door_log_path()) != old_logs:
+        print(f"  iris.boot: logs are now in {os.path.dirname(_door_log_path())}; the files in "
+              f"{old_logs} are no longer written and can be deleted", file=sys.stderr)
+    if os.path.isfile(old_mem) and os.path.expanduser(new_mem) != old_mem:
+        print(f"  iris.boot: the memory CSV is now {new_mem}; {old_mem} is no longer written "
+              f"(move it there to keep one file)", file=sys.stderr)
+
+
+def _serve() -> None:
+    """Run the door in this process until it is stopped (`iris daemon run`). With
+    IRIS_DETACHED set (by `iris daemon start`) output goes to the log file only."""
+    import atexit
+    import os
+    import uvicorn
+    host = config.get("server", "host") or "127.0.0.1"
+    port = _door_port()
+    from . import percept
+    try:
+        percept.mode()                        # a bad percept.mode stops the start, not a request
+    except ValueError as e:
+        print(f"iris: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    pid = proc.listener_pid(port)
+    if pid is not None:
+        print(f"iris: already running on :{port} (pid {pid}) — use `iris daemon restart`",
+              file=sys.stderr)
+        raise SystemExit(1)
+    # Install the log BEFORE uvicorn configures logging: its handler binds whatever
+    # sys.stderr is when it is built, so this is what captures the access log too.
+    log_path = _door_log_path()
+    max_mb = float(config.get("server", "log_max_mb") or 50)
+    keep = int(config.get("server", "log_keep") if config.get("server", "log_keep") is not None else 1)
+    detached = bool(os.environ.get("IRIS_DETACHED"))
+    try:
+        lf = _mlx._LogFile(log_path, int(max_mb * 1024 * 1024), keep)
+        wrap = _LogOnly if detached else _mlx._Tee
+        sys.stdout = wrap(sys.stdout, lf)
+        sys.stderr = wrap(sys.stderr, lf)
+        import datetime as _dt
+        print(f"=== iris (door) start {_dt.datetime.now(_dt.timezone.utc).isoformat()} "
+              f"pid {os.getpid()} → {log_path}")
+    except OSError as e:
+        print(f"iris: WARNING — cannot open log {log_path} ({e}); console only",
+              file=sys.stderr)
+    me = os.getpid()
+    proc.write_pid("iris", me)
+    atexit.register(proc.remove_pid, "iris", me)
+    _old_state_notes()
+    print(f"Iris door serving on http://{host}:{port} → irisd {_mlx_base()}  "
+          f"(config: {config.source()})")
+    uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
+
+
+def _health_url() -> str:
+    host = str(config.get("server", "host") or "127.0.0.1")
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
+    return f"http://{host}:{_door_port()}/iris/health"
+
+
+def _iris_health(timeout: float = 2.0) -> dict | None:
+    """GET /iris/health on the running door: the body when it answers 200, else None."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(_health_url(), timeout=timeout) as r:
+            return json.load(r) if r.status == 200 else None
+    except Exception:                                    # noqa: BLE001 — down is an answer
+        return None
+
+
+def _door_cmd() -> list[str]:
+    """How to run this door in the foreground from another process: the `iris` script
+    beside our own interpreter (same venv), else the module."""
+    sibling = Path(sys.executable).parent / "iris"
+    if sibling.exists():
+        return [str(sibling), "daemon", "run"]
+    return [sys.executable, "-m", "iris.door", "daemon", "run"]
+
+
+def _start() -> int:
+    """`iris daemon start`: run the door detached, wait until GET /iris/health answers
+    200, return 0. Returns 1 with the end of the log when the door exits first or does
+    not answer within server.start_timeout_s. Already running and answering is 0."""
+    import os
+    import subprocess
+    port = _door_port()
+    pid = proc.listener_pid(port)
+    if pid is not None:
+        if _iris_health() is not None:
+            print(f"iris: already running on :{port} (pid {pid})")
+            return 0
+        print(f"iris: :{port} is held by pid {pid}, which does not answer /iris/health — "
+              f"use `iris daemon restart`", file=sys.stderr)
+        return 1
+    log_path = _door_log_path()
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    # The child's raw stdout and stderr are the log file itself, so anything it prints
+    # before its own log is open (an import error) is still recorded.
+    with open(log_path, "ab") as lf:
+        child = subprocess.Popen(_door_cmd(), stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                                 start_new_session=True, env=os.environ | {"IRIS_DETACHED": "1"})
+    timeout = float(config.get("server", "start_timeout_s", default=90) or 90)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        code = child.poll()
+        if code is not None:
+            print(f"iris: the door exited with code {code} before it answered. "
+                  f"Last lines of {log_path}:\n{proc.tail(log_path)}", file=sys.stderr)
+            return 1
+        if _iris_health(timeout=1.0) is not None:
+            print(f"iris: door up on :{port} (pid {child.pid}), log {log_path}")
+            return 0
+        time.sleep(0.25)
+    print(f"iris: the door (pid {child.pid}) did not answer {_health_url()} within "
+          f"{timeout:g}s; it is still running. Last lines of {log_path}:\n{proc.tail(log_path)}",
+          file=sys.stderr)
+    return 1
+
+
+def _status(as_json: bool = False) -> None:
+    """`iris daemon status`: the door, irisd, Arke and each enabled sidecar, one line
+    each with its log. Everything comes from GET /iris/health, so it says what that
+    route says. Exit 0 when the door is ok, 1 otherwise. --json prints the body."""
+    import json
+    from . import paths
+    port = _door_port()
+    h = _iris_health(timeout=5.0)
+    if as_json:
+        if h is None:
+            print(json.dumps({"ok": False, "service": "iris", "port": port, "down": ["iris"]}))
+            raise SystemExit(1)
+        print(json.dumps(h, indent=2))
+        raise SystemExit(0 if h.get("ok") else 1)
+    pid = proc.find_daemon("iris", port, _DOOR_MARKERS)
+    if h is None:
+        if pid is None:
+            print(f"iris: DOWN — nothing listening on :{port}   log {_door_log_path()}")
+        else:
+            print(f"iris: door pid {pid} on :{port} does not answer /iris/health   "
+                  f"log {_door_log_path()}", file=sys.stderr)
+        raise SystemExit(1)
+    for line in _status_lines(h, pid):
+        print(line)
+    raise SystemExit(0 if h.get("ok") else 1)
+
+
+def _status_lines(h: dict, pid: int | None) -> list[str]:
+    """The text of `iris status`, from one /iris/health body."""
+    from . import paths
+    side = h.get("sidecars") or {}
+    verdict = "ok" if h.get("ok") else "NOT OK — down: " + ", ".join(h.get("down") or ["?"])
+    lines = [f"iris: door UP on :{h.get('port')} (pid {pid or '?'}) — {verdict}   "
+             f"auth {h.get('authMode')}   log {_door_log_path()}"]
+
+    def row(name: str, state: str, where: str, log: str) -> str:
+        return f"  {name:<13} {state:<34} {where:<24} log {log}"
+
+    irisd = side.get("irisd") or {}
+    ready = h.get("ready") or {}
+    models = ", ".join(f"{k}={'up' if v else '...'}" for k, v in ready.items())
+    if irisd.get("up") is not True:
+        state = "DOWN"
+    elif irisd.get("busy"):
+        state = "up, busy (in a gaze)"
+    elif h.get("models_off"):
+        state = "up, models off (load_at_boot false)"
+    elif ready and all(ready.values()):
+        state = "up, models ready"
+    else:
+        state = f"up, models loading [{models}]"
+    lines.append(row("irisd", state, str(irisd.get("url") or ""), _mlx._log_path()))
+
+    managed = _mlx._managed_arke()
+    if managed:
+        state = "DOWN" if "arke" in (h.get("down") or []) else (
+            "up" if _mlx._arke_healthy(managed[0]) else "DOWN")
+        lines.append(row("arke", state, managed[0], str(paths.log_file("arke"))))
+    else:
+        lines.append(row("arke", "not managed by iris",
+                         str(config.get("render", "url", default="") or ""), "(its own)"))
+
+    logs = {sc.name: sidecars.log_path(sc) for sc in sidecars.SIDECARS if sc.probed}
+    for name, s in side.items():
+        if name == "irisd" or not s.get("enabled"):
+            continue
+        if s.get("up") is True:
+            state = "up, busy" if s.get("busy") else "up"
+        elif s.get("loading"):
+            state = "loading"
+        else:
+            state = "DOWN" + (f" ({s['error']})" if s.get("error") else "")
+        lines.append(row(name, state, str(s.get("url") or ""), logs.get(name, "(remote)")))
+    return lines
+
+
+# One handler, seven methods. A multi-method api_route gives every method the same
+# operation id, and OpenAPI requires them to be unique. Registering per method is
+# the only way FastAPI lets each one carry its own id. Still registered LAST, so every
+# explicit route above wins.
+for _m in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+    app.add_api_route("/{path:path}", _forward, methods=[_m],
+                      operation_id=f"forward_{_m.lower()}", include_in_schema=False)
+
+
+_USAGE = """usage: iris daemon run                         run the door in this terminal
+       iris daemon start                       run it detached; returns when /iris/health answers
+       iris daemon stop [--door-only]          stop the door, the sidecars, irisd and a managed Arke
+       iris daemon restart [--door-only]       stop, then start detached
+       iris daemon status [--json]             what is up; --json prints GET /iris/health
+
+`iris start|stop|restart|status` are the same as `iris daemon ...`.
+--door-only stops or restarts the door alone and leaves the models and Arke running.
+The models alone: irisd start | stop | restart | status."""
+
+
+def main() -> None:
+    """The `iris` command: the lifecycle of the whole rig (see _USAGE)."""
+    args = sys.argv[1:]
+    door_only = "--door-only" in args
+    as_json = "--json" in args
+    args = [a for a in args if a not in ("--door-only", "--json")]
+    if args[:1] == ["daemon"]:
+        args = args[1:]
+    verb = args[0] if len(args) == 1 else None
+    if verb == "run" and not (door_only or as_json):
+        _serve()
+    elif verb == "start" and not (door_only or as_json):
+        raise SystemExit(_start())
+    elif verb == "stop" and not as_json:
+        raise SystemExit(0 if _stop(door_only=door_only) else 1)
+    elif verb == "restart" and not as_json:
+        if not _stop(door_only=door_only):
+            raise SystemExit(1)
+        raise SystemExit(_start())
+    elif verb == "status" and not door_only:
+        _status(as_json=as_json)
+    else:
+        print(_USAGE, file=sys.stderr)
+        raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,90 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "iris"
+dynamic = ["version"]
+description = "Iris: an on-device, MLX-first perception service for Apple Silicon, with relays to remote perception and generation servers. One HTTP door for captions, embeddings, regions, pose and renders."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "The Subtexture authors" }]
+keywords = ["mlx", "apple-silicon", "vision", "perception", "embeddings", "on-device", "qwen3-vl", "sam3"]
+
+# Pinned to versions known to work together.
+dependencies = [
+    # --- the eye (vision + ML) ---
+    "mlx-vlm==0.6.1",          # see/watch — Qwen3-VL via mlx (invoked as `mlx_vlm.generate`)
+    "mlx-lm==0.31.3",          # generate_text / motion-encoder — plain Qwen3-8B
+    "mlx-embeddings==0.1.0",   # embed — Qwen3-VL-Embedding recall vector
+    "numpy==2.4.6",            # vector math
+    # --- image I/O ---
+    "pillow==12.2.0",          # image open/convert (segment, I/O)
+    # --- the service ---
+    # fastapi>=0.136 wants starlette>=1.x, which is what mlx-vlm 0.6.1 ALSO requires
+    # (starlette 1.2.1 + fastapi 0.136.3 coexist with mlx-vlm 0.6.1). An older fastapi
+    # pins starlette<0.51 → conflict.
+    "fastapi>=0.136,<0.138",   # the HTTP front
+    "cryptography>=42",        # Ed25519 for the Subtexture token check (subtexture_auth.py)
+    "uvicorn>=0.34",           # ASGI server
+    "python-multipart==0.0.20",# multipart/form-data (image uploads)
+    "pyyaml==6.0.3",           # Iris's OWN config (iris.yml)
+    "httpx>=0.28,<0.29",       # the door's relay to irisd (already in the lock via mlx-vlm; now ours on purpose)
+    # NOTE deliberately NOT hard deps (heavy / optional gazes, lazy-imported):
+    #   sam3 (segment) — the `segment` extra pulls it as a path dep (tool.uv.sources).
+    #   opencv (segment polygon) — lazy with sam3, in the `segment` extra.
+    #   HY-Motion lives in its OWN venv (torch-2.5/py3.12), driven by subprocess —
+    #   never co-imported, so it is NOT a dependency of this package.
+    "torch>=2.12.1",
+    "torchvision>=0.27.1",
+]
+
+[project.optional-dependencies]
+# segment = SAM3 (mlx). mlx-sam3 is not on PyPI; it installs from git (see tool.uv.sources).
+# Everything installs via uv: `uv sync --extra segment --extra pose` gets the full rig.
+segment = [
+    "mlx-sam3",
+    "opencv-python==4.13.0.92",  # SAM3 polygon extraction
+]
+pose = [
+    "onnxruntime>=1.27.0",
+    "rtmlib>=0.0.15",
+]
+# aes = ERNIE-Image-Aes (baidu, InternVL-chat 8B, bf16 on torch/MPS — the one torch-GPU
+# model; torch itself is already a core dep). Lazy-loaded on first /aes call.
+aes = [
+    "transformers>=4.51",
+    "einops>=0.8",
+    "timm>=1.0",
+]
+# gliner = GLiNER2.5-Decide classification (POST /gliner2-decide), torch on the CPU.
+gliner = [
+    "gliner2[local]==2.2.0",
+]
+
+# `uv sync` installs the dev group by default, so `uv run pytest` works from a clean
+# clone. tests/conftest.py isolates config, state and the network for every test.
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+# LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
+[tool.uv.sources]
+mlx-sam3 = { git = "https://github.com/subtexture-org/mlx_sam3", rev = "8797c966775556b5a5fcf405f7e46d4d2f555f0f" }
+
+[project.scripts]
+iris  = "iris.door:main"     # the DOOR (:1215) — the whole rig: raises Arke + irisd, serves renders
+irisd = "iris.server:main"   # the MODEL process (:1218) — MLX, main-thread-bound, reached via the door
+
+# The one place the version is written: src/iris/__init__.py. The door, irisd and the
+# package metadata all read it from there.
+[tool.hatch.version]
+path = "src/iris/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iris"]

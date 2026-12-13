@@ -1,0 +1,193 @@
+# Install and run Iris
+
+## Requirements
+
+| Need | For |
+|---|---|
+| Python 3.13 or later | everything |
+| [uv](https://docs.astral.sh/uv/) | installing and running |
+| Mac with Apple Silicon | the MLX models: captions (`/see`, `/vl`), embeddings, segmentation, `/generate_text`, `/compose` |
+| 18 to 24 GB of unified memory | the default model set, resident (see `tier` in the configuration doc); 16 GB is workable at `tier: medium` |
+| macOS 15 and `swiftc` (Xcode command line tools) | the Apple Vision routes (`/percept/aesthetics`, `ocr`, `labels`, `featureprint`); the Swift helper is compiled on first start |
+| `lsof` | `iris` and `irisd` find processes by the port they listen on; it ships with macOS |
+
+What works without MLX or Apple Silicon: the door itself and everything it only
+relays. That is `/percept/vlm` to a hosted or self-run caption server,
+`/percept/segment|embed|pose|depth` to remote percept nodes (`percept.mode: nodes`),
+`/percept/face`, `/percept/dino`, `/gliner2-*` (CPU, `gliner` extra), `/render`,
+`/upscale` and `/gen` through Arke. Iris is developed and tested on macOS only; a
+remote-only install on another OS is not something this project checks. See the
+remote-only setup in [the configuration doc](configuration.md).
+
+## Install
+
+```bash
+git clone https://github.com/repolex-ai/iris.git
+cd iris
+uv sync
+```
+
+`uv sync` installs the core dependencies, including `mlx-vlm`, `mlx-lm`,
+`mlx-embeddings`, `torch` and the web stack, and the `pytest` dev group.
+
+Optional extras, each added with `--extra <name>` (combine them in one command):
+
+| Extra | Adds | Used by |
+|---|---|---|
+| `segment` | SAM3 (`mlx-sam3`) and OpenCV | `/segment` and `/percept/segment` in local mode |
+| `pose` | `onnxruntime`, `rtmlib` | `/see_pose` and `/percept/pose` in local mode |
+| `aes` | `transformers`, `einops`, `timm` | `/aes` |
+| `gliner` | `gliner2` | `/gliner2-decide`, `/gliner2-extract` |
+
+```bash
+uv sync --extra pose --extra gliner
+```
+
+The `segment` extra depends on `mlx-sam3`, which is not on PyPI. uv installs it from
+git, pinned to one commit of `github.com/subtexture-org/mlx_sam3` (`[tool.uv.sources]`
+in `pyproject.toml`). SAM3 and its weights are under Meta's SAM License; the
+weights download from Hugging Face (`mlx-community/sam3-image`) on first use. Without the extra, `/segment`
+fails when it first loads SAM3.
+
+Model weights are fetched from Hugging Face on first use or at first start and cached
+under `~/.cache/huggingface`. RTMW pose weights go to `~/.cache/rtmlib`.
+
+## Start and stop the whole rig
+
+`iris` is the door. It manages the whole rig: itself, `irisd`, every enabled sidecar,
+and Arke when `render.ensure_arke_cmd` is set.
+
+```bash
+uv run iris daemon run                  # foreground, logs also on the terminal
+uv run iris daemon start                # detached; returns when /iris/health answers
+uv run iris daemon stop [--door-only]
+uv run iris daemon restart [--door-only]
+uv run iris daemon status [--json]
+```
+
+`iris start`, `iris stop`, `iris restart` and `iris status` are the same commands
+without `daemon`; `iris start` detaches exactly as `iris daemon start` does. Arke's own
+`arke start`, by contrast, runs in the foreground. The examples here use the `daemon`
+verbs. After `uv sync` the `iris` and `irisd` scripts are also in
+`.venv/bin/`.
+
+- **`start`** runs the door detached and waits up to `server.start_timeout_s` (90 s)
+  for `GET /iris/health` to answer. It exits 0 when it does, and 1, with the tail of
+  the log, when the door exits first or does not answer in time. If the door is
+  already up it says so and exits 0. If the port is held by something that does not
+  answer `/iris/health`, it exits 1.
+- **At boot** the door starts, in this order, a managed Arke (if configured), `irisd`
+  (if `mlx.managed` is true and its port is silent), and each enabled sidecar. Each
+  step is best effort; a failure is logged and the door keeps serving. The models
+  take about a minute to load, and health shows `ready` false until they have.
+- **`stop`** stops the door, then the sidecars, `irisd` and a managed Arke, in that
+  order. Each gets a SIGTERM and a drain period (the door 5 s, `irisd` and Arke up
+  to 150 s so an in-flight request can finish), then SIGKILL. `--door-only` stops or
+  restarts only the door and leaves the loaded models and Arke running, which is the
+  right choice after a change to door code or to door-side configuration.
+- **`restart`** is `stop` then `start`.
+- **`status`** prints one line per component (door, `irisd`, Arke, each enabled
+  sidecar) built from `GET /iris/health`. It exits 0 when the door reports `ok` and 1
+  otherwise. `--json` prints the `/iris/health` body, or
+  `{"ok": false, "service": "iris", "port": 1215, "down": ["iris"]}` when the door is
+  not answering.
+- A bad `percept.mode` stops `run` and `start` with exit code 2 before the door binds.
+  Wrong arguments print the usage text and exit 2. `--door-only` is accepted only by
+  `stop` and `restart`, and `--json` only by `status`.
+
+Nothing restarts a component that dies. The door watches `irisd` and a managed Arke
+every 15 seconds. After two consecutive misses it marks them `down` in the health
+body, prints a banner to its log every minute, and (with `server.notify: true`, on
+macOS) posts a notification when it goes down and when it returns. Putting the
+component back is your decision: `irisd start`, or `iris restart`.
+
+## Run the model process alone
+
+`irisd` is the MLX process. Cycle it on its own to change `tier` or a model without
+interrupting renders or relays in the door.
+
+```bash
+uv run irisd start       # foreground; logs to the terminal and to irisd.log
+uv run irisd stop        # SIGTERM, waits up to 150 s for the port to free
+uv run irisd restart     # stop, then start in this terminal
+uv run irisd status      # READY or LOADING, pid, tier, per-model state
+```
+
+`irisd start` stays in the foreground. The door spawns a missing `irisd` only at its
+own boot, so after `irisd stop` start it again yourself. `irisd` binds `mlx.port`
+(1218) on `server.host`. It is not meant to be called directly, and it does no
+authentication.
+
+## Where files go
+
+State lives under `<state>`, which is `$SUBTEXTURE_STATE_DIR`, else
+`$XDG_STATE_HOME/subtexture`, else `~/.local/state/subtexture`.
+
+| Path | What |
+|---|---|
+| `<state>/run/<name>.pid` | pid files: `iris` (the door), `irisd` (written when the door starts it), `arke`, and one per sidecar (`iris-vlm-local`, `iris-vlm-jev`, `iris-vlm-jev-llama`, `iris-video-embed`, `iris-apple-vision`, `iris-gliner`). A pid file is a hint: a pid is only signalled after its port or command line is checked. |
+| `<state>/logs/iris.log` | the door |
+| `<state>/logs/irisd.log` | the model process |
+| `<state>/logs/iris-<sidecar>.log` | each sidecar (same names as above) |
+| `<state>/iris/memlog.csv` | memory samples, one row per `memlog.interval_s` |
+
+Logs are line-flushed so the last line survives a kill for memory. Each is capped at
+`server.log_max_mb` (50 MB) with `server.log_keep` (1) old files, so the worst case on
+disk is 100 MB per log. Lines in the door and `irisd` logs start with a local
+timestamp. `GET /meminfo` returns a live memory snapshot (MLX unified memory plus the
+system view); `?append=true&note=<tag>` also writes a row to the CSV.
+
+Configuration and secrets are under `~/.config/subtexture/` (see the configuration
+doc). `irisd` also writes a 1x1 placeholder image to `~/.config/iris/dummy.png` on
+first start, because `mlx_vlm` requires an image argument even for text-only work.
+
+## Health
+
+```bash
+curl http://127.0.0.1:1215/iris/health
+```
+
+`GET /iris/health` reads only memory (a background poller probes `irisd` and the
+sidecars every 10 seconds), so it answers in milliseconds whatever the models are
+doing. It always answers 200 with a body; read `ok`, not the status code. It needs no
+token in either auth mode.
+
+| Field | Meaning |
+|---|---|
+| `ok` | true when `irisd` answers, every model it should hold is loaded (unless models are off on purpose), every enabled sidecar is up, and no alarm is standing |
+| `down` | present when `ok` is false: the names of what is failing (`irisd`, `models`, `arke`, or a sidecar name) |
+| `service`, `role`, `version`, `port`, `startedAt` | `"iris"`, `"door"`, package version, door port, start time (UTC) |
+| `authMode` | `permissive` or `enforced`, the current auth mode (see the configuration doc) |
+| `authModeError` | present only when the auth mode setting is malformed; the door then behaves as enforced |
+| `config_source` | the override file in use followed by `(over iris.default.yml)`, or the packaged default alone |
+| `configuredCapabilities` | what this config can serve once the processes behind it are up: any of `segment`, `embed`, `pose`, `depth`, `vlm`, `face`, `dino`, `video_embed`, `apple_vision`, `gliner`, `render`, `gen`. It is computed from config alone and does not say that the backend is reachable. |
+| `ready` | `{sam3, vl, embed, text}`: which MLX models are resident in `irisd` |
+| `models_off` | true when `models.load_at_boot` is false; `ready` then stays false and that is not a fault |
+| `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error` |
+| `upstreamLastAnswer` | for each enabled process: `status` (`up`, `busy`, `loading`, `down`), `ok`, `detail`, and the time of the probe |
+| `percept` | the percept backend roster: mode and, in `nodes` mode, each remote node and whether it is ready |
+| `last2h` | request counts over the last two hours, see below |
+
+`last2h` has `processed`, `failed` (responses with status 500 or above), `meanMs`,
+`p95Ms`, `maxMs`, `byKind` (the same counts per route family, for example
+`percept/vlm`, `render`, `gen/ltx`, `see`), and 24 five-minute buckets:
+`bucketSeconds`, `bucketStartEpoch`, `processedBuckets`, `failedBuckets` (oldest
+first). `GET` requests and requests refused by the auth gate are not counted.
+
+`GET /health` answers the same question with a live probe of `irisd` instead of the
+poller's last reading. It adds `alarm` (text, when something is down), `tier`,
+`models` (the model ids), `mlx` (`url`, `up`, `busy`, `age_s`) and, when `gen.url` is
+set, a `gen` summary of which kinds have a server up. It waits at most half a second
+on a busy `irisd`. `irisd` has its own `GET /health` on port 1218, which is what the
+door probes.
+
+```bash
+curl http://127.0.0.1:1215/iris/whoami
+```
+
+`GET /iris/whoami` says who the door takes the caller to be:
+`{"identity": "subtexture", "caller": null, "actor": null, "service": "iris",
+"authMode": "permissive"}`. With a valid token, `caller` is the token's address,
+`actor` names the service when a service token was used, and `username`, `squad`,
+`genesis`, `scope` and `expires` are added. A token that is not accepted gets 401 in
+either mode.

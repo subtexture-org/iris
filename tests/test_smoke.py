@@ -1,0 +1,71 @@
+"""Iris smoke tests — prove the package imports + the service stands up, WITHOUT
+loading any heavy model. (Model-loading gazes are exercised separately / manually;
+these run in CI-time and verify the skin, the config, and the routing.)"""
+from pathlib import Path
+
+
+def test_import_eye():
+    from iris import Eye
+    assert Eye is not None
+
+
+def test_config_reads_default():
+    from iris import config
+    # the packaged default must resolve, and the TIER must yield a full model roster.
+    # (model/embed_model/text_model now come from the `tier:` roster — the top-level
+    # model: keys are commented out behind it — so assert via resolve_tier, not the
+    # bare config.get("model") which is intentionally None in the default.)
+    roster = config.resolve_tier()
+    assert roster["model"]
+    assert roster["embed_model"]
+    assert roster["text_model"]
+    assert roster["tier"] in ("max", "medium")
+    src = config.source()
+    assert src and ".yml" in src                      # names the override AND the default layer
+
+
+def test_eye_constructs_without_loading_models(tmp_path):
+    """Constructing Eye must NOT load weights (lazy) — so this is instant + offline."""
+    from iris import Eye
+    dummy = tmp_path / "dummy.png"
+    dummy.write_bytes(b"\x89PNG\r\n\x1a\n")  # not a real PNG; never opened here
+    e = Eye(model="test/model", dummy_image=dummy)
+    assert e.model == "test/model"
+    assert e._resident is None      # nothing loaded
+    assert e._embed is None
+    assert e._text_llm is None
+
+
+def test_app_has_all_routes():
+    from iris.server import app
+    paths = {r.path for r in app.routes}
+    for expected in ("/health", "/see", "/embed", "/segment", "/move",
+                     "/see_pose", "/generate_text"):
+        assert expected in paths, f"missing route {expected}"
+
+
+def test_health_endpoint(monkeypatch, tmp_path):
+    """/health returns shape WITHOUT loading models (Eye is built but lazy)."""
+    from fastapi.testclient import TestClient
+    from iris.server import app
+    # point dummy_image at a writable temp so _ensure_dummy_image can create it
+    client = TestClient(app)
+    r = client.get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert "vl" in body["models"]
+
+
+def test_config_override_deep_merges_onto_default(tmp_path, monkeypatch):
+    """A partial override must inherit unnamed keys from the packaged default rather
+    than shadowing the whole default."""
+    from iris import config
+    over = tmp_path / "iris.yml"
+    over.write_text("tier: medium\n")            # names ONLY tier
+    monkeypatch.setenv("IRIS_CONFIG", str(over))
+    config.reload()
+    assert config.resolve_tier()["tier"] == "medium"       # from the override
+    assert config.get("render", "url")                      # INHERITED from the default
+    assert config.get("server", "port")                     # inherited
+    config.reload()

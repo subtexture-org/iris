@@ -1,0 +1,49 @@
+# CI for iris.
+#
+# `uv sync` cannot work on Linux: the package depends on MLX, which exists only on Apple
+# silicon, and the optional SAM3 extra is not on PyPI.
+#
+# What CI can do is cover the part that is platform-independent and is where the bugs
+# have actually been: the HTTP front, the relays to the Salad nodes and to Phala, and
+# the config plumbing. MLX is lazy-imported inside functions, so those modules import
+# fine without it. The install list below is the service subset of pyproject's
+# dependencies — keep the two in step when either changes.
+#
+# The suite isolates itself (tests/conftest.py): an empty config file, a throwaway HOME
+# and state directory, and no sockets except loopback test servers. CI therefore runs
+# the same command as a developer, `python -m pytest`, with nothing set by hand.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install the service dependencies
+        run: |
+          uv venv
+          uv pip install "fastapi>=0.136,<0.138" "httpx>=0.28,<0.29" \
+                         pyyaml python-multipart pillow "cryptography>=42" "uvicorn>=0.34" pytest
+
+      - name: Byte-compile source
+        run: uv run --no-project python -m compileall -q src/
+
+      - name: Run tests
+        run: uv run --no-project python -m pytest -q

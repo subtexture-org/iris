@@ -1,0 +1,39 @@
+# Iris: the smallest useful setup. No model is loaded on this machine; captions go to
+# one remote API. Copy this file to
+#
+#     ~/.config/subtexture/iris/config.toml
+#
+# (or ~/.config/iris/config.toml for Iris on its own, or any path named by
+# $IRIS_CONFIG). Only the keys written here change; every other key keeps the value
+# in the packaged default, src/iris/iris.default.yml, which documents all of them.
+#
+# With this file:
+#   GET  /iris/health          200, ok true, configuredCapabilities ["vlm"]
+#   POST /percept/vlm          forwarded to the remote API below
+#   every other perception POST  503 {"error": "capability_unconfigured", "capability": ..., "hint": ...}
+#   POST /render, /upscale      503 backend_down unless a render server answers
+
+[models]
+# irisd still starts (the door reports it in health) but loads no weights and
+# downloads nothing.
+load_at_boot = false
+
+[percept]
+# /percept/segment, /percept/embed, /percept/pose and /percept/depth are off. To use
+# them, set enabled = true with mode = "local" (this machine's models; needs
+# models.load_at_boot = true) or mode = "nodes" (your own remote nodes).
+enabled = false
+
+[phala]
+# Captions (POST /percept/vlm) through Phala's OpenAI-style chat-completions API.
+# Put the API key in a file, never in this one:
+#     ~/.config/subtexture/secrets/phala-api-key     (chmod 600)
+# or export PHALA_API_KEY before starting Iris.
+enabled = true
+api_key_file = "phala-api-key"
+
+[render]
+# Empty is not "off": POST /render then tries http://127.0.0.1:7860 and answers 503
+# backend_down if nothing is there. To render, set this to your Arke address, e.g.
+# "http://127.0.0.1:1216/forge-neo".
+url = ""
