@@ -36,6 +36,8 @@ Settings (environment variables, all optional):
 |---|---|---|
 | `CARDS` | `G4;A100 --high-mem;A100;H100` | Cards to ask for, in order, separated by `;` |
 | `IDLE_MIN` | `20` | Minutes with no clips before the card is stopped |
+| `MAX_FAILS` | `3` | Setups in a row that never come up before the watcher gives up. If the kernel connection drops, setup runs again on the same card (twice at most); a setup that still fails is stopped and a new card is tried after a minute |
+| `ADOPT` | empty | Name of a session that is already up as a clip server: the watcher takes it over instead of stopping it. Use after restarting the watcher. `ADOPT_LOG` is that session's cell log, if you have it |
 | `HORAE` | `http://127.0.0.1:1220` | Where to read the count of queued clips |
 | `ARKE` | `http://127.0.0.1:1216` | Where to read the clip servers |
 | `STATE` | `~/.local/state/iris/colab` | Logs of each session's setup cell |
