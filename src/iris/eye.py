@@ -34,7 +34,8 @@ class RenderUnavailableError(RuntimeError):
       - unreachable (connection refused, DNS, timeout) or answering 5xx → raise THIS
         → /render answers 503 Retry-After → a caller retries without counting it
         against the job; the same request renders once the server is back.
-      - the REQUEST is wrong (the render server answers 4xx) → a plain RuntimeError.
+      - the REQUEST is wrong (the render server answers 4xx) → RenderRequestRejectedError
+        → 422, so a caller fails the job instead of retrying it.
 
     The one rule: down is not bad. The backend is the problem → 503; the request is
     the problem → not a 503.
@@ -199,6 +200,16 @@ def _is_degenerate(text: str) -> bool:
 class TextServerUnavailableError(RuntimeError):
     """The local model server (vlm.local) did not answer, or answered 5xx or something
     that is not a chat completion. Transient: 503, the caller may retry."""
+
+
+class RenderRequestRejectedError(ValueError):
+    """The render server refused the request with a 4xx. The request is at fault:
+    422, carrying the server's own status and body, scope "request"."""
+
+    def __init__(self, upstream_status: int, body: str):
+        super().__init__(f"the render server answered {upstream_status}: {body[:300]}")
+        self.upstream_status = upstream_status
+        self.body = body
 
 
 class TextRequestRejectedError(ValueError):

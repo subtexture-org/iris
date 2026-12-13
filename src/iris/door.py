@@ -56,7 +56,7 @@ from . import __version__, config, proc, service_token, sidecars
 from . import subtexture_auth as auth
 from . import server as _mlx
 from . import telemetry
-from .eye import RenderUnavailableError, SeePassError
+from .eye import RenderRequestRejectedError, RenderUnavailableError, SeePassError
 
 app = FastAPI(
     title="Iris",
@@ -171,6 +171,7 @@ def _arke_request_with_token(upstream_path: str, *, headers: dict | None = None,
 _np._request = _arke_request_with_token
 
 app.exception_handler(RenderUnavailableError)(_mlx._render_unavailable_handler)
+app.exception_handler(RenderRequestRejectedError)(_mlx._render_request_rejected_handler)
 app.exception_handler(SeePassError)(_mlx._see_pass_handler)
 
 app.post("/render")(_mlx.render)
