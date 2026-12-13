@@ -253,15 +253,16 @@ def _ensure_arke():
         print(f"  iris.boot: arke already up at {base}", file=sys.stderr)
         return
     cmd = str(config.get("render", "ensure_arke_cmd")).strip()
-    # The gateway appends to its own log, ~/.local/state/arke/arke.log. What it prints
-    # before that log is open (an import error) lands in arke-start.out.
-    out_path = os.path.expanduser("~/.local/state/arke/arke-start.out")
+    # The gateway appends to its own log, <state>/logs/arke.log. What it prints
+    # before that log is open (an import error) lands in arke-start.out beside it.
+    from . import paths
+    out_path = str(paths.logs_dir() / "arke-start.out")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as lf:
         subprocess.Popen(cmd.split(), stdout=lf, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     print(f"  iris.boot: arke not answering at {base} — spawned `{cmd}` "
-          f"(log: ~/.local/state/arke/arke.log)", file=sys.stderr)
+          f"(log: {paths.log_file('arke')})", file=sys.stderr)
 
 
 @app.on_event("startup")
@@ -1048,15 +1049,16 @@ class _Tee:
 
 
 def _log_path():
-    """Where irisd's durable log lives (mlx.log_file); defaults ~/.local/state/iris/irisd.log.
+    """Where irisd's durable log lives (mlx.log_file); defaults <state>/logs/irisd.log.
     The door logs to server.log_file — two processes, two files, no interleaving."""
     import os
-    p = config.get("mlx", "log_file") or "~/.local/state/iris/irisd.log"
+    from . import paths
+    p = config.get("mlx", "log_file") or paths.log_file("irisd")
     return os.path.expanduser(str(p))
 
 
 def _serve():
-    """Start irisd (blocking). Host from server.host, port from mlx.port (default
+    """Start irisd (blocking). Always on 127.0.0.1, port from mlx.port (default
     1218). Refuses cleanly if the port is already held, instead of uvicorn's bind
     traceback.
 
@@ -1067,7 +1069,9 @@ def _serve():
     import os
     import sys
     import uvicorn
-    host = config.get("server", "host") or "127.0.0.1"
+    # irisd checks no tokens, so it listens on loopback whatever server.host says;
+    # only the door (which runs the auth gate) may bind a wider address.
+    host = "127.0.0.1"
     port = _port()
     pid = _listener_pid(port)
     if pid is not None:

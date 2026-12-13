@@ -82,8 +82,8 @@ def scope(upstream_path: str) -> str:
 
 def active_url() -> str:
     """The render server Iris is pointed at: `render.url`. The one place it is
-    resolved."""
-    return (config.get("render", "url") or "http://127.0.0.1:7860").rstrip("/")
+    resolved. Empty means rendering is off; the door answers 503 before it gets here."""
+    return str(config.get("render", "url") or "").strip().rstrip("/")
 
 
 # ── family-default fill: read the render server's own /options recipe, apply to renders ──

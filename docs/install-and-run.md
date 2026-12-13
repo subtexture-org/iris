@@ -115,7 +115,7 @@ uv run irisd status      # READY or LOADING, pid, tier, per-model state
 
 `irisd start` stays in the foreground. The door spawns a missing `irisd` only at its
 own boot, so after `irisd stop` start it again yourself. `irisd` binds `mlx.port`
-(1218) on `server.host`. It is not meant to be called directly, and it does no
+(1218) on 127.0.0.1 only. It is not meant to be called directly, and it does no
 authentication.
 
 ## Where files go

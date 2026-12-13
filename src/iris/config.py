@@ -180,3 +180,20 @@ def resolve_tier() -> dict:
     out["_note"] = roster.get("_note", "")
     out["_unknown_tier"] = roster.get("_unknown_tier")
     return out
+
+
+def port() -> int:
+    """The port the door listens on: `server.port` in Iris's config, else `[ports] iris`
+    in the stack-wide config.toml, else 1215."""
+    own = get("server", "port")
+    if own is not None:
+        return int(own)
+    import tomllib
+    from . import paths
+    try:
+        shared = tomllib.loads(paths.global_config_file().read_text()).get("ports", {}).get("iris")
+        if shared is not None:
+            return int(shared)
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        pass
+    return 1215
