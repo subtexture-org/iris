@@ -5,7 +5,8 @@ so GET /iris/health only reads memory.
 
 last2h: 24 buckets of 5 minutes. Each finished request adds one to its bucket, under a
 `kind` named by its path (percept/vlm, percept/embed, render, gen, ...). A request that
-ends in 5xx counts as failed. GET requests are not counted: they are health checks and
+ends in 5xx counts as failed and every other one as processed: the two never overlap,
+and meanMs is over both. GET requests are not counted: they are health checks and
 queue polls, not work.
 
 Sidecars: the processes Iris relays to on this machine (vlm.local, vlm.jev,
@@ -50,8 +51,7 @@ class Last2h:
             if slot[0] != n:
                 slot = self._slots[i] = [n, {}, [], 0.0]
             c = slot[1].setdefault(kind, [0, 0, 0.0])    # processed, failed, total ms
-            c[0] += 1
-            c[1] += 0 if ok else 1
+            c[0 if ok else 1] += 1
             c[2] += ms
             if len(slot[2]) < SAMPLES_PER_BUCKET:        # durations kept for the p95
                 slot[2].append(ms)
@@ -78,17 +78,19 @@ class Last2h:
                         per_p[idx - oldest] += p
                         per_f[idx - oldest] += f
         processed = sum(t[0] for t in totals.values())
+        failed = sum(t[1] for t in totals.values())
+        calls = processed + failed
         total_ms = sum(t[2] for t in totals.values())
         samples.sort()
         p95 = samples[min(len(samples) * 95 // 100, len(samples) - 1)] if samples else 0.0
         return {
             "processed": processed,
-            "failed": sum(t[1] for t in totals.values()),
-            "meanMs": round(total_ms / processed, 1) if processed else None,
+            "failed": failed,
+            "meanMs": round(total_ms / calls, 1) if calls else None,
             "p95Ms": round(p95, 1),
             "maxMs": round(longest, 1),
             "byKind": {k: {"processed": p, "failed": f,
-                           "meanMs": round(ms / p, 1) if p else None}
+                           "meanMs": round(ms / (p + f), 1) if p + f else None}
                        for k, (p, f, ms) in sorted(totals.items())},
             "bucketSeconds": BUCKET_S,
             "bucketStartEpoch": oldest * BUCKET_S,
