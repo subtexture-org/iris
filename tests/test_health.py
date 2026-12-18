@@ -307,3 +307,16 @@ def test_a_busy_irisd_keeps_the_models_it_last_reported(monkeypatch):
         assert "ready" not in telemetry.sidecars()["irisd"]
         telemetry.poll_once(pool)                     # busy after a restart: not known yet
         assert "ready" not in telemetry.sidecars()["irisd"]
+
+
+def test_a_failed_request_is_counted_as_failed_and_not_as_processed():
+    from iris import telemetry
+    ring, t0 = telemetry.Last2h(), 1_000_000 * 300
+    ring.record("render", True, 100.0, now=t0)
+    ring.record("render", False, 300.0, now=t0)
+    ring.record("percept/depth", False, 2.0, now=t0)
+    snap = ring.snapshot(now=t0)
+    assert (snap["processed"], snap["failed"], snap["meanMs"]) == (1, 2, 134.0)
+    assert snap["byKind"] == {"percept/depth": {"processed": 0, "failed": 1, "meanMs": 2.0},
+                              "render": {"processed": 1, "failed": 1, "meanMs": 200.0}}
+    assert (snap["processedBuckets"][-1], snap["failedBuckets"][-1]) == (1, 2)

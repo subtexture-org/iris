@@ -168,8 +168,9 @@ token in either auth mode.
 | `percept` | the percept backend roster: mode and, in `nodes` mode, each remote node and whether it is ready |
 | `last2h` | request counts over the last two hours, see below |
 
-`last2h` has `processed`, `failed` (responses with status 500 or above), `meanMs`,
-`p95Ms`, `maxMs`, `byKind` (the same counts per route family, for example
+`last2h` has `processed` (responses with a status below 500), `failed` (responses
+with status 500 or above; a request is counted in one or the other, never both),
+`meanMs`, `p95Ms`, `maxMs` (timings over both), `byKind` (the same counts per route family, for example
 `percept/vlm`, `render`, `gen/ltx`, `see`), and 24 five-minute buckets:
 `bucketSeconds`, `bucketStartEpoch`, `processedBuckets`, `failedBuckets` (oldest
 first). `GET` requests and requests refused by the auth gate are not counted.
