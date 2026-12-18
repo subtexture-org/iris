@@ -1,4 +1,4 @@
-"""vlm — relay for Bonsai 2 27B chat completions, served at /percept/vlm on port 1215.
+"""vlm — relay for Bonsai 2 27B chat completions, served at /percept/vlm on port 7406.
 
 Bonsai 2 27B (PrismML's ternary Qwen3.8-27B) is the caption model served here.
 Callers send standard OpenAI chat-completions JSON. Backends, in order:
@@ -85,7 +85,7 @@ def local_spec() -> dict | None:
 def _try_local(ls: dict, body: bytes) -> tuple[int, bytes, str, dict[str, str]] | None:
     """One attempt at the Mac's own server. None = not running, or it failed mid-call;
     the caller moves on to the next backend."""
-    url = str(ls.get("url") or "http://127.0.0.1:1219").rstrip("/")
+    url = str(ls.get("url") or "http://127.0.0.1:7508").rstrip("/")
     with _guard:
         _local["in_flight"] += 1
     t0 = time.time()

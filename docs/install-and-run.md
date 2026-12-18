@@ -89,7 +89,7 @@ verbs. After `uv sync` the `iris` and `irisd` scripts are also in
 - **`status`** prints one line per component (door, `irisd`, Arke, each enabled
   sidecar) built from `GET /iris/health`. It exits 0 when the door reports `ok` and 1
   otherwise. `--json` prints the `/iris/health` body, or
-  `{"ok": false, "service": "iris", "port": 1215, "down": ["iris"]}` when the door is
+  `{"ok": false, "service": "iris", "port": 7406, "down": ["iris"]}` when the door is
   not answering.
 - A bad `percept.mode` stops `run` and `start` with exit code 2 before the door binds.
   Wrong arguments print the usage text and exit 2. `--door-only` is accepted only by
@@ -115,7 +115,7 @@ uv run irisd status      # READY or LOADING, pid, tier, per-model state
 
 `irisd start` stays in the foreground. The door spawns a missing `irisd` only at its
 own boot, so after `irisd stop` start it again yourself. `irisd` binds `mlx.port`
-(1218) on `server.host`. It is not meant to be called directly, and it does no
+(7500) on `server.host`. It is not meant to be called directly, and it does no
 authentication.
 
 ## Where files go
@@ -144,7 +144,7 @@ first start, because `mlx_vlm` requires an image argument even for text-only wor
 ## Health
 
 ```bash
-curl http://127.0.0.1:1215/iris/health
+curl http://127.0.0.1:7406/iris/health
 ```
 
 `GET /iris/health` reads only memory (a background poller probes `irisd` and the
@@ -178,11 +178,11 @@ first). `GET` requests and requests refused by the auth gate are not counted.
 poller's last reading. It adds `alarm` (text, when something is down), `tier`,
 `models` (the model ids), `mlx` (`url`, `up`, `busy`, `age_s`) and, when `gen.url` is
 set, a `gen` summary of which kinds have a server up. It waits at most half a second
-on a busy `irisd`. `irisd` has its own `GET /health` on port 1218, which is what the
+on a busy `irisd`. `irisd` has its own `GET /health` on port 7500, which is what the
 door probes.
 
 ```bash
-curl http://127.0.0.1:1215/iris/whoami
+curl http://127.0.0.1:7406/iris/whoami
 ```
 
 `GET /iris/whoami` says who the door takes the caller to be:

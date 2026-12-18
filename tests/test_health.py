@@ -15,7 +15,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
     import httpx
     from iris import config, door, telemetry
     now = time.time()
-    cache = {"irisd": {"enabled": True, "url": "http://127.0.0.1:1218", "at": now,
+    cache = {"irisd": {"enabled": True, "url": "http://127.0.0.1:7500", "at": now,
                        "up": irisd == "up", **({"ready": ready, "local_models_load_at_boot": not models_off}
                                                if irisd == "up" else {"error": "ConnectError"})}}
     for name, s in (side or {}).items():
@@ -82,7 +82,7 @@ def test_status_says_models_off_and_never_loading_when_models_are_switched_off(m
     text = "\n".join(door._status_lines(body, 4242))
     assert "LOADING" not in text and "models loading" not in text
     assert "models off" in text
-    assert f"door UP on :1215 (pid 4242)" in text and "auth permissive" in text
+    assert f"door UP on :7406 (pid 4242)" in text and "auth permissive" in text
     assert str(paths.log_file("iris")) in text and str(paths.log_file("irisd")) in text
     assert str(paths.log_file("iris-gliner")) in text
     assert "video_embed" in text and "loading" in text
@@ -98,12 +98,12 @@ def test_status_exits_1_when_not_ok_and_when_the_door_is_down(monkeypatch, capsy
         door._status()
     assert e.value.code == 1 and "DOWN" in capsys.readouterr().out
     monkeypatch.setattr(door, "_iris_health", lambda timeout=2.0: {
-        "ok": False, "down": ["irisd"], "port": 1215, "sidecars": {}, "authMode": "permissive"})
+        "ok": False, "down": ["irisd"], "port": 7406, "sidecars": {}, "authMode": "permissive"})
     with pytest.raises(SystemExit) as e:
         door._status()
     assert e.value.code == 1 and "NOT OK — down: irisd" in capsys.readouterr().out
     monkeypatch.setattr(door, "_iris_health", lambda timeout=2.0: {
-        "ok": True, "port": 1215, "authMode": "permissive", "ready": READY,
+        "ok": True, "port": 7406, "authMode": "permissive", "ready": READY,
         "sidecars": {"irisd": {"enabled": True, "up": True}}})
     with pytest.raises(SystemExit) as e:
         door._status()
@@ -123,7 +123,7 @@ def test_iris_health_keeps_its_fields_and_adds_the_stack_ones(monkeypatch):
     # the fields callers already read
     for key in ("ok", "service", "role", "port", "config_source", "sidecars", "percept", "last2h"):
         assert key in body
-    assert body["service"] == "iris" and body["role"] == "door" and body["port"] == 1215
+    assert body["service"] == "iris" and body["role"] == "door" and body["port"] == 7406
     l2 = body["last2h"]
     for key in ("processed", "failed", "meanMs", "byKind", "bucketSeconds", "bucketStartEpoch",
                 "processedBuckets", "failedBuckets"):
@@ -163,7 +163,7 @@ def test_capabilities_follow_config(monkeypatch):
     from iris import config, door
     real = config.get
     over = {("local_models_load_at_boot",): False, ("render", "url"): "",
-            ("phala",): {"enabled": True}, ("gliner",): {"enabled": True, "url": "http://127.0.0.1:1225"}}
+            ("phala",): {"enabled": True}, ("gliner",): {"enabled": True, "url": "http://127.0.0.1:7505"}}
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
     assert door._configured_capabilities() == ["vlm", "gliner"]
     over[("phala",)] = {"enabled": False}
@@ -268,7 +268,7 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
     assert str(example) in config.source()
     assert config.get("local_models_load_at_boot") is False
     assert config.get("phala", "enabled") is True
-    assert config.get("server", "port") == 1215               # everything else: the packaged default
+    assert config.get("server", "port") == 7406               # everything else: the packaged default
     key = paths.secret_file("phala-api-key")
     key.parent.mkdir(parents=True, exist_ok=True)
     key.write_text("k\n")

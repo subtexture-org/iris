@@ -136,7 +136,7 @@ def test_snapshot_lists_an_offline_node_without_crashing(monkeypatch):
 
 
 def _local_spec(**over):
-    d = {"enabled": True, "url": "http://127.0.0.1:1219", "max_in_flight": 1, "timeout_s": 5}
+    d = {"enabled": True, "url": "http://127.0.0.1:7508", "max_in_flight": 1, "timeout_s": 5}
     d.update(over)
     return d
 
@@ -162,7 +162,7 @@ def test_local_mlx_is_tried_first_and_gets_the_exact_bytes(monkeypatch):
     body = b'{"model":"qwen/qwen3.8-27b","messages":[]}'
     status, content, ctype, hdrs = vlm.forward(body)
     assert status == 200 and content == R.content
-    assert sent["url"] == "http://127.0.0.1:1219/v1/chat/completions"
+    assert sent["url"] == "http://127.0.0.1:7508/v1/chat/completions"
     assert sent["body"] is body and sent["auth"] is None
     assert hdrs == {}
 
@@ -218,7 +218,7 @@ def test_everything_busy_queues_on_the_mac_never_503(monkeypatch):
     posted = []
     monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append(url) or _MockResponse(200, b"{}"))
     assert vlm.forward(b"{}")[0] == 200
-    assert posted == ["http://127.0.0.1:1219/v1/chat/completions"]
+    assert posted == ["http://127.0.0.1:7508/v1/chat/completions"]
 
 
 def test_mac_down_and_salad_full_queues_on_salad_never_503(monkeypatch):
@@ -232,7 +232,7 @@ def test_mac_down_and_salad_full_queues_on_salad_never_503(monkeypatch):
 
     def post(url, **kw):
         posted.append(url)
-        if "1219" in url:
+        if "7508" in url:
             raise httpx.ConnectError("refused")
         return _MockResponse(200, b"{}")
     monkeypatch.setattr(httpx, "post", post)
@@ -278,7 +278,7 @@ def test_a_node_that_leaves_the_roster_mid_call_is_abandoned_at_once(monkeypatch
 def test_vlm_local_builds_the_same_llama_server_line_as_salad():
     from iris import vlm_local
 
-    s = {"host": "127.0.0.1", "port": 1219, "bin": "/opt/homebrew/bin/llama-server",
+    s = {"host": "127.0.0.1", "port": 7508, "bin": "/opt/homebrew/bin/llama-server",
          "model": "/m/Qwen3.8-27B-UD-Q6_K.gguf", "mmproj": "/m/mmproj-F16.gguf",
          "ctx_size": 262144, "parallel": 1, "kv_type": "q8_0", "image_max_tokens": 1024,
          "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05}
@@ -294,7 +294,7 @@ def test_vlm_local_builds_the_same_llama_server_line_as_salad():
 
 def test_vlm_local_takes_bonsai_alias_and_reasoning_effort():
     from iris import vlm_local
-    s = {"host": "127.0.0.1", "port": 1219, "bin": "/x/llama-prism/llama-server",
+    s = {"host": "127.0.0.1", "port": 7508, "bin": "/x/llama-prism/llama-server",
          "model": "/m/Ternary-Bonsai-2-27B-PQ2_0.gguf", "mmproj": "/m/mmproj.gguf",
          "ctx_size": 40960, "parallel": 4, "kv_type": "q8_0", "image_max_tokens": 1024,
          "temp": 0.6, "min_p": 0.05, "repeat_penalty": 1.05,
@@ -442,7 +442,7 @@ def test_overflow_past_a_full_node_still_goes_to_the_local_server(monkeypatch):
         status_code, content, headers = 200, b'{"from":"local"}', {}
     monkeypatch.setattr(httpx, "post", lambda url, **kw: posted.append(url) or R())
     status, content, _, _ = vlm.forward(b"{}")
-    assert content == b'{"from":"local"}' and posted == ["http://127.0.0.1:1219/v1/chat/completions"]
+    assert content == b'{"from":"local"}' and posted == ["http://127.0.0.1:7508/v1/chat/completions"]
     assert vlm._inflight["n1"] == 2
 
 

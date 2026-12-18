@@ -86,15 +86,15 @@ def test_a_pid_from_a_file_is_only_used_when_it_is_confirmed(monkeypatch):
     cmds = {100: "/usr/bin/vim notes.txt", 200: "python -m iris.gliner", 300: "python x"}
     monkeypatch.setattr(proc, "command_of", lambda pid: cmds[pid])
     proc.write_pid("iris-gliner", 100)                         # reused by an editor
-    assert proc.find_daemon("iris-gliner", 1225, ("iris.gliner",)) == 300   # falls back to the listener
+    assert proc.find_daemon("iris-gliner", 7505, ("iris.gliner",)) == 300   # falls back to the listener
     proc.write_pid("iris-gliner", 200)                         # ours, though not listening yet
-    assert proc.find_daemon("iris-gliner", 1225, ("iris.gliner",)) == 200
+    assert proc.find_daemon("iris-gliner", 7505, ("iris.gliner",)) == 200
     proc.write_pid("iris-gliner", 999)                         # dead
-    assert proc.find_daemon("iris-gliner", 1225, ("iris.gliner",)) == 300
+    assert proc.find_daemon("iris-gliner", 7505, ("iris.gliner",)) == 300
     proc.remove_pid("iris-gliner")
-    assert proc.find_daemon("iris-gliner", 1225, ("iris.gliner",)) == 300
+    assert proc.find_daemon("iris-gliner", 7505, ("iris.gliner",)) == 300
     monkeypatch.setattr(proc, "listener_pid", lambda port: None)
-    assert proc.find_daemon("iris-gliner", 1225, ("iris.gliner",)) is None
+    assert proc.find_daemon("iris-gliner", 7505, ("iris.gliner",)) is None
 
 
 def test_stop_signals_the_confirmed_pid_and_removes_its_pid_file(monkeypatch):
@@ -234,12 +234,12 @@ def test_notification_can_be_turned_off(monkeypatch):
     monkeypatch.setattr(door.sys, "platform", "darwin")
     sent = []
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: sent.append(cmd[0]))
-    door._shout("down", "irisd", 1218)
+    door._shout("down", "irisd", 7500)
     assert sent == ["osascript"]
     real = config.get
     monkeypatch.setattr(config, "get", lambda *k, default=None: (
         False if k == ("server", "notify") else real(*k, default=default)))
-    door._shout("down", "irisd", 1218)
+    door._shout("down", "irisd", 7500)
     assert sent == ["osascript"]                               # the banner still prints; no notification
 
 

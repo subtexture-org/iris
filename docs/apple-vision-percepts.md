@@ -1,13 +1,13 @@
 # Four percepts from Apple's on-device Vision, on the Mac
 
-All four take one image as a multipart upload named `image`, on Iris, port 1215. Nothing
+All four take one image as a multipart upload named `image`, on Iris, port 7406. Nothing
 leaves the Mac, and there are no model files: the models ship with macOS.
 
 ```bash
-curl -F image=@picture.png http://127.0.0.1:1215/percept/aesthetics
-curl -F image=@picture.png http://127.0.0.1:1215/percept/ocr
-curl -F image=@picture.png -F confidence=0.3 http://127.0.0.1:1215/percept/labels
-curl -F image=@picture.png http://127.0.0.1:1215/percept/featureprint
+curl -F image=@picture.png http://127.0.0.1:7406/percept/aesthetics
+curl -F image=@picture.png http://127.0.0.1:7406/percept/ocr
+curl -F image=@picture.png -F confidence=0.3 http://127.0.0.1:7406/percept/labels
+curl -F image=@picture.png http://127.0.0.1:7406/percept/featureprint
 ```
 
 | route | Apple request | what comes back | time, warm |
@@ -101,8 +101,8 @@ which Apple does not promise). It compares images with images only. It is **not*
 
 | piece | where |
 |---|---|
-| routes | the four above on Iris, port 1215, relayed verbatim (120 s timeout) |
-| server | `iris/apple_vision.py`, `POST /aesthetics`, `/ocr`, `/labels`, `/featureprint` and `GET /health` on 127.0.0.1:1224 |
+| routes | the four above on Iris, port 7406, relayed verbatim (120 s timeout) |
+| server | `iris/apple_vision.py`, `POST /aesthetics`, `/ocr`, `/labels`, `/featureprint` and `GET /health` on 127.0.0.1:7504 |
 | Swift program | `iris/apple_vision.swift`, compiled by the server with `swiftc -O` into `~/.iris/bin/apple_vision` when the source is newer than the binary |
 | config | `apple_vision` in iris.yml (`enabled`, `url`) |
 | lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-apple-vision.log` |
@@ -113,7 +113,7 @@ time. It reads a small card of text through all four requests at start, because 
 text model can take about 46 s to load the first time; the routes answer 503 until that
 is done.
 
-If the Swift program dies, `/health` on port 1224 turns `ok: false` and the four routes
+If the Swift program dies, `/health` on port 7504 turns `ok: false` and the four routes
 answer 503 until someone runs `iris stop` and `iris start`. Nothing restarts it.
 
 ## Why Swift

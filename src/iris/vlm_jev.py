@@ -4,10 +4,10 @@ Bonsai-JEV (dakebakery/Bonsai-JEV, Apache 2.0) is a LoRA adapter plus a decision
 the same Ternary Bonsai 2 27B the caption server runs. One forward pass returns calibrated
 probabilities over the options; no text is generated. Two processes:
 
-    .venv/bin/python -m iris.vlm_jev llama   # PrismML llama-server, adapter loaded, on vlm.jev.llama_port (1221)
-    .venv/bin/python -m iris.vlm_jev         # this wrapper, POST /v1/decide, on vlm.jev.url (1222)
+    .venv/bin/python -m iris.vlm_jev llama   # PrismML llama-server, adapter loaded, on vlm.jev.llama_port (7501)
+    .venv/bin/python -m iris.vlm_jev         # this wrapper, POST /v1/decide, on vlm.jev.url (7502)
 
-The llama-server is a second instance beside the caption server (vlm_local, port 1219),
+The llama-server is a second instance beside the caption server (vlm_local, port 7508),
 not an add-on to it: it maps the same model and mmproj files, so macOS keeps one copy
 of the weights in memory and this instance adds ~2 GB. Decisions never wait for a
 caption slot, and the caption server never mixes adapter and non-adapter requests in
@@ -43,8 +43,8 @@ from pydantic import BaseModel
 
 from . import config
 
-DEFAULT_URL = "http://127.0.0.1:1222"
-DEFAULT_LLAMA_PORT = 1221
+DEFAULT_URL = "http://127.0.0.1:7502"
+DEFAULT_LLAMA_PORT = 7501
 LETTERS = "ABCDEFGHIJKLMNOP"
 MODEL_NAME = "dakebakery/Bonsai-JEV"
 
@@ -67,7 +67,7 @@ def settings() -> dict:
     return {
         "enabled": bool(s.get("enabled")),
         "host": u.hostname or "127.0.0.1",
-        "port": int(u.port or 1222),
+        "port": int(u.port or 7502),
         "llama_port": int(s.get("llama_port") or DEFAULT_LLAMA_PORT),
         "bin": base["bin"], "model": base["model"], "mmproj": base["mmproj"],
         "image_max_tokens": base["image_max_tokens"],

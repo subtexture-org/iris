@@ -259,7 +259,7 @@ def test_the_callers_token_stops_at_the_door_for_irisd_and_goes_on_to_arke(wire,
                                 data={"text": "x"}).status_code in (200, 503)
         assert wire.client.post("/gen/video/pick/prompt", headers={"Authorization": tok},
                                 json={}).status_code == 200
-        to_irisd = [s for s in wire.seen if ":1218/" in s[1]]
+        to_irisd = [s for s in wire.seen if ":7500/" in s[1]]
         to_arke = [s for s in wire.seen if ":9/gen" in s[1]]
         assert to_irisd and to_arke
         assert all("authorization" not in h for _, _, h in to_irisd)

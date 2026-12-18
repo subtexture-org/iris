@@ -46,7 +46,7 @@ non-commercial only. The `features` output is added to the graph at load time (t
 GlobalAveragePool→Flatten tensor feeding the final Gemm); the file on disk is unchanged.
 
 Run on any CPU machine (onnxruntime CPU), from deploy/face:
-    .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1227
+    .venv/bin/uvicorn app:app --host 0.0.0.0 --port 7507
 """
 from __future__ import annotations
 

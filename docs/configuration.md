@@ -147,7 +147,7 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 | Key | Default | Meaning |
 |---|---|---|
 | `host` | `127.0.0.1` | Bind address of the door and also of `irisd`, which checks no credentials. Leave it on loopback unless you accept that anything that can reach the machine can call `irisd` directly. |
-| `port` | `1215` | The door's port. |
+| `port` | `7406` | The door's port. When Iris's own config does not set it, `[ports] iris` in the stack-wide `~/.config/subtexture/config.toml` is used if present. |
 | `log_file` | empty | Empty means `<state>/logs/iris.log`. |
 | `log_max_mb` | `50` | Size cap for every log (door, `irisd`, sidecars). |
 | `log_keep` | `1` | Old files kept per log. |
@@ -158,7 +158,7 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host`, `port` | `127.0.0.1`, `1218` | Where the door finds `irisd`. |
+| `host`, `port` | `127.0.0.1`, `7500` | Where the door finds `irisd`. |
 | `log_file` | empty | Empty means `<state>/logs/irisd.log`. |
 | `managed` | `true` | The door starts `irisd` at boot when its port is silent, and `iris stop` stops it. `false` leaves `irisd` to you; the door only forwards. |
 | `cache_limit_gb` | `2` | Cap on MLX's buffer cache. 0 removes the cap. Uncapped, the cache can grow to the size of the models and push the machine into swap. |
@@ -183,18 +183,18 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 
 ### `render` and `gen` (Arke)
 
-Callers talk to Iris on port 1215. Iris forwards `/render` to Arke, which is on by default because `render.url` points at Arke on 1216. It forwards `/gen` to Arke only when `gen.url` is set (for example `http://127.0.0.1:1216/gen`). It is empty by default, so `/gen` answers 404 until you set it, and 503 when it is set but Arke does not answer.
+Callers talk to Iris on port 7406. Iris forwards `/render` to Arke, which is on by default because `render.url` points at Arke on 7407. It forwards `/gen` to Arke only when `gen.url` is set (for example `http://127.0.0.1:7407/gen`). It is empty by default, so `/gen` answers 404 until you set it, and 503 when it is set but Arke does not answer.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `render.url` | `http://127.0.0.1:1216/forge-neo` | Base URL of the render server's sdapi, normally Arke. See the note below about an empty value. |
+| `render.url` | `http://127.0.0.1:7407/forge-neo` | Base URL of the render server's sdapi, normally Arke. When Iris's own config does not set it, the port follows `[ports] arke` in the stack-wide `~/.config/subtexture/config.toml` if present. See the note below about an empty value. |
 | `render.recipe_ttl_secs` | `60` | How long Iris caches the server's own default settings, which fill any render field the caller leaves out. |
 | `render.max_in_flight` | `1` | Renders and upscales Iris holds at once. One more is refused at once with 503 `reason: "admission"`. Iris never queues. Set it to the number of servers behind a gateway. Read at start. |
 | `render.read_timeout_secs` | `900` | Longest silence from the render server before a render fails with 503. 0 waits forever. |
 | `render.slot_max_age_s` | `1200` | An in-flight slot held longer than this is reclaimed. Keep it above `read_timeout_secs`. |
 | `render.upscale_timeout_secs` | `90` (commented out) | How long `/upscale` waits. The older name `render.timeout_secs` is still read when this is unset. |
 | `render.ensure_arke_cmd` | empty | Command that starts a local Arke. When set and `render.url` is local, `iris start` starts Arke if it does not answer and `iris stop` stops whatever listens on that port. |
-| `gen.url` | empty | Arke's `/gen` address, for example `http://127.0.0.1:1216/gen`. Empty makes the `/gen` routes answer 404. |
+| `gen.url` | empty | Arke's `/gen` address, for example `http://127.0.0.1:7407/gen`. Empty makes the `/gen` routes answer 404. |
 
 Note on an empty `render.url`: `/iris/health` then omits `render` from
 `configuredCapabilities`, but `/render` itself falls back to `http://127.0.0.1:7860`
@@ -263,11 +263,11 @@ local routes `/see` and `/vl` never use this API.
 
 | Section | Keys and defaults | Route |
 |---|---|---|
-| `video_embed` | `enabled false`, `url http://127.0.0.1:1223`, `model mlx-community/Qwen3-VL-Embedding-2B-8bit`, `fps 1`, `max_frames 64`, `total_pixels 7864320`, `cache_limit_gb 2` | `/percept/video-embed` |
-| `apple_vision` | `enabled false`, `url http://127.0.0.1:1224` | `/percept/aesthetics`, `ocr`, `labels`, `featureprint` |
-| `gliner` | `enabled false`, `url http://127.0.0.1:1225`, `model fastino/GLiNER2.5-Decide`, `extract_model fastino/gliner2.5-base-v1` (empty turns `/gliner2-extract` off), `threads 0` (torch default) | `/gliner2-decide`, `/gliner2-extract` |
-| `face` | `enabled false`, `url http://127.0.0.1:1227`, `timeout_s 60` | `/percept/face` |
-| `dino` | `enabled false`, `url http://127.0.0.1:1226`, `timeout_s 60` | `/percept/dino` |
+| `video_embed` | `enabled false`, `url http://127.0.0.1:7503`, `model mlx-community/Qwen3-VL-Embedding-2B-8bit`, `fps 1`, `max_frames 64`, `total_pixels 7864320`, `cache_limit_gb 2` | `/percept/video-embed` |
+| `apple_vision` | `enabled false`, `url http://127.0.0.1:7504` | `/percept/aesthetics`, `ocr`, `labels`, `featureprint` |
+| `gliner` | `enabled false`, `url http://127.0.0.1:7505`, `model fastino/GLiNER2.5-Decide`, `extract_model fastino/gliner2.5-base-v1` (empty turns `/gliner2-extract` off), `threads 0` (torch default) | `/gliner2-decide`, `/gliner2-extract` |
+| `face` | `enabled false`, `url http://127.0.0.1:7507`, `timeout_s 60` | `/percept/face` |
+| `dino` | `enabled false`, `url http://127.0.0.1:7506`, `timeout_s 60` | `/percept/dino` |
 
 `video_embed`, `apple_vision`, `gliner`, `vlm.local` and `vlm.jev` are processes on
 this machine. `iris start` raises each enabled one, `iris stop` stops it, and its port
@@ -369,7 +369,7 @@ The key is the secret file `salad-api-key` or `$SALAD_API_KEY`.
 | Key | Default | Meaning |
 |---|---|---|
 | `local.enabled` | `false` | Run a local `llama-server` on this Mac. The door starts it with `iris start`. |
-| `local.url` | `http://127.0.0.1:1219` | Its address; its port is read from here. |
+| `local.url` | `http://127.0.0.1:7508` | Its address; its port is read from here. |
 | `local.bin` | empty | Required when enabled. Path to a `llama-server` binary built from the PrismML llama.cpp fork (stock llama.cpp cannot load this model). |
 | `local.model_dir` | empty | Required when enabled. Folder holding the two GGUF files named below. |
 | `local.model_file`, `local.mmproj_file` | `Ternary-Bonsai-2-27B-PQ2_0.gguf`, `Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf` | The model and its vision projector. |
@@ -382,6 +382,6 @@ The key is the secret file `salad-api-key` or `$SALAD_API_KEY`.
 | `local.max_in_flight` | `4` | Match `parallel`. This weights routing; it never refuses a call. |
 | `local.timeout_s` | `300` | Longest wait for this server, queue time included; past it the next backend is tried. 0 waits without limit. |
 | `jev.enabled` | `false` | Bonsai-JEV: calibrated yes/no, 0-5 and multiple-choice answers at `/percept/vlm-jev`. A second `llama-server` on the same weights plus an adapter. |
-| `jev.url`, `jev.llama_port` | `http://127.0.0.1:1222`, `1221` | The decision wrapper and its `llama-server`. |
+| `jev.url`, `jev.llama_port` | `http://127.0.0.1:7502`, `7501` | The decision wrapper and its `llama-server`. |
 | `jev.dir` | empty | Required when enabled: folder with `adapter/adapter.gguf` and `decision.json`. |
 | `jev.ctx_size`, `jev.parallel` | `4096`, `1` | Server sizing. |

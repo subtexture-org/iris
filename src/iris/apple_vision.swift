@@ -1,6 +1,6 @@
 // apple_vision.swift — Apple's on-device Vision requests, one JSON line in, one JSON line out.
 //
-// The child process of iris/apple_vision.py (port 1224). It stays alive so the models
+// The child process of iris/apple_vision.py (port 7504). It stays alive so the models
 // stay loaded: the first text recognition after start takes about 46 s,
 // every later one about 0.3 s. Swift because these are the Swift-only Vision requests of
 // macOS 15+ (CalculateImageAestheticsScoresRequest and friends). No packages, no network.

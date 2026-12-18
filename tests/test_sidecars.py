@@ -59,13 +59,13 @@ def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, 
     monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append((port, label, drain)) or True)
     monkeypatch.setattr(door, "_irisd_cmd", lambda: None)
     assert door._stop() is True
-    assert stopped == [(1215, "iris", 5),
-                       (1225, "GLiNER server (gliner)", 15),
-                       (1224, "Apple Vision server (apple_vision)", 15),
-                       (1223, "video embed server (video_embed)", 30),
-                       (1222, "Bonsai-JEV wrapper (vlm.jev)", 15),
-                       (1221, "Bonsai-JEV llama-server (vlm.jev)", 30),
-                       (1219, "llama-server (vlm.local)", 30)]
+    assert stopped == [(7406, "iris", 5),
+                       (7505, "GLiNER server (gliner)", 15),
+                       (7504, "Apple Vision server (apple_vision)", 15),
+                       (7503, "video embed server (video_embed)", 30),
+                       (7502, "Bonsai-JEV wrapper (vlm.jev)", 15),
+                       (7501, "Bonsai-JEV llama-server (vlm.jev)", 30),
+                       (7508, "llama-server (vlm.local)", 30)]
 
 
 def test_a_listening_sidecar_is_left_alone_and_an_unset_path_is_reported(monkeypatch, tmp_path, capsys):
@@ -80,7 +80,7 @@ def test_a_listening_sidecar_is_left_alone_and_an_unset_path_is_reported(monkeyp
         sidecars.ensure(sc)
     err = capsys.readouterr().err
     assert spawned == []
-    assert "GLiNER server already listening on :1225 (pid 4242)" in err
+    assert "GLiNER server already listening on :7505 (pid 4242)" in err
     assert "llama-server NOT started: vlm.local.bin is not set" in err
 
 
@@ -89,9 +89,9 @@ def test_health_probes_come_from_the_same_table(monkeypatch):
     specs = telemetry.sidecar_specs()
     assert list(specs) == ["irisd", "vlm.local", "vlm.jev", "video_embed", "apple_vision",
                            "gliner", "face", "dino"]
-    assert specs["irisd"] == {"enabled": True, "url": "http://127.0.0.1:1218", "path": "/health"}
-    assert specs["gliner"] == {"enabled": False, "url": "http://127.0.0.1:1225", "path": "/health"}
-    assert specs["face"] == {"enabled": False, "url": "http://127.0.0.1:1227", "path": "/healthz"}
+    assert specs["irisd"] == {"enabled": True, "url": "http://127.0.0.1:7500", "path": "/health"}
+    assert specs["gliner"] == {"enabled": False, "url": "http://127.0.0.1:7505", "path": "/health"}
+    assert specs["face"] == {"enabled": False, "url": "http://127.0.0.1:7507", "path": "/healthz"}
 
 
 def test_stop_port_waits_for_the_process_then_kills_it(monkeypatch):

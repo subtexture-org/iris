@@ -12,7 +12,7 @@ need it, a large clip need not cross the network to be embedded, and the remote
 perception image stays small. The door relays POST /percept/video-embed
 here verbatim.
 
-    .venv/bin/python -m iris.video_embed     # POST /embed on video_embed.url (1223)
+    .venv/bin/python -m iris.video_embed     # POST /embed on video_embed.url (7503)
 
     POST /embed   video=<file> [text=<str>] [fps] [max_frames]
                →  {"vector": [...2048], "dim", "frames", "frame_times", "duration_seconds",
@@ -54,7 +54,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from . import config
 
-DEFAULT_URL = "http://127.0.0.1:1223"
+DEFAULT_URL = "http://127.0.0.1:7503"
 DEFAULT_MODEL = "mlx-community/Qwen3-VL-Embedding-2B-8bit"
 INSTRUCTION = "Represent the user's input."       # the model's default; same as /embed
 MAX_LENGTH = 32768                                # the model's documented context
@@ -67,7 +67,7 @@ def settings() -> dict:
     return {
         "enabled": bool(s.get("enabled")),
         "host": u.hostname or "127.0.0.1",
-        "port": int(u.port or 1223),
+        "port": int(u.port or 7503),
         "model": str(s.get("model") or DEFAULT_MODEL),
         "fps": float(s.get("fps") or 1.0),
         "max_frames": int(s.get("max_frames") or 64),

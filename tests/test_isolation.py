@@ -25,8 +25,8 @@ def test_an_empty_iris_config_variable_does_not_reach_a_machine_config(monkeypat
     assert config.source().endswith("iris.default.yml")
 
 
-@pytest.mark.parametrize("address", [("127.0.0.1", 1215), ("127.0.0.1", 1218),
-                                     ("localhost", 1224), ("192.0.2.1", 80)])
+@pytest.mark.parametrize("address", [("127.0.0.1", 7406), ("127.0.0.1", 7500),
+                                     ("localhost", 7504), ("192.0.2.1", 80)])
 def test_sockets_to_service_ports_and_other_hosts_are_refused(address):
     import conftest
     s = socket.socket()

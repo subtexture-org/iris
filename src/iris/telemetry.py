@@ -117,7 +117,7 @@ def sidecar_specs() -> dict[str, dict]:
     fixed remote servers are added here because the door never starts them from it."""
     from . import sidecars
     host = config.get("mlx", "host") or "127.0.0.1"
-    port = int(config.get("mlx", "port", default=1218) or 1218)
+    port = int(config.get("mlx", "port", default=7500) or 7500)
 
     def remote(name: str) -> dict:
         section = config.section(name)

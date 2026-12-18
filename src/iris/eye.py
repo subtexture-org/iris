@@ -267,7 +267,7 @@ def _compose_via_qwen(system: str | None, user: str, max_tokens: int,
     when it answers any other 4xx. Never returns a silently worse prompt from another model."""
     import httpx
     s = _compose_via_qwen_spec() or {}
-    url = str(s.get("url") or "http://127.0.0.1:1219").rstrip("/")
+    url = str(s.get("url") or "http://127.0.0.1:7508").rstrip("/")
     body = {
         "model": _local_text_model_id(s),
         "max_tokens": max_tokens,

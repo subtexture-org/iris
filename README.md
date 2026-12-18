@@ -13,17 +13,17 @@ result is up to the caller.
 ## Where it sits
 
 ```
-callers ──> iris door :1215 ──> irisd :1218      MLX models, on this Mac
-                           ├──> arke  :1216      render and video servers (separate project)
+callers ──> iris door :7406 ──> irisd :7500      MLX models, on this Mac
+                           ├──> arke  :7407      render and video servers (separate project)
                            └──> sidecars/nodes   caption servers, Apple Vision, GLiNER,
                                                  face, DINO, video embed, remote percept nodes
 ```
 
-- The **door** (`iris`, port 1215) is the one address callers use. It authenticates,
+- The **door** (`iris`, port 7406) is the one address callers use. It authenticates,
   routes and relays. It loads no model, so it never blocks.
-- **irisd** (port 1218) holds the MLX models. It listens on loopback only and is
+- **irisd** (port 7500) holds the MLX models. It listens on loopback only and is
   reached through the door.
-- **Arke** (port 1216) is a sibling service that fronts image and video render
+- **Arke** (port 7407) is a sibling service that fronts image and video render
   servers. Iris forwards `/render`, `/upscale` and `/gen` to it. Arke is installed
   separately, and Iris works without it if you do not render.
 
@@ -52,7 +52,7 @@ git clone https://github.com/repolex-ai/iris.git
 cd iris
 uv sync                    # core install; add --extra pose, --extra aes, --extra gliner as needed
 uv run iris daemon start   # detached; returns once the door answers
-curl http://127.0.0.1:1215/iris/health
+curl http://127.0.0.1:7406/iris/health
 ```
 
 The first start downloads the model weights from Hugging Face, which can take several
@@ -68,7 +68,7 @@ calls; it behaves the same with local models, remote nodes or a hosted API. The 
 routes (`/see`, `/vl`, `/embed`) reach the local model process directly.
 
 ```bash
-curl -F image=@photo.jpg http://127.0.0.1:1215/percept/embed
+curl -F image=@photo.jpg http://127.0.0.1:7406/percept/embed
 ```
 
 Stop everything with `uv run iris daemon stop`.

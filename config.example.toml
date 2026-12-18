@@ -34,5 +34,5 @@ api_key_file = "phala-api-key"
 [render]
 # Empty is not "off": POST /render then tries http://127.0.0.1:7860 and answers 503
 # backend_down if nothing is there. To render, set this to your Arke address, e.g.
-# "http://127.0.0.1:1216/forge-neo".
+# "http://127.0.0.1:7407/forge-neo".
 url = ""

@@ -31,7 +31,9 @@ dummy_image:  "~/.config/iris/dummy.png"
 # nothing in the door blocks on a model.
 server:
   host: "127.0.0.1"
-  port: 1215          # IRIS encoded: i→1, r→2, i→1, s→5.
+  # An override that does not set this takes `[ports] iris` from the stack-wide
+  # <config>/config.toml when that file names one.
+  port: 7406
   # The door always writes its output to this file, however it was launched. Every line
   # is flushed on write: if the OS kills Iris for memory (SIGKILL), a buffered line would
   # be lost exactly when it is the only record of the death.
@@ -65,7 +67,7 @@ local_models_load_at_boot: true
 # gazes, never a render. Reached only through the door; nothing off-box should use it.
 mlx:
   host: "127.0.0.1"
-  port: 1218
+  port: 7500
   log_file: ""        # empty = <state>/logs/irisd.log (see server.log_file)
   # managed: the door spawns irisd (detached) if its port is silent, and `iris stop`
   # takes it down. false = irisd has its own lifecycle and the door only forwards.
@@ -115,9 +117,11 @@ paths:
   upscale_root: ""
 
 render:
-  # Base URL of the render server's sdapi (render, upscale), normally Arke on :1216.
+  # Base URL of the render server's sdapi (render, upscale), normally Arke on :7407.
+  # An override that does not set this follows `[ports] arke` in the stack-wide
+  # <config>/config.toml when that file names one.
   # Pose is local (rtmlib) and never touches it.
-  url: "http://127.0.0.1:1216/forge-neo"
+  url: "http://127.0.0.1:7407/forge-neo"
 
   # How long Iris trusts its copy of the active server's recipe (read from its /options
   # and filled into every render that omits a value).
@@ -193,7 +197,7 @@ percept:
 # no discovery; unreachable → 503 backend_down.
 face:
   enabled: false
-  url: "http://127.0.0.1:1227"
+  url: "http://127.0.0.1:7507"
   timeout_s: 60
 
 # ── dino: DINOv3 ViT-H+/16 image vectors (deploy/dino) ──
@@ -202,7 +206,7 @@ face:
 # 5 GB resident on a desktop CPU with onnxruntime fp32.
 dino:
   enabled: false
-  url: "http://127.0.0.1:1226"
+  url: "http://127.0.0.1:7506"
   timeout_s: 60
 
 # ── vlm: chat-completions caption servers (deploy/salad-vlm-bonsai) ──
@@ -232,7 +236,7 @@ vlm:
   # relay finds the port silent in a millisecond and uses the nodes alone.
   local:
     enabled: false
-    url: "http://127.0.0.1:1219"
+    url: "http://127.0.0.1:7508"
     # Required when enabled; there is no default. bin: the llama-server binary from a
     # PrismML-Eng/llama.cpp release (stock llama.cpp cannot read this model).
     # model_dir: the folder holding the two files below, from
@@ -259,8 +263,8 @@ vlm:
   # keeps one copy of the weights) plus the adapter from dakebakery/Bonsai-JEV in `dir`.
   jev:
     enabled: false
-    url: "http://127.0.0.1:1222"              # the /v1/decide wrapper
-    llama_port: 1221                          # its llama-server, localhost only
+    url: "http://127.0.0.1:7502"              # the /v1/decide wrapper
+    llama_port: 7501                          # its llama-server, localhost only
     dir: ""                                   # required when enabled: the folder holding adapter/adapter.gguf + decision.json
     ctx_size: 4096
     parallel: 1
@@ -272,7 +276,7 @@ vlm:
 # 5.6 GB resident after a few clips; 4-11 s per clip. Frame defaults are Qwen's own.
 video_embed:
   enabled: false
-  url: "http://127.0.0.1:1223"
+  url: "http://127.0.0.1:7503"
   model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
   fps: 1                                      # frames per second of video
   max_frames: 64                              # spread evenly over longer clips
@@ -287,7 +291,7 @@ video_embed:
 # <state>/logs/iris-apple-vision.log. No model files: the models ship with macOS.
 apple_vision:
   enabled: false
-  url: "http://127.0.0.1:1224"
+  url: "http://127.0.0.1:7504"
 
 # ── gliner: GLiNER2.5 classification and extraction on the CPU (iris/gliner.py) ──
 # Relayed at POST /gliner2-decide. The body is gliner2's own batch_classify_text
@@ -300,7 +304,7 @@ apple_vision:
 # `gliner` extra. About 1.9 GB of weights, 4.5 GB peak, 32 short texts in about 2.3 s.
 gliner:
   enabled: false
-  url: "http://127.0.0.1:1225"
+  url: "http://127.0.0.1:7505"
   model: "fastino/GLiNER2.5-Decide"
   extract_model: "fastino/gliner2.5-base-v1"  # "" turns /gliner2-extract off
   threads: 0                                  # torch CPU threads; 0 = torch's default
@@ -323,6 +327,6 @@ phala:
 
 # Generation servers that queue their own work (video clips), reached through Arke.
 # Set url to Arke's /gen address to turn the /gen routes on, e.g.
-# "http://127.0.0.1:1216/gen". Empty = the /gen routes answer 404.
+# "http://127.0.0.1:7407/gen". Empty = the /gen routes answer 404.
 gen:
   url: ""

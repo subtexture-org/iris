@@ -12,8 +12,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export COLAB_CLI_ASSIGN_RETRIES=0
 C="${COLAB:-colab} --auth=adc"
-HORAE="${HORAE:-http://127.0.0.1:1220}"
-ARKE="${ARKE:-http://127.0.0.1:1216}"
+HORAE="${HORAE:-http://127.0.0.1:7405}"
+ARKE="${ARKE:-http://127.0.0.1:7407}"
 STATE="${STATE:-$HOME/.local/state/iris/colab}"
 IDLE_MIN="${IDLE_MIN:-20}"
 CARDS="${CARDS:-G4;A100 --high-mem;A100;H100}"

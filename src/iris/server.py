@@ -1,7 +1,7 @@
-"""irisd: the MODEL process, the FastAPI skin over the Eye engine (mlx.port, 1218).
+"""irisd: the MODEL process, the FastAPI skin over the Eye engine (mlx.port, 7500).
 
 Iris runs as two processes. This one owns the models and the main thread they are
-bound to. It is reached only through the door (door.py, server.port, 1215), which
+bound to. It is reached only through the door (door.py, server.port, 7406), which
 serves the render routes itself and forwards every gaze here verbatim, so a gaze
 blocking this event loop blocks other gazes and nothing else. /render, /upscale and
 /neoforge/* are defined here and registered by the door, which is where callers reach
@@ -917,8 +917,8 @@ def _read_under_upscale_root(image_path: str) -> bytes:
 
 
 def _port() -> int:
-    """irisd's port (mlx.port). The door owns server.port (:1215)."""
-    return int(config.get("mlx", "port", default=1218) or 1218)
+    """irisd's port (mlx.port). The door owns server.port (:7406)."""
+    return int(config.get("mlx", "port", default=7500) or 7500)
 
 
 def _listener_pid(port: int):
@@ -1058,7 +1058,7 @@ def _log_path():
 
 def _serve():
     """Start irisd (blocking). Host from server.host, port from mlx.port (default
-    1218). Refuses cleanly if the port is already held, instead of uvicorn's bind
+    7500). Refuses cleanly if the port is already held, instead of uvicorn's bind
     traceback.
 
     ALWAYS tees stdout and stderr to the durable log, however it was launched. A
