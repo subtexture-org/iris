@@ -55,7 +55,7 @@ its own status codes they are listed with it.
 | `GET /iris/whoami` | `{identity, caller, actor, service: "iris", authMode}`, plus token details when a valid token is sent. 401 for a token that is not accepted. |
 | `GET /percept/health` | Percept and caption backends. In `nodes` mode: `{enabled, mode, ready, nodes, age_s, queues, vlm}`. Otherwise `{enabled, mode, vlm}`. `vlm` lists the caption nodes, or the hosted API's state (`enabled`, `key_present`, `reachable`, `model_listed`). Probes the network, so it is slower than `/iris/health`. |
 | `GET /meminfo` | Memory snapshot of `irisd`. `?append=true&note=tag` also writes a CSV row. |
-| `POST /warmup` | Loads all models in `irisd` now. Returns `{warmed: {vl, embed, sam3, text}, ready: {...}}`; a model that failed shows its error string. 503 `capability_unconfigured` when `models.load_at_boot` is false. |
+| `POST /warmup` | Loads all models in `irisd` now. Returns `{warmed: {vl, embed, sam3, text}, ready: {...}}`; a model that failed shows its error string. 503 `capability_unconfigured` when `local_models_load_at_boot` is false. |
 
 ## Captions and vision (irisd)
 

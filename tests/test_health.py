@@ -16,7 +16,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
     from iris import config, door, telemetry
     now = time.time()
     cache = {"irisd": {"enabled": True, "url": "http://127.0.0.1:1218", "at": now,
-                       "up": irisd == "up", **({"ready": ready, "load_at_boot": not models_off}
+                       "up": irisd == "up", **({"ready": ready, "local_models_load_at_boot": not models_off}
                                                if irisd == "up" else {"error": "ConnectError"})}}
     for name, s in (side or {}).items():
         cache[name] = {"enabled": True, "url": "http://127.0.0.1:1", "at": now} | s
@@ -26,7 +26,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
         status_code = 200
 
         def json(self):
-            return {"ok": True, "ready": ready, "load_at_boot": not models_off}
+            return {"ok": True, "ready": ready, "local_models_load_at_boot": not models_off}
 
     def get(url, **kw):
         if irisd != "up":
@@ -35,7 +35,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
     monkeypatch.setattr(httpx, "get", get)
     real = config.get
     monkeypatch.setattr(config, "get", lambda *k, default=None: (
-        (not models_off) if k == ("models", "load_at_boot") else real(*k, default=default)))
+        (not models_off) if k == ("local_models_load_at_boot",) else real(*k, default=default)))
     door._last_mlx.clear()
     monkeypatch.setattr(door, "_alarm", door._Alarm())
     return door
@@ -64,7 +64,7 @@ def test_health_routes_and_status_agree(monkeypatch, name, rig, ok, down):
     for body in (live, mem):
         assert body["ok"] is ok, body
         assert body.get("down", []) == down
-    assert live["load_at_boot"] == mem["load_at_boot"] == (not rig.get("models_off", False))
+    assert live["local_models_load_at_boot"] == mem["local_models_load_at_boot"] == (not rig.get("models_off", False))
     assert live["ready"] == mem["ready"]
     lines = door._status_lines(mem, 123)
     assert ("— ok" in lines[0]) is ok
@@ -162,7 +162,7 @@ def test_iris_health_reads_memory_only(monkeypatch):
 def test_capabilities_follow_config(monkeypatch):
     from iris import config, door
     real = config.get
-    over = {("models", "load_at_boot"): False, ("render", "url"): "",
+    over = {("local_models_load_at_boot",): False, ("render", "url"): "",
             ("phala",): {"enabled": True}, ("gliner",): {"enabled": True, "url": "http://127.0.0.1:1225"}}
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
     assert door._configured_capabilities() == ["vlm", "gliner"]
@@ -266,7 +266,7 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
     monkeypatch.setenv("IRIS_CONFIG", str(example))
     config.reload()
     assert str(example) in config.source()
-    assert config.get("models", "load_at_boot") is False
+    assert config.get("local_models_load_at_boot") is False
     assert config.get("phala", "enabled") is True
     assert config.get("server", "port") == 1215               # everything else: the packaged default
     key = paths.secret_file("phala-api-key")

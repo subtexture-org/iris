@@ -48,16 +48,16 @@ server:
   # How long `iris daemon start` waits for the door to answer GET /iris/health.
   start_timeout_s: 90
 
-# --- models: what the model process holds resident ---
-# load_at_boot false = serve the routes but load nothing, for when another local model
+# --- local models: what the model process holds resident ---
+# local_models_load_at_boot false = serve the routes but load nothing, for when another local model
 # (vlm.local) needs the whole machine. /see, /see_embed, /vl, /embed, /segment, /warmup,
 # and /generate_text and /compose when vlm.local is not enabled, then answer 503
-# {"error": "capability_unconfigured", "capability": ..., "hint": "models.load_at_boot"}
+# {"error": "capability_unconfigured", "capability": ..., "hint": "local_models_load_at_boot"}
 # and never load a model. Three routes load on demand whatever this says, because that
 # is their purpose: /see_pose (a small CPU model), /aes (about 16 GB) and /compose2
-# (the model the caller names). Default true.
-models:
-  load_at_boot: true
+# (the model the caller names). Default true. The earlier name, load_at_boot under
+# models:, is still read from an override that does not set this one.
+local_models_load_at_boot: true
 
 # --- mlx: the model process (irisd) ---
 # Owns eye.py and the weights. MLX binds its Metal stream to the thread that created it,

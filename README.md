@@ -35,7 +35,7 @@ callers ──> iris door :1215 ──> irisd :1218      MLX models, on this Mac
 - Python 3.13 or later, and [uv](https://docs.astral.sh/uv/).
 - Apple Vision routes (`/percept/aesthetics`, `ocr`, `labels`, `featureprint`) need
   macOS 15 or later and the Xcode command line tools (`swiftc`).
-- Without Apple Silicon, or with `models.load_at_boot: false`, the door still runs
+- Without Apple Silicon, or with `local_models_load_at_boot: false`, the door still runs
   and relays to remote backends. See
   [Configuration](docs/configuration.md) for a remote-only setup. It is not
   tested off macOS.
@@ -45,7 +45,7 @@ callers ──> iris door :1215 ──> irisd :1218      MLX models, on this Mac
 Read this before the first start. The defaults load models at boot at `tier: max`,
 about 24 GB resident plus the downloads. On a 16 to 24 GB Mac set `tier = "medium"` in
 `~/.config/subtexture/iris/config.toml` first, or start from `config.example.toml`,
-which loads no model (`load_at_boot = false`).
+which loads no model (`local_models_load_at_boot = false`).
 
 ```bash
 git clone https://github.com/repolex-ai/iris.git
@@ -61,7 +61,7 @@ minutes. `ready` in the health body turns all-true when the models are loaded.
 On a plain `uv sync` install, without the `segment` extra, SAM3 cannot load. Boot logs
 the failure and keeps going, but `ready.sam3` stays false, so `/iris/health` reports
 `ok: false` with `down: ["models"]` while captions and embeddings work. Install with
-`--extra segment`, or set `models.load_at_boot = false`, to get a green health body.
+`--extra segment`, or set `local_models_load_at_boot = false`, to get a green health body.
 
 Then try an embedding. `/percept/*` is the backend-agnostic contract the rest of the stack
 calls; it behaves the same with local models, remote nodes or a hosted API. The bare

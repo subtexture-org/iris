@@ -162,7 +162,7 @@ token in either auth mode.
 | `config_source` | the override file in use followed by `(over iris.default.yml)`, or the packaged default alone |
 | `configuredCapabilities` | what this config can serve once the processes behind it are up: any of `segment`, `embed`, `pose`, `depth`, `vlm`, `face`, `dino`, `video_embed`, `apple_vision`, `gliner`, `render`, `gen`. It is computed from config alone and does not say that the backend is reachable. |
 | `ready` | `{sam3, vl, embed, text}`: which MLX models are resident in `irisd` |
-| `load_at_boot` | the config value `models.load_at_boot`; when false, `ready` stays false and that is not a fault |
+| `local_models_load_at_boot` | the config value of the same name; when false, `ready` stays false and that is not a fault |
 | `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error` |
 | `upstreamLastAnswer` | for each enabled process: `status` (`up`, `busy`, `loading`, `down`), `ok`, `detail`, and the time of the probe |
 | `percept` | the percept backend roster: mode and, in `nodes` mode, each remote node and whether it is ready |

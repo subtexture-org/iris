@@ -151,7 +151,7 @@ def _probe(name: str, s: dict) -> tuple[str, dict]:
             else:
                 out["loading"] = True
         if name == "irisd" and r.status_code == 200:
-            out |= {k: body[k] for k in ("ready", "load_at_boot", "tier", "models") if k in body}
+            out |= {k: body[k] for k in ("ready", "local_models_load_at_boot", "tier", "models") if k in body}
     except httpx.ReadTimeout:
         out |= {"up": True, "busy": True}            # it accepted the connection; it is working
     except Exception as e:                           # noqa: BLE001 — a probe never raises
