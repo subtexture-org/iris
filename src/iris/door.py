@@ -1,4 +1,4 @@
-"""Iris — the DOOR. The one address callers use (:1215), and nothing here blocks on a model.
+"""Iris — the DOOR. The one address callers use (:7406), and nothing here blocks on a model.
 
 WHY TWO PROCESSES:
 
@@ -15,10 +15,10 @@ WHY TWO PROCESSES:
     Giving the models their own process (irisd) gives them a main thread of their
     own, leaving the door's event loop free at all times:
 
-        callers ──→ iris  :1215  (THIS — router, no MLX loaded, never blocks)
-                      ├─→ arke  :1216       → render & clip servers (/render, /upscale, /gen)
-                      ├─→ irisd :1218       → on-device MLX models (gazes, local /percept/*)
-                      └─→ sidecars & nodes  → local sidecars (:1219-:1227) and remote percept/vlm
+        callers ──→ iris  :7406  (THIS — router, no MLX loaded, never blocks)
+                      ├─→ arke  :7407       → render & clip servers (/render, /upscale, /gen)
+                      ├─→ irisd :7500       → on-device MLX models (gazes, local /percept/*)
+                      └─→ sidecars & nodes  → local sidecars (:7501-:7508) and remote percept/vlm
 
 WHAT LIVES HERE:
   * Render lane (/render, /upscale, /neoforge/*): server.py's route functions
@@ -182,11 +182,11 @@ app.get("/neoforge/sdapi/v1/loras")(_mlx.neoforge_loras)
 
 # ── where irisd lives ───────────────────────────────────────────────────────────
 def _door_port() -> int:
-    return int(config.get("server", "port", default=1215) or 1215)
+    return int(config.get("server", "port", default=7406) or 7406)
 
 
 def _mlx_port() -> int:
-    return int(config.get("mlx", "port", default=1218) or 1218)
+    return int(config.get("mlx", "port", default=7500) or 7500)
 
 
 def _mlx_base() -> str:

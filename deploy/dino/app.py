@@ -45,8 +45,8 @@ Two ways to run the same model (DINO_BACKEND):
 
 DINO_PROVIDER names the machine in every answer's `provider` field (default: this
 machine's short host name). From deploy/dino:
-    CPU:            .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
-    Apple silicon:  DINO_BACKEND=torch-mps DINO_DTYPE=fp16 .venv/bin/uvicorn app:app --host 0.0.0.0 --port 1226
+    CPU:            .venv/bin/uvicorn app:app --host 0.0.0.0 --port 7506
+    Apple silicon:  DINO_BACKEND=torch-mps DINO_DTYPE=fp16 .venv/bin/uvicorn app:app --host 0.0.0.0 --port 7506
 """
 from __future__ import annotations
 

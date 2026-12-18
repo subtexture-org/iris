@@ -1,4 +1,4 @@
-"""The door (iris, :1215) — proves the split's contract WITHOUT a model or an irisd.
+"""The door (iris, :7406) — proves the split's contract WITHOUT a model or an irisd.
 
 What must hold:
   * the render lane is served by the door itself (/render, /upscale, /neoforge/*);
@@ -144,7 +144,7 @@ def test_full_stop_waits_on_arke_port(monkeypatch):
     door = _door(monkeypatch, 1)
     stopped = []
     monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append(label) or True)
-    monkeypatch.setattr(door._mlx, "_managed_arke", lambda: ("http://127.0.0.1:1216", 1216))
+    monkeypatch.setattr(door._mlx, "_managed_arke", lambda: ("http://127.0.0.1:7407", 7407))
     assert door._stop() is True
     assert stopped[0] == "iris" and stopped[-1] == "arke"
 

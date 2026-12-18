@@ -6,7 +6,7 @@ keeping the remote perception image lightweight.
 ## Calling it
 
 ```bash
-curl -F video=@clip.mp4 http://127.0.0.1:1215/percept/video-embed
+curl -F video=@clip.mp4 http://127.0.0.1:7406/percept/video-embed
 ```
 
 | field | required | meaning |
@@ -68,8 +68,8 @@ Phone clips stored sideways with a rotation tag are read upright.
 
 | piece | where |
 |---|---|
-| route | `POST /percept/video-embed` on Iris, port 1215, relayed verbatim (600 s timeout) |
-| server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:1223 |
+| route | `POST /percept/video-embed` on Iris, port 7406, relayed verbatim (600 s timeout) |
+| server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:7503 |
 | config | `video_embed` in iris.yml (`enabled`, `url`, `model`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
 | lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-video-embed.log` |
 | memory | 5.6 GB footprint after a few clips (2.5 GB of weights) |

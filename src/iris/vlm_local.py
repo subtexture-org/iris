@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 
 from . import config
 
-DEFAULT_URL = "http://127.0.0.1:1219"
+DEFAULT_URL = "http://127.0.0.1:7508"
 DEFAULT_MODEL_FILE = "Ternary-Bonsai-2-27B-PQ2_0.gguf"      # PrismML's packing for Apple Silicon
 DEFAULT_MMPROJ_FILE = "Ternary-Bonsai-2-27B-mmproj-Q8_0.gguf"
 ALIAS = "prism-ml/ternary-bonsai-2-27b"
@@ -45,7 +45,7 @@ def settings() -> dict:
     d = os.path.expanduser(d) if d else ""
     return {
         "host": u.hostname or "127.0.0.1",
-        "port": int(u.port or 1219),
+        "port": int(u.port or 7508),
         "bin": os.path.expanduser(b) if b else "",
         "model": os.path.join(d, str(s.get("model_file") or DEFAULT_MODEL_FILE)) if d else "",
         "mmproj": os.path.join(d, str(s.get("mmproj_file") or DEFAULT_MMPROJ_FILE)) if d else "",

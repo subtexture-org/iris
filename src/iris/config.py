@@ -8,6 +8,8 @@ The FIRST of these that exists is deep-merged on top of it:
   4. ~/.config/subtexture/iris/config.toml   (the Subtexture install)
   5. ~/.config/iris/config.toml              (a standalone install)
   6. ~/.config/iris/iris.yml                 (the older YAML form, still read)
+The door's port and Arke's address also follow `[ports]` in the stack-wide
+<config>/config.toml when the override does not set them (see _fill_stack_ports).
 TOML and YAML carry the same keys in the same shape; a .toml file is read with
 tomllib, anything else as YAML.
 
@@ -87,10 +89,40 @@ def _load() -> dict:
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"
-            return _fill_paths(merged)
+            return _fill_paths(_fill_stack_ports(merged, over))
 
     base["__source__"] = str(default_path)
-    return _fill_paths(base)
+    return _fill_paths(_fill_stack_ports(base, {}))
+
+
+def _stack_ports() -> dict:
+    """`[ports]` from the stack-wide <config>/config.toml, or {} when there is none."""
+    import sys
+    import tomllib
+    from . import paths
+    g = paths.global_config_file()
+    if not g.is_file():
+        return {}
+    try:
+        ports = tomllib.loads(g.read_text()).get("ports", {})
+        return ports if isinstance(ports, dict) else {}
+    except (OSError, ValueError) as e:
+        print(f"iris: WARNING, cannot read [ports] from {g} ({type(e).__name__}: {e}); "
+              "using Iris's own ports", file=sys.stderr)
+        return {}
+
+
+def _fill_stack_ports(cfg: dict, over: dict) -> dict:
+    """The door's port and Arke's address follow the stack-wide `[ports] iris` and
+    `[ports] arke`, so every service on a machine agrees on them. A value the Iris
+    override sets itself (server.port, render.url) is used as written."""
+    ports = _stack_ports()
+    iris_port, arke_port = ports.get("iris"), ports.get("arke")
+    if iris_port and "port" not in (over.get("server") or {}):
+        cfg.setdefault("server", {})["port"] = int(iris_port)
+    if arke_port and "url" not in (over.get("render") or {}):
+        cfg.setdefault("render", {})["url"] = f"http://127.0.0.1:{int(arke_port)}/forge-neo"
+    return cfg
 
 
 def _fill_paths(cfg: dict) -> dict:

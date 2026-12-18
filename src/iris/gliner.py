@@ -14,7 +14,7 @@ and subject-relation-object triples. The door relays POST
 overlapping word chunks (chunk_size, chunk_overlap) and returns character offsets into
 the whole text; plain `batch_extract` reads only the first ~384 subword tokens.
 
-    .venv/bin/python -m iris.gliner     # POST /classify and /extract on gliner.url (1225)
+    .venv/bin/python -m iris.gliner     # POST /classify and /extract on gliner.url (7505)
 
     POST /classify  {"texts": [...], "tasks": {...}, ...}
                  →  {"results": [<one per text, in order>], "model",
@@ -51,7 +51,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from . import config
 
-DEFAULT_URL = "http://127.0.0.1:1225"
+DEFAULT_URL = "http://127.0.0.1:7505"
 DEFAULT_MODEL = "fastino/GLiNER2.5-Decide"
 DEFAULT_EXTRACT_MODEL = "fastino/gliner2.5-base-v1"
 # batch_classify_text's own keyword arguments that a caller may set
@@ -67,7 +67,7 @@ def settings() -> dict:
     return {
         "enabled": bool(s.get("enabled")),
         "host": u.hostname or "127.0.0.1",
-        "port": int(u.port or 1225),
+        "port": int(u.port or 7505),
         "model": str(s.get("model") or DEFAULT_MODEL),
         # "" turns extraction off; absent means the default
         "extract_model": str(s["extract_model"] if "extract_model" in s else DEFAULT_EXTRACT_MODEL),

@@ -36,8 +36,8 @@ Settings (environment variables, all optional):
 |---|---|---|
 | `CARDS` | `G4;A100 --high-mem;A100;H100` | Cards to ask for, in order, separated by `;` |
 | `IDLE_MIN` | `20` | Minutes with no clips before the card is stopped |
-| `HORAE` | `http://127.0.0.1:1220` | Where to read the count of queued clips |
-| `ARKE` | `http://127.0.0.1:1216` | Where to read the clip servers |
+| `HORAE` | `http://127.0.0.1:7405` | Where to read the count of queued clips |
+| `ARKE` | `http://127.0.0.1:7407` | Where to read the clip servers |
 | `STATE` | `~/.local/state/iris/colab` | Logs of each session's setup cell |
 | `WEIGHTS` (in `setup.sh`) | by card | `bf16` on a card with 75 GB of VRAM or more, otherwise `int8` |
 

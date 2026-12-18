@@ -15,7 +15,7 @@ answers back.
 - A **server** is one machine that serves a kind: a static box (e.g. `gpu-box`, ComfyUI
   on port 8188) or dynamically discovered tailnet machines (`ltx-<machine id>`).
 
-## Routes (Iris, port 1215)
+## Routes (Iris, port 7406)
 
 | Route | What it does |
 |---|---|
@@ -39,19 +39,19 @@ request of that job uses `on/<the server pick named>`.
 
 ```
 # 1. Upload the start image. Arke picks the server.
-curl -i -F image=@start.png -F overwrite=true http://127.0.0.1:1215/gen/ltx/pick/upload/image
+curl -i -F image=@start.png -F overwrite=true http://127.0.0.1:7406/gen/ltx/pick/upload/image
 #    → ComfyUI's answer, plus the header  X-Arke-Server: gpu-box
 
 # 2. Queue the workflow on that server. The body is ComfyUI's own /prompt body.
 curl -X POST -H 'content-type: application/json' -d @workflow.json \
-     http://127.0.0.1:1215/gen/ltx/on/gpu-box/prompt
+     http://127.0.0.1:7406/gen/ltx/on/gpu-box/prompt
 #    → {"prompt_id": "...", "number": ..., "node_errors": {}}
 
 # 3. Ask until the job is in the history.
-curl http://127.0.0.1:1215/gen/ltx/on/gpu-box/history/<prompt_id>
+curl http://127.0.0.1:7406/gen/ltx/on/gpu-box/history/<prompt_id>
 
 # 4. Fetch the file the history names.
-curl -o clip.mp4 'http://127.0.0.1:1215/gen/ltx/on/gpu-box/view?filename=<name>&subfolder=video&type=output'
+curl -o clip.mp4 'http://127.0.0.1:7406/gen/ltx/on/gpu-box/view?filename=<name>&subfolder=video&type=output'
 ```
 
 A job with no upload starts at step 2 with `pick/prompt` instead.

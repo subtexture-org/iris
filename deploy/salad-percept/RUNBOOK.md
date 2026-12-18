@@ -105,8 +105,8 @@ direct `/segment`, `/embed` and `/see_pose` routes always use `irisd`.
 - `curl -u iris:<secret> -F image=@x.png -F prompts=woman http://<node>:8000/segment`
 - `curl -u iris:<secret> -F text=@long.txt http://<node>:8000/embed` → the vector plus
   `input_tokens` and `truncated`; check `truncated` before trusting a long embedding
-- `curl -s localhost:1215/percept/health` → the node under `ready`, with its queues
-- `curl -F image=@x.png localhost:1215/percept/pose` — answered by the node, with
+- `curl -s localhost:7406/percept/health` → the node under `ready`, with its queues
+- `curl -F image=@x.png localhost:7406/percept/pose` — answered by the node, with
   `model`, `precision`, `provider` in the body; the local `/see_pose` is untouched.
 - Only `/segment`, `/embed`, `/pose`, `/depth` (POST, auth) and `/healthz` (GET) exist
   on :8000; everything else is 404.

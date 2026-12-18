@@ -1,8 +1,8 @@
 """apple_vision — Apple's on-device Vision requests as four percepts, on the Mac.
 
-    .venv/bin/python -m iris.apple_vision      # serves on apple_vision.url (127.0.0.1:1224)
+    .venv/bin/python -m iris.apple_vision      # serves on apple_vision.url (127.0.0.1:7504)
 
-Relayed by the door (port 1215) at POST /percept/aesthetics, /percept/ocr,
+Relayed by the door (port 7406) at POST /percept/aesthetics, /percept/ocr,
 /percept/labels and /percept/featureprint. Raised by `iris start`, stopped by
 `iris stop`; log <state>/logs/iris-apple-vision.log.
 
@@ -49,7 +49,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from . import config
 
-DEFAULT_URL = "http://127.0.0.1:1224"
+DEFAULT_URL = "http://127.0.0.1:7504"
 SOURCE = Path(__file__).with_name("apple_vision.swift")
 BINARY = Path("~/.iris/bin/apple_vision").expanduser()
 DEFAULT_LABEL_CONFIDENCE = 0.3
@@ -65,7 +65,7 @@ def settings() -> dict:
     s = dict(config.get("apple_vision", default=None) or {})
     u = urlparse(str(s.get("url") or DEFAULT_URL))
     return {"enabled": bool(s.get("enabled")), "host": u.hostname or "127.0.0.1",
-            "port": int(u.port or 1224)}
+            "port": int(u.port or 7504)}
 
 
 class Unreadable(Exception):

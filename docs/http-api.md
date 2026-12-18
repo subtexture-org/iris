@@ -1,6 +1,6 @@
 # Iris HTTP API
 
-Every route below is served by the door at `http://127.0.0.1:1215` (`server.host` and
+Every route below is served by the door at `http://127.0.0.1:7406` (`server.host` and
 `server.port`). The door answers some routes itself and relays the rest, so the same
 address serves all of them. A running door also serves interactive OpenAPI docs at
 `/docs` and the schema at `/openapi.json`.
