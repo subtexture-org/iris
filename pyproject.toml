@@ -75,7 +75,7 @@ pythonpath = ["src"]
 
 # LOCAL path sources (not on PyPI) — uv resolves these to the on-disk repo.
 [tool.uv.sources]
-mlx-sam3 = { git = "https://github.com/subtexture-org/mlx_sam3", rev = "8797c966775556b5a5fcf405f7e46d4d2f555f0f" }
+mlx-sam3 = { git = "https://github.com/subtexture-org/mlx_sam3", rev = "a0ea2e18a7b6878179dbe441b22b8fc93b76904e" }
 
 [project.scripts]
 iris  = "iris.door:main"     # the DOOR (:7406) — the whole rig: raises Arke + irisd, serves renders
