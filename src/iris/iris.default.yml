@@ -168,16 +168,17 @@ pose:
   device: cpu         # onnxruntime device: cpu | mps | cuda
 
 # ── percept: /percept/segment, /percept/embed, /percept/pose, /percept/depth ──
-# mode picks the one backend these routes use; it is never switched at runtime:
-#   local = irisd's own models on this machine (segment, embed, pose; no depth).
-#   nodes = remote CUDA nodes found on the tailnet by tag (deploy/salad-percept).
-# Never a fallback from one to the other: they are different builds of each model
-# (precision, runtime, embed instruction), so their vectors do not mix. Every answer is
-# stamped with model/precision/provider. In nodes mode: no node ready → 503
-# backend_down. The keys below `mode` apply to nodes mode only.
+# These routes go to a remote CUDA node found on the tailnet by tag
+# (deploy/salad-percept) whenever one can take the request. Iris looks for the nodes
+# the whole time percept is enabled: one that comes up is used, and one that goes away
+# is dropped, with nothing to set. With no node up, segment, embed and pose run on
+# irisd's own models on this machine; there is no local depth model, so depth answers
+# 503 backend_down until a node is up.
+# The two are different builds of each model (precision, runtime, embed instruction),
+# so their vectors are close but not the same. Every answer is stamped with
+# model/precision/provider.
 percept:
   enabled: true
-  mode: local                                 # local | nodes
   tag: "tag:percept"                          # tailnet tag the nodes advertise
   port: 8000                                  # the node's nginx allowlist
   bin: "tailscale"                            # for `tailscale status --json`; a full path if not on PATH

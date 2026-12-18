@@ -19,8 +19,8 @@ local_models_load_at_boot = false
 
 [percept]
 # /percept/segment, /percept/embed, /percept/pose and /percept/depth are off. To use
-# them, set enabled = true with mode = "local" (this machine's models; needs
-# local_models_load_at_boot = true) or mode = "nodes" (your own remote nodes).
+# them, set enabled = true. Iris then uses your remote percept nodes when one is up,
+# and this machine's models (needs local_models_load_at_boot = true) when none is.
 enabled = false
 
 [phala]

@@ -88,7 +88,7 @@ variable.
 | Credential | Default file | Environment variable | Used by |
 |---|---|---|---|
 | hosted caption API key | `phala-api-key` | `PHALA_API_KEY` | `phala` |
-| percept node login, `user:password` | `percept-api-auth` | `PERCEPT_API_AUTH` | `percept` in `nodes` mode |
+| percept node login, `user:password` | `percept-api-auth` | `PERCEPT_API_AUTH` | `percept`, when remote nodes are used |
 | caption node login, `user:password` | `vlm-api-auth` | `VLM_API_AUTH` | `vlm` nodes |
 | cloud API key for reallocating a node | `salad-api-key` | `SALAD_API_KEY` | `percept.salad`, `vlm.salad` |
 
@@ -211,22 +211,24 @@ and answers 503 `backend_down` when nothing is there. It does not answer
 
 ### `percept`
 
-Picks the one backend for `/percept/segment`, `/percept/embed`, `/percept/pose` and
-`/percept/depth`. It is fixed by configuration and never falls back from one mode to
-the other, because the two builds produce vectors that must not share an index.
+Settings for `/percept/segment`, `/percept/embed`, `/percept/pose` and
+`/percept/depth`. Iris looks for remote percept nodes the whole time this section is
+enabled and sends each request to one that can take it. With no node up, `segment`,
+`embed` and `pose` run on `irisd`'s own models; `depth` has no local model and waits
+for a node. There is no setting that chooses between the two.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | `false` makes those four routes answer 503 `capability_unconfigured`. |
-| `mode` | `local` | `local`: `irisd`'s own models (segment, embed, pose; there is no local depth). `nodes`: remote nodes. Any other value stops the door from starting. |
-| `tag` | `tag:percept` | Tailscale tag that percept nodes advertise (`nodes` mode). |
+| `tag` | `tag:percept` | Tailscale tag that percept nodes advertise. |
 | `port` | `8000` | Port on each node. |
 | `bin` | `tailscale` | The `tailscale` command, used for `tailscale status --json`. |
 | `api_auth_file` | `percept-api-auth` | Secret file with the nodes' `user:password` (HTTP Basic). |
 | `timeout_s` | `120` | One call on one node. |
 | `refresh_s` | `20` | How stale the node roster may get. |
 
-In `nodes` mode with no ready node, the routes answer 503 `backend_down`.
+With no ready node, `segment`, `embed` and `pose` run on `irisd` and `depth` answers
+503 `backend_down`.
 
 ### `vlm` (caption servers behind `/percept/vlm`)
 
@@ -286,8 +288,8 @@ With `false`, `irisd` loads no weights and downloads nothing. `/iris/health` sta
   case the local caption server writes the text.
 - `/see_pose`, `/aes` and `/compose2` still load their model on first use, because
   that is what they are for.
-- `percept.mode: local` has no models behind it, so `configuredCapabilities` leaves
-  out `segment`, `embed` and `pose` in that case.
+- `/percept/segment`, `/percept/embed` and `/percept/pose` work only while a remote
+  percept node is up.
 
 Use it when another local model needs the whole machine, or when you want a remote-only
 install.

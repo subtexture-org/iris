@@ -191,14 +191,14 @@ def test_start_reports_a_door_that_exits_early_with_the_log_tail(monkeypatch, ca
     import subprocess
 
     def popen(cmd, stdout=None, **kw):
-        stdout.write(b"iris: percept.mode must be one of ('local', 'nodes'), not 'bogus'\n")
+        stdout.write(b"iris: config.toml: expected a table at [server]\n")
         stdout.flush()
         assert kw["env"]["IRIS_DETACHED"] == "1" and kw["start_new_session"] is True
         return Child()
     monkeypatch.setattr(subprocess, "Popen", popen)
     assert door._start() == 1
     err = capsys.readouterr().err
-    assert "exited with code 2" in err and "percept.mode must be one of" in err
+    assert "exited with code 2" in err and "expected a table at [server]" in err
 
 
 def test_start_times_out_with_the_log_tail_and_is_a_no_op_when_already_up(monkeypatch, capsys):

@@ -53,7 +53,7 @@ its own status codes they are listed with it.
 | `GET /iris/health` | The door's health from memory only. Fields are in [Install and run](install-and-run.md). Always 200. |
 | `GET /health` | The same decision with a live probe of `irisd`. Always 200. |
 | `GET /iris/whoami` | `{identity, caller, actor, service: "iris", authMode}`, plus token details when a valid token is sent. 401 for a token that is not accepted. |
-| `GET /percept/health` | Percept and caption backends. In `nodes` mode: `{enabled, mode, ready, nodes, age_s, queues, vlm}`. Otherwise `{enabled, mode, vlm}`. `vlm` lists the caption nodes, or the hosted API's state (`enabled`, `key_present`, `reachable`, `model_listed`). Probes the network, so it is slower than `/iris/health`. |
+| `GET /percept/health` | Percept and caption backends. With percept enabled: `{enabled, ready, nodes, age_s, queues, vlm}`. Otherwise `{enabled, vlm}`. `vlm` lists the caption nodes, or the hosted API's state (`enabled`, `key_present`, `reachable`, `model_listed`). Probes the network, so it is slower than `/iris/health`. |
 | `GET /meminfo` | Memory snapshot of `irisd`. `?append=true&note=tag` also writes a CSV row. |
 | `POST /warmup` | Loads all models in `irisd` now. Returns `{warmed: {vl, embed, sam3, text}, ready: {...}}`; a model that failed shows its error string. 503 `capability_unconfigured` when `local_models_load_at_boot` is false. |
 
@@ -212,19 +212,25 @@ the backend's own; the OpenAPI page at `/docs` shows them.
 
 ### `POST /percept/segment`, `/percept/embed`, `/percept/pose`, `/percept/depth`
 
-Multipart. Which backend answers depends on `percept.mode` and never changes at runtime:
+Multipart. Iris looks for remote percept nodes the whole time `percept.enabled` is
+true, and picks the backend for each request:
 
-- `local`: `segment`, `embed` and `pose` go to `irisd`'s `/segment`, `/embed` and
-  `/see_pose` and take the same fields. `depth` is 503 `capability_unconfigured`.
-- `nodes`: the request goes to a ready remote node, and the node's answer comes back
-  unchanged. No ready node, or every ready node failing, is 503 `backend_down`.
+- A remote node can take it: the request goes to that node, and the node's answer
+  comes back unchanged.
+- No node can take it: `segment`, `embed` and `pose` go to `irisd`'s `/segment`,
+  `/embed` and `/see_pose`, which take the same fields. `depth` has no local model and
+  is 503 `backend_down`. So are the other three when `local_models_load_at_boot` is
+  false.
 - `percept.enabled: false`: all four are 503 `capability_unconfigured`.
+
+A node and `irisd` run different builds of each model, so their embed vectors are
+close but not the same. Every answer carries `model`, `precision` and `provider`.
 
 Fields: `segment` takes `prompts` (comma-separated), `image`, `confidence`,
 `polygon_verts`. `embed` takes `image` and/or `text`. `pose` takes `image` and
 `with_keypoints`. `depth` takes `image`. Every answer is stamped with `model`,
-`precision` and `provider`; vectors from `local` and `nodes` are different builds and
-should not share an index.
+`precision` and `provider`; vectors from a remote node and from `irisd` are different builds,
+so a caller that keeps an index should read the stamp.
 
 ### `POST /percept/vlm`
 

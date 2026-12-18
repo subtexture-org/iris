@@ -13,7 +13,7 @@
 
 What works without MLX or Apple Silicon: the door itself and everything it only
 relays. That is `/percept/vlm` to a hosted or self-run caption server,
-`/percept/segment|embed|pose|depth` to remote percept nodes (`percept.mode: nodes`),
+`/percept/segment|embed|pose|depth` to remote percept nodes,
 `/percept/face`, `/percept/dino`, `/gliner2-*` (CPU, `gliner` extra), `/render`,
 `/upscale` and `/gen` through Arke. Iris is developed and tested on macOS only; a
 remote-only install on another OS is not something this project checks. See the
@@ -91,8 +91,7 @@ verbs. After `uv sync` the `iris` and `irisd` scripts are also in
   otherwise. `--json` prints the `/iris/health` body, or
   `{"ok": false, "service": "iris", "port": 7406, "down": ["iris"]}` when the door is
   not answering.
-- A bad `percept.mode` stops `run` and `start` with exit code 2 before the door binds.
-  Wrong arguments print the usage text and exit 2. `--door-only` is accepted only by
+- Wrong arguments print the usage text and exit 2. `--door-only` is accepted only by
   `stop` and `restart`, and `--json` only by `status`.
 
 Nothing restarts a component that dies. The door watches `irisd` and a managed Arke
@@ -160,12 +159,12 @@ token in either auth mode.
 | `authMode` | `permissive` or `enforced`, the current auth mode (see the configuration doc) |
 | `authModeError` | present only when the auth mode setting is malformed; the door then behaves as enforced |
 | `config_source` | the override file in use followed by `(over iris.default.yml)`, or the packaged default alone |
-| `configuredCapabilities` | what this config can serve once the processes behind it are up: any of `segment`, `embed`, `pose`, `depth`, `vlm`, `face`, `dino`, `video_embed`, `apple_vision`, `gliner`, `render`, `gen`. It is computed from config alone and does not say that the backend is reachable. |
+| `configuredCapabilities` | what this config can serve once the processes behind it are up: any of `segment`, `embed`, `pose`, `depth`, `vlm`, `face`, `dino`, `video_embed`, `apple_vision`, `gliner`, `render`, `gen`. It is computed from config alone and does not say that the backend is reachable. `depth` is listed while a remote percept node is known, and `segment`, `embed` and `pose` while a node or a local model is. |
 | `ready` | `{sam3, vl, embed, text}`: which MLX models are resident in `irisd` |
 | `local_models_load_at_boot` | the config value of the same name; when false, `ready` stays false and that is not a fault |
 | `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error` |
 | `upstreamLastAnswer` | for each enabled process: `status` (`up`, `busy`, `loading`, `down`), `ok`, `detail`, and the time of the probe |
-| `percept` | the percept backend roster: mode and, in `nodes` mode, each remote node and whether it is ready |
+| `percept` | the percept node roster: each remote node and whether it is ready |
 | `last2h` | request counts over the last two hours, see below |
 
 `last2h` has `processed` (responses with a status below 500), `failed` (responses
