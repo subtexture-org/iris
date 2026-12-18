@@ -1,4 +1,4 @@
-"""models.load_at_boot false means no model is loaded by any route that is not, by
+"""local_models_load_at_boot false means no model is loaded by any route that is not, by
 purpose, a load-on-demand route; and the shipped defaults are the safe ones."""
 import inspect
 from pathlib import Path
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from m_support import iris_config
 
-OFF = "models:\n  load_at_boot: false\ndummy_image: {dummy}\n"
+OFF = "local_models_load_at_boot: false\ndummy_image: {dummy}\n"
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def off(tmp_path, monkeypatch):
         yield TestClient(server.app, raise_server_exceptions=False)
 
 
-def _assert_unconfigured(r, capability, hint="models.load_at_boot"):
+def _assert_unconfigured(r, capability, hint="local_models_load_at_boot"):
     assert r.status_code == 503, r.text
     body = r.json()
     assert body["error"] == "capability_unconfigured"
@@ -47,7 +47,7 @@ def test_shipped_defaults_are_safe():
     default = yaml.safe_load(
         (Path(config.__file__).parent / "iris.default.yml").read_text())
     assert default["reload_every"] == 0
-    assert default["models"]["load_at_boot"] is True
+    assert default["local_models_load_at_boot"] is True
     from iris import Eye
     assert inspect.signature(Eye.__init__).parameters["reload_every"].default == 0
 
@@ -102,4 +102,20 @@ def test_move_without_a_configured_engine_is_unconfigured_not_a_crash(tmp_path):
 
 def test_health_still_answers_with_models_off(off):
     r = off.get("/health")
-    assert r.status_code == 200 and r.json()["models_off"] is True
+    assert r.status_code == 200 and r.json()["local_models_load_at_boot"] is False
+
+
+def test_the_earlier_key_name_in_an_override_still_turns_the_models_off(tmp_path, monkeypatch):
+    from iris import config
+    p = tmp_path / "iris.yml"
+    p.write_text("models:\n  load_at_boot: false\n")
+    monkeypatch.setenv("IRIS_CONFIG", str(p))
+    config.reload()
+    try:
+        assert config.get("local_models_load_at_boot") is False
+        p.write_text("models:\n  load_at_boot: false\nlocal_models_load_at_boot: true\n")
+        config.reload()
+        assert config.get("local_models_load_at_boot") is True
+    finally:
+        monkeypatch.delenv("IRIS_CONFIG")
+        config.reload()

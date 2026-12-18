@@ -53,8 +53,7 @@ self-run chat-completions API. Put the key in
 (The section is named `phala`, but `base_url` can be any OpenAI-style endpoint.)
 
 ```toml
-[models]
-load_at_boot = false
+local_models_load_at_boot = false
 
 [percept]
 enabled = false
@@ -135,6 +134,7 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 | Key | Default | Meaning |
 |---|---|---|
 | `tier` | `max` | Model set. `max`: Qwen3.5-9B for captions and text, Qwen3-VL-Embedding-2B for embeddings, full SAM3; about 24 GB resident. `medium`: Qwen3.5-4B for captions and text, the same embedding model and SAM3; about 18 GB resident. An unknown value falls back to `max` with a log line. Restart `irisd` to apply. |
+| `local_models_load_at_boot` | `true` | `false` makes `irisd` serve its routes but load nothing, and `/iris/health` treats the missing models as intended. See below. The earlier name, `load_at_boot` under `[models]`, is still read when this key is not set. |
 | `model` | unset | Overrides the captioning model for the tier (an MLX Hugging Face id). |
 | `embed_model` | unset | Overrides the embedding model. |
 | `text_model` | unset | Overrides the model for `/generate_text` and `/compose`. |
@@ -153,12 +153,6 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 | `log_keep` | `1` | Old files kept per log. |
 | `notify` | `true` | macOS notification when `irisd` or a managed Arke goes down or comes back. |
 | `start_timeout_s` | `90` | How long `iris daemon start` waits for `/iris/health`. |
-
-### `models`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `load_at_boot` | `true` | `false` makes `irisd` serve its routes but load nothing, and `/iris/health` treats the missing models as intended. See below. |
 
 ### `mlx` (irisd)
 
@@ -211,7 +205,7 @@ and answers 503 `backend_down` when nothing is there. It does not answer
 
 | Key | Default | Meaning |
 |---|---|---|
-| `aes.model` | `baidu/ERNIE-Image-Aes` | Aesthetic scorer (about 16 GB, bf16). Loaded on the first `/aes` call regardless of `load_at_boot`. |
+| `aes.model` | `baidu/ERNIE-Image-Aes` | Aesthetic scorer (about 16 GB, bf16). Loaded on the first `/aes` call regardless of `local_models_load_at_boot`. |
 | `aes.device` | `mps` | `mps` or `cpu`. |
 | `pose.device` | `cpu` | onnxruntime device for RTMW pose: `cpu`, `mps` or `cuda`. |
 
@@ -281,13 +275,13 @@ is the port in its `url`. `face` and `dino` are one fixed machine each, which Ir
 relays to and never starts; the servers are in `deploy/face` and `deploy/dino`. A
 disabled section makes its routes answer 503 `capability_unconfigured`.
 
-## `models.load_at_boot: false`
+## `local_models_load_at_boot: false`
 
 With `false`, `irisd` loads no weights and downloads nothing. `/iris/health` stays
-`ok` with `models_off: true`. Then:
+`ok` with `local_models_load_at_boot: false`. Then:
 
 - `/see`, `/see_embed`, `/vl`, `/embed`, `/segment` and `/warmup` answer 503
-  `capability_unconfigured` with hint `models.load_at_boot`.
+  `capability_unconfigured` with hint `local_models_load_at_boot`.
 - `/generate_text` and `/compose` do the same unless `vlm.local` is enabled, in which
   case the local caption server writes the text.
 - `/see_pose`, `/aes` and `/compose2` still load their model on first use, because
@@ -304,8 +298,7 @@ This is `config.example.toml` at the repository root. It loads no local model, a
 sends captions to one hosted API.
 
 ```toml
-[models]
-load_at_boot = false
+local_models_load_at_boot = false
 
 [percept]
 enabled = false
@@ -328,7 +321,7 @@ the hosted API and returns its answer. Nothing else is available:
 
 | Route | Answer |
 |---|---|
-| `/see`, `/see_embed`, `/vl`, `/embed`, `/segment`, `/warmup`, `/generate_text`, `/compose` | 503 `capability_unconfigured` (hint `models.load_at_boot`) |
+| `/see`, `/see_embed`, `/vl`, `/embed`, `/segment`, `/warmup`, `/generate_text`, `/compose` | 503 `capability_unconfigured` (hint `local_models_load_at_boot`) |
 | `/percept/segment`, `/embed`, `/pose`, `/depth` | 503 `capability_unconfigured` (hint `percept.enabled = true`) |
 | `/percept/vlm-jev`, `/percept/video-embed`, `/percept/aesthetics`, `ocr`, `labels`, `featureprint`, `/gliner2-*`, `/percept/face`, `/percept/dino` | 503 `capability_unconfigured`, one per disabled section |
 | `/move` | 503 `capability_unconfigured` (hint `paths.hy_motion_spike`) |

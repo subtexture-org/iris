@@ -79,6 +79,11 @@ def _load() -> dict:
     for p in overrides:
         if p.is_file() and p.resolve() != default_path.resolve():
             over = read(p)
+            # The earlier name of local_models_load_at_boot. Without this an override
+            # written for it would be ignored and the models would load.
+            old = (over.get("models") or {}).get("load_at_boot")
+            if old is not None and "local_models_load_at_boot" not in over:
+                over["local_models_load_at_boot"] = old
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"

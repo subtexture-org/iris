@@ -223,7 +223,7 @@ class CapabilityUnconfiguredError(RuntimeError):
 
 
 class ModelsOffError(CapabilityUnconfiguredError):
-    """A model was asked for while models.load_at_boot is false.
+    """A model was asked for while local_models_load_at_boot is false.
 
     The switch means the machine's memory belongs to something else, so loading the MLX
     roster beside it on the first request is the failure the switch exists to prevent.
@@ -232,14 +232,14 @@ class ModelsOffError(CapabilityUnconfiguredError):
 
 def _models_off() -> bool:
     from . import config
-    return config.get("models", "load_at_boot", default=True) is False
+    return config.get("local_models_load_at_boot", default=True) is False
 
 
 def _refuse(kind: str, capability: str):
     raise ModelsOffError(
-        capability, "models.load_at_boot",
-        f"{kind} is unavailable: models.load_at_boot is false, so this server loads no "
-        f"MLX model for it. Set models.load_at_boot: true and restart irisd.")
+        capability, "local_models_load_at_boot",
+        f"{kind} is unavailable: local_models_load_at_boot is false, so this server loads no "
+        f"MLX model for it. Set local_models_load_at_boot: true and restart irisd.")
 
 
 def _compose_via_qwen_spec():
@@ -548,7 +548,7 @@ class Eye:
         Returns {"caption": <desc>, "<model>Caption": <desc>, "sceneObjects": [..],
         scene*...} (sceneObjects omitted if none parsed); {} when the image cannot be
         seen (missing file, nonzero exit, collapsed output). Raises SeePassError on a
-        timeout and ModelsOffError when models.load_at_boot is false.
+        timeout and ModelsOffError when local_models_load_at_boot is false.
         """
         image_path = Path(image_path)
         if not image_path.exists():
@@ -1704,7 +1704,7 @@ class Eye:
 
     def _load_pose_rtmw(self):
         """Lazy-load the RTMW whole-body model (rtmlib + onnxruntime), once. It loads
-        on first use whatever models.load_at_boot says: it is small and runs on the
+        on first use whatever local_models_load_at_boot says: it is small and runs on the
         CPU. mode='performance' selects RTMW-x-l; the device is config pose.device
         (default cpu)."""
         if self._pose_rtmw is None:

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from m_support import iris_config
 
-LOCAL = ("models:\n  load_at_boot: false\n"
+LOCAL = ("local_models_load_at_boot: false\n"
          "vlm:\n  local:\n    enabled: true\n    url: http://127.0.0.1:9\n"
          "    alias: acme/test-writer\n"
          "dummy_image: {dummy}\n")

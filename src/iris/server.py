@@ -150,7 +150,7 @@ def _ensure_dummy_image(path: Path) -> Path:
 
 
 def eye() -> Eye:
-    """Singleton, built from iris config. With models.load_at_boot true (the default)
+    """Singleton, built from iris config. With local_models_load_at_boot true (the default)
     every model is loaded at startup (_boot_load_models) and kept resident, and the
     lazy `_load_*` guards retry a model whose boot load failed. With it false nothing
     is loaded and those guards refuse."""
@@ -272,12 +272,12 @@ def _boot_load_models():
     logged and does not abort the start (the lazy `_load_*` guard retries on first
     use). After this /health `ready.*` is all true. (The first-ever download of a
     checkpoint is a one-time disk fetch; this only governs loading it into memory.)"""
-    # models.load_at_boot false: serve the routes, load nothing. The machine's memory
+    # local_models_load_at_boot false: serve the routes, load nothing. The machine's memory
     # is meant for something else (the local model server, vlm.local); /compose and
     # /generate_text write through that server when it is enabled, and the routes that
     # need a resident model answer 503 capability_unconfigured.
-    if config.get("models", "load_at_boot", default=True) is False:
-        print("  iris.boot: models.load_at_boot=false — no models resident; routes that "
+    if config.get("local_models_load_at_boot", default=True) is False:
+        print("  iris.boot: local_models_load_at_boot=false — no models resident; routes that "
               "need one answer 503 until it is set true", file=sys.stderr)
         return
 
@@ -347,7 +347,7 @@ class _TempImage:
             self._tmp.unlink(missing_ok=True)
 
 
-# A route asked for something this install is not configured to do (models.load_at_boot
+# A route asked for something this install is not configured to do (local_models_load_at_boot
 # false, or an optional engine with no path set). Not an error in the request and not a
 # crash: 503 with the capability and the config key to set, so a caller stops retrying.
 # `error`, `capability` and `hint` are the contract; the remaining keys are the body
@@ -403,10 +403,11 @@ def health():
             "embed": e._embed is not None,        # recall vectors
             "text": e._text_llm is not None,      # compose / generate_text
         },
-        # models_off says the readiness above will never become true on its own: this
-        # server is holding nothing on purpose and the gaze routes refuse. A warmup
-        # probe should stop waiting rather than read "not ready yet" forever.
-        "models_off": config.get("models", "load_at_boot", default=True) is False,
+        # The config value local_models_load_at_boot, as set. false says the readiness above
+        # will never become true on its own: this server is holding nothing on purpose
+        # and the gaze routes refuse. A warmup probe should stop waiting rather than
+        # read "not ready yet" forever.
+        "local_models_load_at_boot": config.get("local_models_load_at_boot", default=True) is not False,
     }
 
 
@@ -487,13 +488,13 @@ async def warmup():
 
     `async def` on purpose: it runs on the event-loop thread, the one the boot load
     ran on. MLX binds a model to the thread that loaded it, so a load on a worker
-    thread would abort the first gaze that used it. With models.load_at_boot false
+    thread would abort the first gaze that used it. With local_models_load_at_boot false
     it loads nothing and answers 503 capability_unconfigured."""
-    if config.get("models", "load_at_boot", default=True) is False:
+    if config.get("local_models_load_at_boot", default=True) is False:
         raise ModelsOffError(
-            "models", "models.load_at_boot",
-            "warmup is unavailable: models.load_at_boot is false, so this server loads "
-            "no MLX models. Set models.load_at_boot: true and restart irisd.")
+            "models", "local_models_load_at_boot",
+            "warmup is unavailable: local_models_load_at_boot is false, so this server loads "
+            "no MLX models. Set local_models_load_at_boot: true and restart irisd.")
     e = eye()
     warmed = {}
     for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
@@ -519,7 +520,7 @@ async def see(image: Optional[UploadFile] = File(None),
     cannot carry a bad state from one call to the next. The resident in-process VL
     can slide into emitting collapsed output across calls. The subprocess loads the
     model each time, so it is much slower; pass resident=true for the in-process
-    model that boot already loaded. Both answer 503 with models.load_at_boot false."""
+    model that boot already loaded. Both answer 503 with local_models_load_at_boot false."""
     async with _TempImage(image, image_path) as p:
         fn = eye().see_resident if resident else eye().see
         return fn(p, max_tokens=max_tokens)
@@ -535,7 +536,7 @@ async def aes(image: Optional[UploadFile] = File(None),
     scoring question is the fixed string the model was trained against.
 
     LAZY BY DESIGN: the first call loads the 16 GB bf16 model onto torch/MPS (1-2
-    minutes) whatever models.load_at_boot says. It is not in the /health ready gate
+    minutes) whatever local_models_load_at_boot says. It is not in the /health ready gate
     and not loaded by /warmup, so a restart stays cheap when nobody is scoring. Once
     loaded it runs inline like every gaze (calls serialize). The model is loaded with
     its repository's own code (trust_remote_code)."""
@@ -714,7 +715,7 @@ async def compose2(brief: dict = Body(...),
     """The bench for comparing prompt writers, separate from /compose. Same brief, a
     caller-named mlx_lm model, and metrics (tok_per_s, gen_tokens, load_s, gen_s).
 
-    LAZY BY DESIGN: it loads the named model on demand, whatever models.load_at_boot
+    LAZY BY DESIGN: it loads the named model on demand, whatever local_models_load_at_boot
     says, and keeps it for the next call. One model is held at a time; naming another
     drops the first."""
     return eye().compose2(brief, compose_model=compose_model, max_tokens=max_tokens)

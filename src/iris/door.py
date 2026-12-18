@@ -197,7 +197,7 @@ def _mlx_base() -> str:
 # ── health: one definition of ok, used by /health, /iris/health and `iris status` ──
 # The door is ok when all of these hold:
 #   * irisd answers (busy inside a gaze counts as answering);
-#   * every model irisd should hold is loaded, unless models.load_at_boot is false:
+#   * every model irisd should hold is loaded, unless local_models_load_at_boot is false:
 #     then "models off" is the intended state, not a fault;
 #   * every ENABLED sidecar is up, which means it answers and its model reports loaded;
 #   * the alarm holds nothing (irisd or a managed Arke missing for two checks running).
@@ -210,9 +210,9 @@ _STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 _NOT_READY = {"sam3": False, "vl": False, "embed": False, "text": False}
 
 
-def _models_off() -> bool:
-    """models.load_at_boot false: irisd holds nothing on purpose."""
-    return config.get("models", "load_at_boot", default=True) is False
+def _load_at_boot() -> bool:
+    """The config value local_models_load_at_boot. False: irisd holds nothing on purpose."""
+    return config.get("local_models_load_at_boot", default=True) is not False
 
 
 def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
@@ -220,7 +220,7 @@ def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
     down = set(_alarm.down_now())
     if not irisd_up:
         down.add("irisd")
-    elif not _models_off() and not (ready and all(ready.values())):
+    elif _load_at_boot() and not (ready and all(ready.values())):
         down.add("models")
     down |= {n for n, s in side.items()
              if n != "irisd" and s.get("enabled") and s.get("up") is not True}
@@ -283,7 +283,7 @@ def health():
         "tier": _last_mlx.get("tier") or config.get("tier") or "max",
         "models": _last_mlx.get("models") or {},
         "ready": ready,
-        "models_off": _models_off(),
+        "local_models_load_at_boot": _load_at_boot(),
         "mlx": mlx,
         "percept": percept.snapshot(),
         "last2h": telemetry.last2h.snapshot(),
@@ -302,7 +302,7 @@ def _configured_capabilities() -> list[str]:
         m = "off"
     if m == "nodes":
         caps += ["segment", "embed", "pose", "depth"]
-    elif m == "local" and not _models_off():
+    elif m == "local" and _load_at_boot():
         caps += ["segment", "embed", "pose"]
     if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
         caps.append("vlm")
@@ -366,7 +366,7 @@ def iris_health():
         "config_source": config.source(),
         "configuredCapabilities": _configured_capabilities(),
         "ready": ready,
-        "models_off": _models_off(),
+        "local_models_load_at_boot": _load_at_boot(),
         "sidecars": side,
         "upstreamLastAnswer": _upstream_last_answer(side),
         "percept": percept.snapshot(),
@@ -1455,8 +1455,8 @@ def _status_lines(h: dict, pid: int | None) -> list[str]:
         state = "DOWN"
     elif irisd.get("busy"):
         state = "up, busy (in a gaze)"
-    elif h.get("models_off"):
-        state = "up, models off (load_at_boot false)"
+    elif h.get("local_models_load_at_boot") is False:
+        state = "up, models off (local_models_load_at_boot false)"
     elif ready and all(ready.values()):
         state = "up, models ready"
     else:
