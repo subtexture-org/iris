@@ -169,6 +169,11 @@ def test_capabilities_follow_config(monkeypatch):
     over[("phala",)] = {"enabled": False}
     over[("gliner",)] = {"enabled": False}
     assert door._configured_capabilities() == []               # nothing configured: an empty list
+    # a percept node that is found brings its four routes with it, local models or not
+    from iris import percept
+    monkeypatch.setattr(percept, "_nodes", {"percept-1": {"url": "http://10.64.0.1:8000", "online": True,
+                                                         "ready": True, "error": None}})
+    assert door._configured_capabilities() == ["segment", "embed", "pose", "depth"]
 
 
 @pytest.mark.parametrize("status, body, expect", [
@@ -233,8 +238,7 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
     from iris import door
     c = TestClient(door.app)
     img = {"image": ("a.png", b"PNG", "image/png")}
-    cases = [("/percept/depth", {"files": img}, "depth", "percept.mode"),
-             ("/percept/vlm-jev", {"json": {}}, "vlm.jev", "vlm.jev.enabled"),
+    cases = [("/percept/vlm-jev", {"json": {}}, "vlm.jev", "vlm.jev.enabled"),
              ("/percept/video-embed", {"files": {"video": ("a.mp4", b"x")}}, "video_embed", "video_embed.enabled"),
              ("/percept/ocr", {"files": img}, "apple_vision", "apple_vision.enabled"),
              ("/gliner2-extract", {"json": {}}, "gliner", "gliner.enabled"),
@@ -251,7 +255,7 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
         assert body["reason"] == "backend_down" and body["scope"] == "fleet" and body["detail"], route
     assert c.post("/percept/vlm", json={}).json()["unavailable"] == "vlm"
     from iris import percept
-    monkeypatch.setattr(percept, "mode", lambda: "off")
+    monkeypatch.setattr(percept, "spec", lambda: None)
     body = c.post("/percept/embed", data={"text": "x"}).json()
     assert body["error"] == "capability_unconfigured" and body["capability"] == "embed"
     assert "percept.enabled" in body["hint"]

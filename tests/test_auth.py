@@ -221,7 +221,7 @@ def test_enforced_refuses_image_path_and_takes_uploads(wire, identity, monkeypat
     _enforce(monkeypatch)
     from iris import door, percept
     monkeypatch.setattr(door, "gate", st.Gate())
-    monkeypatch.setattr(percept, "mode", lambda: "local")
+    monkeypatch.setattr(percept, "forward", lambda *a: None)      # no node: the gaze goes to irisd
     tok = {"Authorization": identity.plain()}
     for path in ("/see", "/aes", "/vl", "/see_embed", "/embed", "/segment", "/see_pose",
                  "/percept/segment", "/percept/embed", "/percept/pose"):

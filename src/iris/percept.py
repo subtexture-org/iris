@@ -12,9 +12,9 @@ node's own API whether or not this door is in the path.
 
 Nothing is refused for being busy: a gaze goes to the node with the shortest queue for its model
 and waits there. None means no node could take it — none ready, or every ready node
-failed — and the door answers 503 backend_down. There is
-no fallback to the Mac: the local routes never use these nodes, and these routes never
-use irisd.
+failed. The door then runs the gaze on irisd's own model if this machine has one for
+it, and answers 503 backend_down if it does not. The nodes are looked for the whole
+time percept is enabled; nothing has to be set for a node that comes up to be used.
 
 Discovery mirrors arke.discovery: `tailscale status --json`, keep peers carrying the
 configured tag, dedupe a recreated container's ghost by hostname (prefer online, then
@@ -53,26 +53,10 @@ _rr = 0                               # round-robin cursor across ready nodes
 _MAX_STALENESS_S = 180.0
 
 
-_MODES = ("local", "nodes")
-
-
-def mode() -> str:
-    """Where /percept/{segment,embed,pose,depth} go: "off" (percept.enabled false),
-    "local" (irisd's own models on this machine) or "nodes" (remote CUDA nodes). An
-    unknown percept.mode raises: a typo must not silently pick a backend whose vectors
-    land in a caller's index."""
-    s = config.get("percept", default=None)
-    if not isinstance(s, dict) or not s.get("enabled"):
-        return "off"
-    m = str(s.get("mode") or "local")
-    if m not in _MODES:
-        raise ValueError(f"percept.mode must be one of {_MODES}, not {m!r}")
-    return m
-
-
 def spec() -> dict | None:
-    """The node settings, only when percept.mode is "nodes"."""
-    return config.get("percept") if mode() == "nodes" else None
+    """The percept settings, or None when percept.enabled is false."""
+    s = config.get("percept", default=None)
+    return s if isinstance(s, dict) and s.get("enabled") else None
 
 
 def parse_peers(status: dict, *, tag: str, port: int) -> dict[str, dict]:
@@ -239,7 +223,7 @@ def online_urls() -> list[str]:
 def snapshot() -> dict:
     """For /health: what percept believes right now, without a refresh."""
     with _guard:
-        return {"enabled": spec() is not None, "mode": mode(),
+        return {"enabled": spec() is not None,
                 "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
                 "nodes": {n: {k: p[k] for k in ("url", "online", "ready", "error")}
                           for n, p in _nodes.items()},

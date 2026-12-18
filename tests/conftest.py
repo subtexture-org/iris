@@ -109,6 +109,7 @@ def _isolated(monkeypatch):
     def no_tailnet(_spec):
         raise RuntimeError("tests have no tailnet")
     monkeypatch.setattr(percept, "_status", no_tailnet)
+    monkeypatch.setattr(percept, "_nodes", {})        # no test starts with another's nodes
     monkeypatch.setattr(vlm, "_status", no_tailnet)
     # The door keeps one pooled HTTP client for the life of the process. Each test
     # client runs its own event loop, so a pooled connection must not outlive a test.

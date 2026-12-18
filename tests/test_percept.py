@@ -22,10 +22,8 @@ def _spec(**over):
 
 
 def _nodes_mode(monkeypatch):
-    """The door picks the backend by percept.mode(), and the relay reads percept.spec():
-    a test of nodes mode pins both."""
+    """Percept is enabled with the test's node settings."""
     from iris import percept
-    monkeypatch.setattr(percept, "mode", lambda: "nodes")
     monkeypatch.setattr(percept, "spec", lambda: _spec())
 
 
@@ -66,9 +64,9 @@ def test_refresh_probes_only_online_peers_and_keeps_the_last_list_on_failure(mon
     assert percept.ready_urls() == ["http://10.64.0.1:8000"]
 
 
-def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(monkeypatch):
-    """Separate endpoints: /segment /embed /see_pose ride the
-    catch-all to irisd whatever percept is doing; /percept/* go to a node or 503."""
+def test_local_gazes_are_plain_forwards_and_percept_routes_try_a_node_first(monkeypatch):
+    """/segment /embed /see_pose ride the catch-all to irisd whatever percept is doing;
+    /percept/* go to a node, and to irisd only when no node could take the gaze."""
     from iris import door, percept
     _nodes_mode(monkeypatch)
     # irisd "lives" on a port nothing listens on: a forwarded gaze comes back as the
@@ -97,13 +95,15 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_never_touch_irisd(mon
     assert gaze == "segment" and ctype.startswith("multipart/form-data")
     assert b"PNG" in body and b'name="prompts"' in body and b'name="confidence"' in body
     assert b"polygon_verts" not in body                    # the door invents no defaults
-    # percept route with no node: 503 backend_down, NOT a fallback to irisd
+    # percept route with no node: the gaze goes to irisd (dead here, so its 503)
     r = c.post("/percept/embed", data={"text": "hello"})
-    assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept" in r.json()["detail"]
-    # never `busy`: a busy node queues; forward → None only when every ready node failed
+    assert seen[-1][0] == "embed"                          # the node was asked first
+    assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "irisd" in r.json()["detail"]
+    # with the local models switched off there is nowhere left: 503 backend_down, never `busy`
+    monkeypatch.setattr(door, "_load_at_boot", lambda: False)
     monkeypatch.setattr(percept, "snapshot", lambda: {"enabled": True, "ready": ["percept-1"], "nodes": {}, "age_s": 1.0})
     r = c.post("/percept/embed", data={"text": "hello"})
-    assert r.status_code == 503 and r.json()["reason"] == "backend_down"
+    assert r.status_code == 503 and r.json()["reason"] == "backend_down" and "percept-1" in r.json()["detail"]
 
 
 def test_percept_route_returns_the_nodes_status_and_bytes_verbatim(monkeypatch):
@@ -121,7 +121,6 @@ def test_percept_route_returns_the_nodes_status_and_bytes_verbatim(monkeypatch):
 
 def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
     from iris import door, percept
-    monkeypatch.setattr(percept, "mode", lambda: "off")
     monkeypatch.setattr(percept, "spec", lambda: None)
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
@@ -129,11 +128,11 @@ def test_percept_routes_503_when_percept_is_disabled(monkeypatch):
     assert r.status_code == 503 and "disabled" in r.json()["detail"]
 
 
-def test_local_mode_sends_percept_routes_to_irisd_and_refuses_depth(monkeypatch):
-    """percept.mode local (the shipped default): /percept/segment, /percept/embed and
-    /percept/pose reach irisd's /segment, /embed and /see_pose with the caller's bytes,
-    no node is consulted, and /percept/depth answers 503 because irisd has no depth
-    model."""
+def test_with_no_node_up_percept_routes_go_to_irisd_and_depth_waits(monkeypatch):
+    """No node can take a gaze (the shipped default on a machine with no nodes):
+    /percept/segment, /percept/embed and /percept/pose reach irisd's /segment, /embed
+    and /see_pose with the caller's bytes, and /percept/depth answers 503 because
+    irisd has no depth model."""
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from fastapi.testclient import TestClient
@@ -158,10 +157,8 @@ def test_local_mode_sends_percept_routes_to_irisd_and_refuses_depth(monkeypatch)
     srv = HTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        assert percept.mode() == "local"                       # the packaged default
         monkeypatch.setattr(door, "_mlx_base", lambda: f"http://127.0.0.1:{srv.server_address[1]}")
-        monkeypatch.setattr(percept, "forward",
-                            lambda *a: pytest.fail("local mode must not use a percept node"))
+        monkeypatch.setattr(percept, "forward", lambda *a: None)      # no node could take it
         c = TestClient(door.app)
         for route, upstream in (("segment", "/segment"), ("embed", "/embed"), ("pose", "/see_pose")):
             r = c.post(f"/percept/{route}", data={"prompts": "dog"}, files={"image": ("a.png", b"PNG")})
