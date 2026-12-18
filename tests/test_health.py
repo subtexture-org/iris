@@ -16,7 +16,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
     from iris import config, door, telemetry
     now = time.time()
     cache = {"irisd": {"enabled": True, "url": "http://127.0.0.1:1218", "at": now,
-                       "up": irisd == "up", **({"ready": ready, "models_off": models_off}
+                       "up": irisd == "up", **({"ready": ready, "load_at_boot": not models_off}
                                                if irisd == "up" else {"error": "ConnectError"})}}
     for name, s in (side or {}).items():
         cache[name] = {"enabled": True, "url": "http://127.0.0.1:1", "at": now} | s
@@ -26,7 +26,7 @@ def _rig(monkeypatch, *, irisd="up", ready=READY, models_off=False, side=None):
         status_code = 200
 
         def json(self):
-            return {"ok": True, "ready": ready, "models_off": models_off}
+            return {"ok": True, "ready": ready, "load_at_boot": not models_off}
 
     def get(url, **kw):
         if irisd != "up":
@@ -64,7 +64,7 @@ def test_health_routes_and_status_agree(monkeypatch, name, rig, ok, down):
     for body in (live, mem):
         assert body["ok"] is ok, body
         assert body.get("down", []) == down
-    assert live["models_off"] == mem["models_off"] == rig.get("models_off", False)
+    assert live["load_at_boot"] == mem["load_at_boot"] == (not rig.get("models_off", False))
     assert live["ready"] == mem["ready"]
     lines = door._status_lines(mem, 123)
     assert ("— ok" in lines[0]) is ok
@@ -278,7 +278,7 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
         assert phala._api_key(phala.spec()) == "k"
         from iris import door
         assert door._configured_capabilities() == ["vlm"]
-        assert door._models_off() is True
+        assert door._load_at_boot() is False
         assert door._down(True, NONE, {}) == []                # irisd up, models off: ok
     finally:
         key.unlink()

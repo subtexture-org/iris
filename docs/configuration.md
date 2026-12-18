@@ -284,7 +284,7 @@ disabled section makes its routes answer 503 `capability_unconfigured`.
 ## `models.load_at_boot: false`
 
 With `false`, `irisd` loads no weights and downloads nothing. `/iris/health` stays
-`ok` with `models_off: true`. Then:
+`ok` with `load_at_boot: false`. Then:
 
 - `/see`, `/see_embed`, `/vl`, `/embed`, `/segment` and `/warmup` answer 503
   `capability_unconfigured` with hint `models.load_at_boot`.

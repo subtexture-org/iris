@@ -403,10 +403,11 @@ def health():
             "embed": e._embed is not None,        # recall vectors
             "text": e._text_llm is not None,      # compose / generate_text
         },
-        # models_off says the readiness above will never become true on its own: this
-        # server is holding nothing on purpose and the gaze routes refuse. A warmup
-        # probe should stop waiting rather than read "not ready yet" forever.
-        "models_off": config.get("models", "load_at_boot", default=True) is False,
+        # The config value models.load_at_boot, as set. false says the readiness above
+        # will never become true on its own: this server is holding nothing on purpose
+        # and the gaze routes refuse. A warmup probe should stop waiting rather than
+        # read "not ready yet" forever.
+        "load_at_boot": config.get("models", "load_at_boot", default=True) is not False,
     }
 
 

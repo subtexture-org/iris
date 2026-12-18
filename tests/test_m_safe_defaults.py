@@ -102,4 +102,4 @@ def test_move_without_a_configured_engine_is_unconfigured_not_a_crash(tmp_path):
 
 def test_health_still_answers_with_models_off(off):
     r = off.get("/health")
-    assert r.status_code == 200 and r.json()["models_off"] is True
+    assert r.status_code == 200 and r.json()["load_at_boot"] is False
