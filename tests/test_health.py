@@ -282,3 +282,28 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
         assert door._down(True, NONE, {}) == []                # irisd up, models off: ok
     finally:
         key.unlink()
+
+
+def test_a_busy_irisd_keeps_the_models_it_last_reported(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from iris import door, telemetry
+    spec = {"irisd": {"enabled": True, "url": "http://127.0.0.1:1", "path": "/health"}}
+    monkeypatch.setattr(telemetry, "sidecar_specs", lambda: spec)
+    monkeypatch.setattr(telemetry, "_sidecars", {})
+    readings = iter([
+        {"enabled": True, "url": "u", "up": True, "status": 200, "ready": dict(READY), "tier": "medium"},
+        {"enabled": True, "url": "u", "up": True, "busy": True},
+        {"enabled": True, "url": "u", "up": False, "error": "ConnectError"},
+        {"enabled": True, "url": "u", "up": True, "busy": True},
+    ])
+    monkeypatch.setattr(telemetry, "_probe", lambda name, s: (name, next(readings)))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        telemetry.poll_once(pool)                     # answered
+        telemetry.poll_once(pool)                     # busy: the roster stays
+        side = telemetry.sidecars()
+        assert side["irisd"]["ready"] == READY and side["irisd"]["tier"] == "medium"
+        assert door._down(*door._irisd_cached(side), side) == []
+        telemetry.poll_once(pool)                     # down: nothing is carried
+        assert "ready" not in telemetry.sidecars()["irisd"]
+        telemetry.poll_once(pool)                     # busy after a restart: not known yet
+        assert "ready" not in telemetry.sidecars()["irisd"]

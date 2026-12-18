@@ -151,7 +151,7 @@ def _probe(name: str, s: dict) -> tuple[str, dict]:
             else:
                 out["loading"] = True
         if name == "irisd" and r.status_code == 200:
-            out |= {k: body[k] for k in ("ready", "local_models_load_at_boot", "tier", "models") if k in body}
+            out |= {k: body[k] for k in _IRISD_ROSTER if k in body}
     except httpx.ReadTimeout:
         out |= {"up": True, "busy": True}            # it accepted the connection; it is working
     except Exception as e:                           # noqa: BLE001 — a probe never raises
@@ -174,9 +174,17 @@ def poll_now() -> None:
         poll_once(pool)
 
 
+_IRISD_ROSTER = ("ready", "local_models_load_at_boot", "tier", "models")
+
+
 def poll_once(pool: ThreadPoolExecutor) -> None:
     results = dict(pool.map(lambda kv: _probe(*kv), sidecar_specs().items()))
     with _sidecars_lock:
+        # irisd answers nothing while it is inside a model call. Its models are still
+        # the ones it last reported, so a busy reading keeps that roster.
+        now, was = results.get("irisd") or {}, _sidecars.get("irisd") or {}
+        if now.get("busy"):
+            now |= {k: was[k] for k in _IRISD_ROSTER if k in was}
         _sidecars.clear()
         _sidecars.update(results)
 
