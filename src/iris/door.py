@@ -1670,6 +1670,8 @@ _USAGE = """usage: iris daemon run                         run the door in this 
        iris controls [--json]                  what can be switched, and how each stands
        iris set <id> <value>                   change one control (on/off for a toggle)
        iris set <id> --default                 put it back to what the config files say
+       iris config show [--json]               the config in effect and which file set what
+       iris config check [--json]              problems in the config (exit 1 on an error)
 
 `iris start|stop|restart|status` are the same as `iris daemon ...`.
 --door-only stops or restarts the door alone and leaves the models and Arke running.
@@ -1766,6 +1768,14 @@ def _set_control(control_id: str, value: str | None, reset: bool, token: str | N
 def main() -> None:
     """The `iris` command: the lifecycle of the whole rig (see _USAGE)."""
     args = sys.argv[1:]
+    if args[:1] == ["config"]:
+        from . import configcheck
+        flags = set(args[2:])
+        if args[1:2] in (["show"], ["check"]) and flags <= {"--json"}:
+            fn = configcheck.show_command if args[1] == "show" else configcheck.check_command
+            raise SystemExit(fn("--json" in flags))
+        print(_USAGE, file=sys.stderr)
+        raise SystemExit(2)
     if args[:1] in (["controls"], ["set"]):
         token = None
         if "--token" in args[:-1]:

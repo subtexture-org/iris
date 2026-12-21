@@ -90,9 +90,11 @@ def _load() -> dict:
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"
+            merged["__own_file__"], merged["__over__"] = str(p), over
             return _apply_controls(_fill_paths(_fill_stack_ports(merged, over)), over)
 
     base["__source__"] = str(default_path)
+    base["__own_file__"], base["__over__"] = None, {}
     return _apply_controls(_fill_paths(_fill_stack_ports(base, {})), {})
 
 
@@ -206,6 +208,21 @@ def _fill_paths(cfg: dict) -> dict:
 def source() -> str | None:
     """Which file the active config came from (for diagnostics)."""
     return _load().get("__source__")
+
+
+def default_path() -> Path:
+    return Path(__file__).resolve().parent / _DEFAULT_NAME
+
+
+def own_file() -> tuple[str | None, dict]:
+    """(path, contents) of the override file in use; (None, {}) when there is none."""
+    cfg = _load()
+    return cfg.get("__own_file__"), cfg.get("__over__") or {}
+
+
+def effective() -> dict:
+    """The whole config in effect, without the loader's own bookkeeping keys."""
+    return {k: v for k, v in _load().items() if not k.startswith("__")}
 
 
 def section(name: str) -> dict:
