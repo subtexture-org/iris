@@ -200,9 +200,8 @@ Callers talk to Iris on port 7406. Iris forwards `/render` to Arke, which is on 
 | `gen.url` | empty | Arke's `/gen` address, for example `http://127.0.0.1:7407/gen`. Empty makes the `/gen` routes answer 404. |
 
 Note on an empty `render.url`: `/iris/health` then omits `render` from
-`configuredCapabilities`, but `/render` itself falls back to `http://127.0.0.1:7860`
-and answers 503 `backend_down` when nothing is there. It does not answer
-`capability_unconfigured`.
+`configuredCapabilities`, and `/render`, `/upscale` and the `/neoforge` routes answer
+503 `capability_unconfigured` with the hint `render.url`.
 
 ### `aes` and `pose`
 
@@ -320,7 +319,7 @@ url = ""
 
 Save it as `~/.config/subtexture/iris/config.toml` and put the key in
 `~/.config/subtexture/secrets/phala-api-key` (mode 600) or export `PHALA_API_KEY`.
-`render.url = ""` does not disable `/render`; see the note above.
+`render.url = ""` makes `/render` answer 503 `capability_unconfigured`; see the note above.
 
 What you get with it: `GET /iris/health` with `ok: true` and `configuredCapabilities`
 of `["percept/vlm"]`, and `POST /percept/vlm`, which forwards your chat-completions request to

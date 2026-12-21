@@ -176,7 +176,18 @@ async def _authorize(request: Request, call_next):
             gate.check(kind, authorization, SCOPE)
     except auth.Denial as denial:
         return _denied(denial)
+    path = request.url.path
+    if (path in _RENDER_PATHS or path.startswith("/neoforge/")) and not _render_configured():
+        return _unconfigured("render", "render.url",
+                             "render.url is empty, so this install has no render server to send to")
     return await call_next(request)
+
+
+_RENDER_PATHS = {"/render", "/upscale"}
+
+
+def _render_configured() -> bool:
+    return bool(str(config.get("render", "url", default="") or "").strip())
 
 
 async def _refuse_local_path(request: Request) -> JSONResponse | None:
@@ -390,7 +401,7 @@ def _configured_capabilities() -> list[str]:
     for sc in sidecars.SIDECARS:
         if sc.probed and sc.enabled():
             caps += _SIDECAR_KINDS.get(sc.name, [])
-    if str(config.get("render", "url", default="") or "").strip():
+    if _render_configured():
         caps += ["render", "upscale"]
     if _gen_base() is not None:
         caps.append("gen")
