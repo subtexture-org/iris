@@ -154,6 +154,10 @@ def _probe(name: str, s: dict) -> tuple[str, dict]:
                 out["loading"] = True
         if name == "irisd" and r.status_code == 200:
             out |= {k: body[k] for k in _IRISD_ROSTER if k in body}
+        elif r.status_code == 200:
+            # What the helper says it runs, as it says it: a page can then name the
+            # model behind a capability without asking the helper itself.
+            out |= {k: body[k] for k in _HELPER_ROSTER if isinstance(body.get(k), str)}
     except httpx.ReadTimeout:
         out |= {"up": True, "busy": True}            # it accepted the connection; it is working
     except Exception as e:                           # noqa: BLE001 — a probe never raises
@@ -177,6 +181,7 @@ def poll_now() -> None:
 
 
 _IRISD_ROSTER = ("ready", "local_models_load_at_boot", "tier", "models")
+_HELPER_ROSTER = ("model", "provider", "backend")
 
 
 def poll_once(pool: ThreadPoolExecutor) -> None:

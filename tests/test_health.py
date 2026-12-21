@@ -324,3 +324,19 @@ def test_a_failed_request_is_counted_as_failed_and_not_as_processed():
     assert snap["byKind"] == {"percept/depth": {"processed": 0, "failed": 1, "meanMs": 2.0},
                               "render": {"processed": 1, "failed": 1, "meanMs": 200.0}}
     assert (snap["processedBuckets"][-1], snap["failedBuckets"][-1]) == (1, 2)
+
+
+def test_a_helper_that_names_its_model_has_it_in_its_entry(monkeypatch):
+    import httpx
+    from iris import telemetry
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True, "role": "dino", "model": "example-vit", "provider": "box",
+                    "backend": "onnx-cpu", "ready": {"x": True}, "tier": 3}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: R())
+    _, out = telemetry._probe("dino", {"enabled": True, "url": "http://127.0.0.1:1", "path": "/healthz"})
+    assert (out["model"], out["provider"], out["backend"]) == ("example-vit", "box", "onnx-cpu")
+    assert "ready" not in out and "tier" not in out and "role" not in out
