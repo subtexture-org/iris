@@ -354,29 +354,44 @@ def health():
     } | ({"gen": g} if (g := _gen_summary()) is not None else {})
 
 
+# The routes behind each sidecar, as last2h names them (telemetry.kind_of).
+_SIDECAR_KINDS = {
+    "vlm.jev": ["percept/vlm-jev"],
+    "video_embed": ["percept/video-embed"],
+    "apple_vision": ["percept/aesthetics", "percept/ocr", "percept/labels", "percept/featureprint"],
+    "gliner": ["gliner2-decide", "gliner2-extract"],
+}
+# irisd's own routes that need a model it loads when it starts.
+_IRISD_KINDS = ["see", "see_embed", "vl", "embed", "segment", "generate_text", "compose"]
+
+
 def _configured_capabilities() -> list[str]:
-    """What this door is set up to serve: the names a caller can expect to work once
-    the processes behind them are up. From config, and for the percept routes also from
-    the node roster, since percept nodes are found and not configured: depth is listed
-    while a node is known, and the other three while a node or a local model is."""
+    """What this door is set up to serve: the kinds of work a caller can expect to
+    succeed once the processes behind them are up. Each name is a key `last2h.byKind`
+    uses for that work, so the two lists can be read against each other; `gen` stands
+    for every `gen/<kind>`, since the kinds are Arke's to name. From config, and for
+    the percept routes also from the node roster, since percept nodes are found and
+    not configured: depth is listed while a node is known, and the other three while
+    a node or a local model is."""
     from . import percept, phala, vlm
-    caps = []
+    caps = list(_IRISD_KINDS) if _load_at_boot() else []
     if percept.spec() is not None:
         nodes = bool(percept.snapshot()["nodes"])
         if nodes or _load_at_boot():
-            caps += ["segment", "embed", "pose"]
+            caps += ["percept/segment", "percept/embed", "percept/pose"]
         if nodes:
-            caps.append("depth")
+            caps.append("percept/depth")
     if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
-        caps.append("vlm")
+        caps.append("percept/vlm")
     for name in ("face", "dino"):
         sec = config.section(name)
         if sec.get("enabled") and sec.get("url"):
-            caps.append(name)
-    caps += [sc.name for sc in sidecars.SIDECARS
-             if sc.probed and sc.name != "vlm.local" and sc.enabled()]
+            caps.append(f"percept/{name}")
+    for sc in sidecars.SIDECARS:
+        if sc.probed and sc.enabled():
+            caps += _SIDECAR_KINDS.get(sc.name, [])
     if str(config.get("render", "url", default="") or "").strip():
-        caps.append("render")
+        caps += ["render", "upscale"]
     if _gen_base() is not None:
         caps.append("gen")
     return caps
