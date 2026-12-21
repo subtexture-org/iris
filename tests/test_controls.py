@@ -181,3 +181,45 @@ def test_a_malformed_command_prints_usage(monkeypatch, argv, capsys):
     with pytest.raises(SystemExit) as stop:
         door.main()
     assert stop.value.code == 2 and "iris set <id>" in capsys.readouterr().err
+
+
+def test_with_no_token_given_the_command_asks_git_lex(monkeypatch):
+    import subprocess
+
+    from iris import door
+    asked = []
+
+    def run(cmd, **kw):
+        asked.append(cmd[4:])
+        owner = "--owner" in cmd
+        return subprocess.CompletedProcess(cmd, 1 if owner else 0, "" if owner else "session-token\n", "")
+    monkeypatch.setattr(subprocess, "run", run)
+    assert door._own_token(change=False) == "session-token" and asked == [["--owner"], []]
+    asked.clear()
+    assert door._own_token(change=True) is None and asked == [["--owner"]]   # never the session's
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "owner-token\n", ""))
+    assert door._own_token(change=True) == "owner-token"
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert door._own_token(change=False) is None
+
+
+def test_a_token_that_is_given_is_the_one_sent(monkeypatch):
+    import httpx
+
+    from iris import door
+    sent = []
+
+    def request(method, url, **kw):
+        sent.append(kw["headers"])
+        return httpx.Response(200, json={})
+    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(door, "_own_token", lambda change: "from-git-lex")
+    door._call("GET", "/iris/controls", None, "given")
+    monkeypatch.setenv("SUBTEXTURE_TOKEN", "from-env")
+    door._call("GET", "/iris/controls", None, None)
+    monkeypatch.delenv("SUBTEXTURE_TOKEN")
+    door._call("POST", "/iris/controls/x", {}, None)
+    assert [h["Authorization"] for h in sent] == ["Bearer given", "Bearer from-env", "Bearer from-git-lex"]

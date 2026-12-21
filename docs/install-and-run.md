@@ -69,8 +69,12 @@ uv run iris set <id> --default          # put it back to what the config files s
 ```
 
 `controls` and `set` talk to the running door; see "Controls" in the
-[HTTP API](http-api.md). In enforced mode they send the token given with `--token` or
-in `SUBTEXTURE_TOKEN`, and `set` needs the machine owner's. `set` exits 0 when the
+[HTTP API](http-api.md). They send the token given with `--token` or in
+`SUBTEXTURE_TOKEN`. With neither, they ask `git lex identity token --owner` for the
+machine owner's token, so the person who owns the machine types `iris set <id> <value>`
+and nothing else. git-lex refuses that inside an agent's session; a read then uses
+the session's own token, and a change is refused. In enforced mode `set` needs the
+machine owner's token. `set` exits 0 when the
 change was taken, 1 when it was refused, and 3 when the door is not running.
 
 `iris start`, `iris stop`, `iris restart` and `iris status` are the same commands

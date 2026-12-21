@@ -1591,8 +1591,27 @@ _USAGE = """usage: iris daemon run                         run the door in this 
 `iris start|stop|restart|status` are the same as `iris daemon ...`.
 --door-only stops or restarts the door alone and leaves the models and Arke running.
 The models alone: irisd start | stop | restart | status.
-`controls` and `set` talk to the running door. On an enforced machine they send the
-token in --token or $SUBTEXTURE_TOKEN; `set` needs the machine owner's."""
+`controls` and `set` talk to the running door. They send the token in --token or
+$SUBTEXTURE_TOKEN; with neither, they ask `git lex identity token --owner` for the
+machine owner's, which git-lex gives to a person at a terminal and refuses inside an
+agent's session. `set` needs the machine owner's token on an enforced machine."""
+
+
+def _own_token(change: bool) -> str | None:
+    """A token for a command that was given none: the machine owner's from git-lex,
+    and for a read, this session's own when that is refused. None when git-lex is
+    not installed or gives neither; the request then goes without a token."""
+    import subprocess
+    for extra in (["--owner"],) if change else (["--owner"], []):
+        try:
+            r = subprocess.run(["git", "lex", "identity", "token", *extra], capture_output=True,
+                               text=True, timeout=15, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        token = r.stdout.strip()
+        if r.returncode == 0 and token and len(token.split()) == 1:
+            return token
+    return None
 
 
 def _call(method: str, route: str, body: dict | None, token: str | None) -> tuple[int, object]:
@@ -1600,7 +1619,7 @@ def _call(method: str, route: str, body: dict | None, token: str | None) -> tupl
     nothing answers."""
     import json
     import os
-    token = token or os.environ.get("SUBTEXTURE_TOKEN") or None
+    token = token or os.environ.get("SUBTEXTURE_TOKEN") or _own_token(method != "GET")
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
         r = httpx.request(method, f"http://127.0.0.1:{_door_port()}{route}", json=body,
