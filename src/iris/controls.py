@@ -78,8 +78,10 @@ def _set_value() -> tuple[bool, str, str | None]:
     return value is not False, source, None
 
 
-def _load_at_boot(running: bool | None) -> dict:
-    """`running` is what the running irisd reports, or None when it has not answered."""
+def _load_at_boot(irisd: dict) -> dict:
+    """`irisd["load_at_boot"]` is what the running irisd reports, or None when it has
+    not answered."""
+    running = irisd.get("load_at_boot")
     wanted, source, changed_at = _set_value()
     holds = "holds its models" if running else "holds no models, so model routes answer 503"
     if running is None:
@@ -92,7 +94,7 @@ def _load_at_boot(running: bool | None) -> dict:
     else:
         value, target, state = running, wanted, "changing"
         detail = (f"set to {'on' if wanted else 'off'}; the model process {holds} until "
-                  "it is restarted with `irisd restart`")
+                  "it is restarted: the models.restart control, or `irisd restart`")
     return _entry(
         id=_KEY, capability="models", group="daemon", order=10,
         label="Load this machine's models",
@@ -116,21 +118,65 @@ def _set_load_at_boot(body: dict) -> None:
     config.set_control_value(_KEY, value)
 
 
-_CONTROLS = {_KEY: (_load_at_boot, _set_load_at_boot)}
+# ── models.restart ───────────────────────────────────────────────────────────────
+
+def _models_restart(irisd: dict) -> dict:
+    """`irisd` is the door's view of the model process: `managed` (the door may start
+    it), `up`, `ready` (model → loaded), `load_at_boot`, and `restart`, which is None
+    or {"state": "changing" | "failed", "detail": ...} for a restart that was asked."""
+    asked = irisd.get("restart")
+    loaded = [k for k, v in (irisd.get("ready") or {}).items() if v]
+    if not irisd.get("managed"):
+        state, detail = "unavailable", ("mlx.managed is false: the model process is started "
+                                        "and stopped outside Iris")
+    elif asked:
+        state, detail = asked["state"], asked["detail"]
+    elif not irisd.get("up"):
+        state, detail = "failed", "the model process is not answering; restart starts it"
+    elif irisd.get("load_at_boot") is False:
+        state, detail = "ready", "running with no models loaded, as set"
+    else:
+        state, detail = "ready", f"running; models loaded: {', '.join(loaded) or 'none yet'}"
+    return _entry(
+        id="models.restart", capability="models", group="daemon", order=20,
+        label="Model process", actionLabel="Restart",
+        help="Stops the model process and starts it again, so it reads its settings "
+             "and loads its models afresh. The door and the render lane stay up.",
+        kind="action", value=None, state=state, detail=detail,
+        retryAfterMs=5000 if state == "changing" else None,
+        confirm="A call in progress is allowed to finish; then captions, embeds and "
+                "segments on this machine are refused for about a minute.",
+        source="default", version=_version("models.restart", state, detail))
+
+
+def _do_models_restart(body: dict, irisd: dict) -> None:
+    if body.get("reset") is True or body.get("value") not in (None, True):
+        raise Refused(422, "bad_value", "an action takes {} or {\"value\": true}")
+    if not irisd.get("managed"):
+        raise Refused(409, "unavailable", "mlx.managed is false: Iris does not start this process")
+    if (irisd.get("restart") or {}).get("state") == "changing":
+        raise Refused(409, "busy", "a restart is under way; read the control again when it is done")
+    irisd["begin_restart"]()
+
+
+_CONTROLS = {_KEY: (_load_at_boot, lambda body, irisd: _set_load_at_boot(body)),
+             "models.restart": (_models_restart, _do_models_restart)}
 
 
 # ── the list and a change ────────────────────────────────────────────────────────
 
-def entries(can_change: bool, reason: str | None, running: bool | None) -> list[dict]:
-    """Every control, in order, marked with whether this caller may change it."""
-    out = [read(running) | {"canChange": can_change,
+def entries(can_change: bool, reason: str | None, irisd: dict) -> list[dict]:
+    """Every control, in order, marked with whether this caller may change it.
+    `irisd` is the door's view of the model process (see _models_restart)."""
+    out = [read(irisd) | {"canChange": can_change,
                             "cannotChangeReason": None if can_change else reason}
            for read, _ in _CONTROLS.values()]
     return sorted(out, key=lambda e: e["order"])
 
 
-def change(control_id: str, body, running: bool | None) -> dict:
-    """Apply one change and return the updated entry. Raises Refused."""
+def change(control_id: str, body, irisd) -> dict:
+    """Apply one change and return the updated entry. Raises Refused. `irisd` is a
+    function giving the door's view of the model process, read before and after."""
     if control_id not in _CONTROLS:
         raise Refused(404, "unknown_control",
                       f"{control_id!r} is not a control; the controls are {sorted(_CONTROLS)}")
@@ -138,8 +184,8 @@ def change(control_id: str, body, running: bool | None) -> dict:
         raise Refused(422, "bad_body", 'send a JSON object: {"value": ...} or {"reset": true}')
     read, write = _CONTROLS[control_id]
     sent = body.get("version")
-    if sent is not None and sent != read(running)["version"]:
+    if sent is not None and sent != read(irisd())["version"]:
         raise Refused(409, "stale_version",
                       "this control changed since it was read; read it again and retry")
-    write(body)
-    return read(running) | {"canChange": True, "cannotChangeReason": None}
+    write(body, irisd())
+    return read(irisd()) | {"canChange": True, "cannotChangeReason": None}
