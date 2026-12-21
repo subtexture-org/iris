@@ -223,3 +223,85 @@ def test_a_token_that_is_given_is_the_one_sent(monkeypatch):
     monkeypatch.delenv("SUBTEXTURE_TOKEN")
     door._call("POST", "/iris/controls/x", {}, None)
     assert [h["Authorization"] for h in sent] == ["Bearer given", "Bearer from-env", "Bearer from-git-lex"]
+
+
+# ── models.restart ───────────────────────────────────────────────────────────────
+
+def _restart_entry(c):
+    return next(e for e in c.get("/iris/controls").json()["controls"] if e["id"] == "models.restart")
+
+
+@pytest.fixture
+def rig(wire, monkeypatch):
+    """The model process as a pid that listens and a roster it reports."""
+    from iris import door, proc
+
+    class Rig:
+        pid = 100
+        ready = {"sam3": True, "vl": True}
+        spawned: list = []
+
+    r = Rig()
+    r.spawned = []
+
+    class Child:
+        pid = 555
+
+    monkeypatch.setattr(telemetry, "sidecars", lambda: {"irisd": (
+        {"up": True, KEY: True, "ready": r.ready} if r.pid else {"up": False})})
+    monkeypatch.setattr(proc, "listener_pid", lambda port: r.pid)
+    monkeypatch.setattr(proc, "write_pid", lambda name, pid: None)
+    monkeypatch.setattr(door, "_irisd_cmd", lambda: ["/venv/bin/irisd", "start"])
+    monkeypatch.setattr("subprocess.Popen", lambda cmd, **kw: r.spawned.append(cmd) or Child())
+    monkeypatch.setattr(door, "_restart", None)
+    r.client = wire.client
+    return r
+
+
+def test_the_restart_action_runs_irisd_restart_and_follows_it_until_models_are_back(rig):
+    e = _restart_entry(rig.client)
+    assert e["kind"] == "action" and e["actionLabel"] == "Restart" and e["state"] == "ready"
+    assert e["value"] is None and e["confirm"] and "sam3, vl" in e["detail"]
+    r = rig.client.post("/iris/controls/models.restart", json={})
+    assert r.status_code == 202 and rig.spawned == [["/venv/bin/irisd", "restart"]]
+    assert "call in hand" in r.json()["detail"] and r.json()["retryAfterMs"] == 5000
+    assert rig.client.post("/iris/controls/models.restart", json={}).status_code == 409   # busy
+    rig.pid = None
+    assert "starting again" in _restart_entry(rig.client)["detail"]
+    rig.pid, rig.ready = 200, {"sam3": False, "vl": True}
+    e = _restart_entry(rig.client)
+    assert e["state"] == "changing" and "sam3=..." in e["detail"]
+    rig.ready = {"sam3": True, "vl": True}
+    assert _restart_entry(rig.client)["state"] == "ready" and len(rig.spawned) == 1
+
+
+def test_a_restart_that_never_comes_back_is_reported_failed(rig, monkeypatch):
+    from iris import door
+    rig.client.post("/iris/controls/models.restart", json={"value": True})
+    rig.pid = None
+    monkeypatch.setattr(door, "_RESTART_GIVE_UP_S", -1.0)
+    e = _restart_entry(rig.client)
+    assert e["state"] == "failed" and "not back" in e["detail"]
+    rig.client.post("/iris/controls/models.restart", json={})                # may be asked again
+    assert len(rig.spawned) == 2
+
+
+def test_a_model_process_iris_does_not_manage_cannot_be_restarted_from_here(rig, monkeypatch):
+    from iris import door
+    monkeypatch.setattr(door, "_irisd_cmd", lambda: None)
+    assert _restart_entry(rig.client)["state"] == "unavailable"
+    r = rig.client.post("/iris/controls/models.restart", json={})
+    assert r.status_code == 409 and r.json()["error"] == "unavailable" and rig.spawned == []
+
+
+@pytest.mark.parametrize("body", [{"value": False}, {"reset": True}, {"value": "now"}])
+def test_the_restart_action_takes_nothing_but_a_plain_go(rig, body):
+    r = rig.client.post("/iris/controls/models.restart", json=body)
+    assert r.status_code == 422 and rig.spawned == []
+
+
+def test_a_stopped_model_process_shows_failed_and_restart_starts_it(rig):
+    rig.pid = None
+    e = _restart_entry(rig.client)
+    assert e["state"] == "failed" and "restart starts it" in e["detail"]
+    assert rig.client.post("/iris/controls/models.restart", json={}).status_code == 202

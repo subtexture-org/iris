@@ -66,6 +66,7 @@ uv run iris daemon status [--json]
 uv run iris controls [--json]           # what can be switched, and how each stands
 uv run iris set <id> <value>            # change one control; on or off for a toggle
 uv run iris set <id> --default          # put it back to what the config files say
+uv run iris set models.restart on       # restart the model process
 ```
 
 `controls` and `set` talk to the running door; see "Controls" in the

@@ -1554,6 +1554,63 @@ def _status_lines(h: dict, pid: int | None) -> list[str]:
 
 
 # ── controls: what a person can switch (see controls.py for an entry) ────────────
+# A restart that a control asked for: when, and the pid that was listening then. It
+# is over once another pid listens and reports the models it should hold.
+_restart: dict | None = None
+_RESTART_GIVE_UP_S = 600.0
+
+
+def _begin_irisd_restart() -> None:
+    """Run `irisd restart` detached: it stops the listener once its call in hand is
+    done, then serves again. The door does not wait for it."""
+    global _restart
+    import subprocess
+    cmd = _irisd_cmd()
+    if cmd is None or cmd[-1] != "start":
+        raise controls.Refused(409, "unavailable",
+                               "the model process's start command does not end in `start`, "
+                               "so Iris cannot derive its restart command")
+    child = subprocess.Popen([*cmd[:-1], "restart"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+    proc.write_pid("irisd", child.pid)
+    _restart = {"at": time.time(), "old": proc.listener_pid(_mlx_port())}
+    print(f"  iris.controls: model process restart asked (was pid {_restart['old']}, "
+          f"restarter pid {child.pid})", file=sys.stderr)
+
+
+def _restart_progress(up: bool, ready: dict) -> dict | None:
+    """How a restart that was asked stands, or None when none is under way."""
+    global _restart
+    if _restart is None:
+        return None
+    now = proc.listener_pid(_mlx_port())
+    waited = time.time() - _restart["at"]
+    loaded = _irisd_load_at_boot() is False or (ready and all(ready.values()))
+    if now is not None and now != _restart["old"] and up and loaded:
+        _restart = None
+        return None
+    if waited > _RESTART_GIVE_UP_S:
+        return {"state": "failed",
+                "detail": f"asked {waited:.0f} s ago and the model process is not back with "
+                          f"its models; see {_mlx._log_path()}"}
+    if now is not None and now == _restart["old"]:
+        step = "waiting for the call in hand to finish"
+    elif now is None:
+        step = "stopped; starting again"
+    else:
+        step = "started; loading models [" + ", ".join(
+            f"{k}={'up' if v else '...'}" for k, v in ready.items()) + "]"
+    return {"state": "changing", "detail": f"{step} ({waited:.0f} s)"}
+
+
+def _irisd_view() -> dict:
+    """The model process as the controls see it."""
+    up, ready = _irisd_cached(telemetry.sidecars())
+    return {"managed": _irisd_cmd() is not None, "up": up, "ready": ready,
+            "load_at_boot": _irisd_load_at_boot(),
+            "restart": _restart_progress(up, ready), "begin_restart": _begin_irisd_restart}
+
 
 @app.get("/iris/controls", tags=["controls"],
          summary="Everything a person can switch in Iris, and how each stands")
@@ -1564,7 +1621,7 @@ def list_controls(request: Request) -> dict:
         can, reason = True, None
     except auth.Denial as denial:
         can, reason = False, denial.reason
-    return {"service": "iris", "controls": controls.entries(can, reason, _irisd_load_at_boot())}
+    return {"service": "iris", "controls": controls.entries(can, reason, _irisd_view())}
 
 
 @app.post("/iris/controls/{control_id}", tags=["controls"],
@@ -1579,7 +1636,7 @@ async def change_control(control_id: str, request: Request) -> JSONResponse:
     except ValueError:
         body = None
     try:
-        entry = controls.change(control_id, body, _irisd_load_at_boot())
+        entry = controls.change(control_id, body, _irisd_view)
     except controls.Refused as refused:
         return JSONResponse(status_code=refused.status, content=refused.body())
     return JSONResponse(status_code=202 if entry["state"] == "changing" else 200, content=entry)

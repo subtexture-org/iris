@@ -96,6 +96,7 @@ Iris's controls:
 | `id` | Kind | What it switches |
 | --- | --- | --- |
 | `local_models_load_at_boot` | toggle | Whether `irisd` loads this machine's models when it starts. The same setting as the config key. Needs a restart of `irisd`. |
+| `models.restart` | action | Restarts `irisd`, the same as `irisd restart`. Send `{}`. It answers `202`; the entry is `changing` with the step in `detail` until `irisd` is back with its models, then `ready`, or `failed` if it is not back in ten minutes. `unavailable` when `mlx.managed` is false. |
 
 A control with `needsRestart` records the new value and leaves the running process
 alone. Until the restart the entry is `changing`: `value` is what the process runs
@@ -116,6 +117,8 @@ grant. In permissive mode no token is needed, but a token that is sent must qual
 - `404` `{"error": "unknown_control", "detail": "..."}`.
 - `409` `{"error": "stale_version", "detail": "..."}`: the control changed since it
   was read. Read it again and retry.
+- `409` `{"error": "busy" | "unavailable", "detail": "..."}`: that control is already
+  changing, or cannot work with this config.
 - `422` `{"error": "bad_body" | "bad_value", "detail": "..."}`.
 
 A value set here is kept in `<state>/iris/controls.json` and read when a process
