@@ -242,7 +242,7 @@ _TIERS = {
         "model":       "mlx-community/Qwen3.5-9B-MLX-8bit",
         "text_model":  "mlx-community/Qwen3.5-9B-MLX-8bit",
         "embed_model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
-        "sam3_checkpoint": None,                       # hub-default full-precision sam3-image
+        "sam3_checkpoint": None,                       # eye.SAM3_DEFAULT_REPO, full precision
         "_note": "full rig, ~24.3GB resident",
     },
     "medium": {
