@@ -11,7 +11,7 @@ over HTTP (FastAPI) so any agent can perceive without running a full application
     eye.embed(png|text)     -> 2048-d numpy vector
     eye.segment(png, prompts) -> [region, ...]
     eye.move(text, frames)  -> {npz, frames_dir, n_frames, seconds}
-    eye.see_pose(png)       -> {skeleton_png_b64, keypoints?}
+    eye.see_pose(png)       -> {skeleton_png_b64, keypoints}
     eye.generate_text(prompt) -> text
 """
 from __future__ import annotations

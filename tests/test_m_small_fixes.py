@@ -196,3 +196,73 @@ def test_health_names_the_sam3_model_that_is_loaded(monkeypatch):
     assert server.health()["models"]["sam3"] == eye_mod.SAM3_DEFAULT_REPO == "mlx-community/sam3-image"
     e.sam3_checkpoint = "example/sam3-8bit"
     assert server.health()["models"]["sam3"] == "example/sam3-8bit"
+
+
+# ── a failed caption or pose is never an empty 200 ───────────────────────────────
+
+def _see_exits(monkeypatch, tmp_path, image_bytes):
+    from iris import Eye, eye as eye_mod
+    monkeypatch.setattr(eye_mod.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, stdout="", stderr="boom"))
+    img = tmp_path / "x.png"
+    img.write_bytes(image_bytes)
+    with iris_config(tmp_path, ""):
+        return Eye(model="test/model", dummy_image=tmp_path / "d.png").see(img)
+
+
+def test_a_caption_process_that_fails_on_a_good_image_is_transient(monkeypatch, tmp_path):
+    from iris.eye import SeePassError
+    with pytest.raises(SeePassError, match="exited 1"):
+        _see_exits(monkeypatch, tmp_path, png_bytes())
+
+
+def test_a_file_that_is_not_an_image_is_unseeable_not_transient(monkeypatch, tmp_path):
+    assert _see_exits(monkeypatch, tmp_path, b"not an image") == {}
+
+
+class _FakeEye:
+    def __init__(self, see=None, pose=None):
+        self._see, self._pose = see, pose
+
+    def see(self, p, max_tokens=0):
+        return self._see
+
+    def see_pose(self, p, with_keypoints=True):
+        if isinstance(self._pose, Exception):
+            raise self._pose
+        return self._pose
+
+
+def _irisd(monkeypatch, fake):
+    from iris import server
+    monkeypatch.setattr(server, "eye", lambda: fake)
+    monkeypatch.setattr(server, "_provenance", lambda kind: {"model": "m"})
+    return TestClient(server.app)
+
+
+def test_see_with_nothing_seen_answers_422_and_a_caption_answers_200(monkeypatch):
+    files = {"image": ("x.png", png_bytes(), "image/png")}
+    r = _irisd(monkeypatch, _FakeEye(see={})).post("/see", files=files)
+    assert r.status_code == 422 and r.json()["error"] == "unseeable_image" and r.json()["detail"]
+    r = _irisd(monkeypatch, _FakeEye(see={"caption": "A grey rock."})).post("/see", files=files)
+    assert r.status_code == 200 and r.json()["caption"] == "A grey rock."
+
+
+def test_see_pose_tells_nobody_from_unreadable_from_a_failed_model(monkeypatch):
+    from iris.eye import PoseFailedError, UnseeableError
+    files = {"image": ("x.png", png_bytes(), "image/png")}
+    r = _irisd(monkeypatch, _FakeEye(pose={"keypoints": []})).post("/see_pose", files=files)
+    assert r.status_code == 200 and r.json() == {"keypoints": [], "model": "m"}
+    r = _irisd(monkeypatch, _FakeEye(pose=UnseeableError("no decode"))).post("/see_pose", files=files)
+    assert r.status_code == 422 and r.json()["error"] == "unseeable_image"
+    r = _irisd(monkeypatch, _FakeEye(pose=PoseFailedError("onnx"))).post("/see_pose", files=files)
+    assert r.status_code == 503 and r.json()["unavailable"] == "pose_model"
+    assert r.headers["retry-after"] == "5"
+
+
+def test_the_pose_function_raises_for_a_missing_or_undecodable_image(tmp_path):
+    from iris import Eye
+    from iris.eye import UnseeableError
+    eye = Eye.__new__(Eye)
+    with pytest.raises(UnseeableError):
+        eye.see_pose(tmp_path / "absent.png")

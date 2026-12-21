@@ -60,6 +60,28 @@ class RenderUnavailableError(RuntimeError):
     scope: str = "fleet"                # "fleet" = retry shortly; "request" = this job cannot run as-is
 
 
+class UnseeableError(ValueError):
+    """The image itself cannot be used: no such file, or bytes that do not decode as
+    an image. Final for that image → 422; asking again changes nothing."""
+
+
+class PoseFailedError(RuntimeError):
+    """The pose model failed on an image that opens: a failed load, a crash. The
+    image is not the problem → 503, and a caller may ask again."""
+
+
+def _opens_as_image(path) -> bool:
+    """Whether the file decodes as an image. Used to tell a bad image from a model
+    that crashed on a good one."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im.verify()
+        return True
+    except Exception:                                 # noqa: BLE001 — any failure means no
+        return False
+
+
 class SeePassError(RuntimeError):
     """A see-pass FAILED for an infrastructure reason (a timeout, a cold or busy model,
     an exhausted GPU allocator), NOT because the image could not be seen. The two
@@ -584,12 +606,15 @@ class Eye:
         finally:
             self._call_count += 1
         if result.returncode != 0:
-            # A nonzero exit is ambiguous: a non-image makes mlx_vlm exit 1 (permanent,
-            # skipping is right) and so would a rare model crash (transient). Treating
-            # it as transient would make a caller retry a non-image forever, so return
-            # {} → 422 → skip. Only a timeout is worth the retry, handled above.
-            print(f"iris.see: qwen exit {result.returncode} (treating as un-seeable):\n"
-                  f"{result.stderr[-500:]}", file=sys.stderr)
+            # A nonzero exit has two causes. A file that is not an image makes mlx_vlm
+            # exit 1: final for that file, so {} → 422 → the caller skips it. A crash or
+            # an exhausted allocator on an image that opens is the model's trouble, so
+            # it is raised as transient → 503 → the caller may ask again.
+            print(f"iris.see: qwen exit {result.returncode}:\n{result.stderr[-500:]}",
+                  file=sys.stderr)
+            if _opens_as_image(image_path):
+                raise SeePassError(f"the caption process exited {result.returncode} on an "
+                                   "image that opens (a crash or out of memory)")
             return {}
         raw = _strip_think(self._strip_footer(result.stdout)).strip()
         if not raw:
@@ -1693,13 +1718,14 @@ class Eye:
     # pose.device. Weights download to ~/.cache/rtmlib on first use.
     def see_pose(self, image_path: "Path | str", *,
                  with_keypoints: bool = True) -> dict:
-        """image → {skeleton_png_b64, keypoints?}; {} on failure. RTMW whole-body
-        (133 keypoints). Best-effort: a pose can be computed again, so a failure is
-        an empty result, not an error."""
+        """image → {skeleton_png_b64, keypoints?}. RTMW whole-body (133 keypoints).
+        An image with nobody in it is a result: `keypoints` is an empty list. Raises
+        UnseeableError when the image cannot be read and PoseFailedError when the
+        model fails, so neither can be taken for "no people"."""
         image_path = Path(image_path)
         if not image_path.exists():
             print(f"iris.see_pose: no such image {image_path}", file=sys.stderr)
-            return {}
+            raise UnseeableError(f"no such image: {image_path.name}")
         return self._see_pose_rtmw(image_path, with_keypoints=with_keypoints)
 
     def _load_pose_rtmw(self):
@@ -1728,12 +1754,15 @@ class Eye:
             img = cv2.imread(str(image_path))       # BGR ndarray (rtmlib's input format)
             if img is None:
                 print(f"iris.see_pose: cv2 could not read {image_path}", file=sys.stderr)
-                return {}
+                raise UnseeableError("the file does not decode as an image")
             keypoints, scores = model(img)          # (N,133,2) xy, (N,133) conf
+        except UnseeableError:
+            raise
         except Exception as e:
             print(f"iris.see_pose: rtmw pose failed ({type(e).__name__}: "
                   f"{str(e)[:160]})", file=sys.stderr)
-            return {}
+            raise PoseFailedError(f"the pose model failed: {type(e).__name__}: "
+                                  f"{str(e)[:160]}") from e
         result = {}
         # skeleton PNG on a black canvas, the size of the input
         try:
@@ -1750,7 +1779,6 @@ class Eye:
             for person_kpts, person_scores in zip(keypoints, scores):
                 poses.append([[float(x), float(y), float(c)]
                               for (x, y), c in zip(person_kpts, person_scores)])
-            if poses:
-                result["keypoints"] = poses
+            result["keypoints"] = poses           # [] when nobody was found
         return result
 

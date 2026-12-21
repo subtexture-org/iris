@@ -143,8 +143,12 @@ key depends on the active model. `sceneObjects` is left out when none were parse
 the other `scene*` fields appear when the model produced them. By default each call
 runs the caption model in a fresh subprocess, which cannot carry a bad state between
 calls but reloads the weights every time and is slow. `resident=true` uses the model
-that is already loaded. If the image cannot be read or the output is unusable the
-answer is `{}` with status 200, so check for `caption`.
+that is already loaded.
+
+- `422` `{"error": "unseeable_image", "detail": "..."}`: the file is not an image the
+  model can read, or the model's output collapsed. Final for that image.
+- `503` `{"unavailable": "see_model", "detail": "..."}` with `Retry-After: 5`: the
+  model timed out, or its process failed on an image that opens. Ask again.
 
 ### `POST /see_embed` (image)
 
@@ -177,7 +181,12 @@ No masks are returned. Needs the `segment` extra.
 Form fields: `image`/`image_path`, `with_keypoints` (true). Runs RTMW whole-body pose
 in-process on the CPU by default. Returns
 `{"skeleton_png_b64": "...", "keypoints": [[[x, y, confidence], ...133 joints], ...one per person], "model", "precision", "provider"}`.
-`{}` with status 200 when pose fails. Needs the `pose` extra.
+An image with nobody in it is `200` with `"keypoints": []`. Needs the `pose` extra.
+
+- `422` `{"error": "unseeable_image", "detail": "..."}`: the file does not decode as an
+  image. Final for that image.
+- `503` `{"unavailable": "pose_model", "detail": "..."}` with `Retry-After: 5`: the pose
+  model failed to load or run. Ask again.
 
 ### `POST /aes` (image)
 
