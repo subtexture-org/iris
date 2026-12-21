@@ -266,3 +266,31 @@ def test_the_pose_function_raises_for_a_missing_or_undecodable_image(tmp_path):
     eye = Eye.__new__(Eye)
     with pytest.raises(UnseeableError):
         eye.see_pose(tmp_path / "absent.png")
+
+
+def test_pose_with_no_person_detected_returns_nobody(tmp_path):
+    """No detected box is an empty result; the pose model is not run on the whole frame."""
+    from iris import Eye
+    pytest.importorskip("cv2")                 # the pose extra; not in the base install
+    pytest.importorskip("rtmlib")
+
+    class _Rtmw:
+        def __init__(self, boxes):
+            self.boxes, self.posed = boxes, 0
+
+        def det_model(self, img):
+            return self.boxes
+
+        def pose_model(self, img, bboxes):
+            import numpy as np
+            self.posed += 1
+            return np.ones((len(bboxes), 133, 2)), np.ones((len(bboxes), 133))
+
+    img = tmp_path / "x.png"
+    img.write_bytes(png_bytes((32, 32)))
+    eye = Eye.__new__(Eye)
+    eye._pose_rtmw = nobody = _Rtmw([])
+    assert eye.see_pose(img)["keypoints"] == [] and nobody.posed == 0
+    eye._pose_rtmw = _Rtmw([[0, 0, 8, 8], [8, 8, 16, 16]])
+    out = eye.see_pose(img)["keypoints"]
+    assert len(out) == 2 and len(out[0]) == 133
