@@ -16,7 +16,10 @@ key. The first override file that exists, in this order, is merged onto it:
 5. `~/.config/iris/config.toml`
 6. `~/.config/iris/iris.yml`
 
-Only that one file is used; later ones are ignored. The merge is key by key through
+Only that one file is used; later ones are ignored. A value set with a control
+(`iris set`, or `POST /iris/controls/{id}`) is kept in `<state>/iris/controls.json`
+and is layered over the file; `iris set <id> --default` removes it. Only
+`local_models_load_at_boot` can be set that way. The merge is key by key through
 nested tables, so an override states only the keys it changes. A list or a scalar in
 the override replaces the default. A file ending in `.toml` is read as TOML and
 anything else as YAML; the keys and nesting are the same. `config_source` in the
@@ -280,7 +283,9 @@ disabled section makes its routes answer 503 `capability_unconfigured`.
 ## `local_models_load_at_boot: false`
 
 With `false`, `irisd` loads no weights and downloads nothing. `/iris/health` stays
-`ok` with `local_models_load_at_boot: false`. Then:
+`ok` with `local_models_load_at_boot: false`. The health field is the value the
+running `irisd` started with; a value set since then shows as `target` in
+`GET /iris/controls` until `irisd` is restarted. Then:
 
 - `/see`, `/see_embed`, `/vl`, `/embed`, `/segment` and `/warmup` answer 503
   `capability_unconfigured` with hint `local_models_load_at_boot`.
