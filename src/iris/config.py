@@ -8,6 +8,7 @@ The FIRST of these that exists is deep-merged on top of it:
   4. ~/.config/subtexture/iris/config.toml   (the Subtexture install)
   5. ~/.config/iris/config.toml              (a standalone install)
   6. ~/.config/iris/iris.yml                 (the older YAML form, still read)
+A value a control set (see CONTROL_KEYS) is layered over all of these.
 The door's port and Arke's address also follow `[ports]` in the stack-wide
 <config>/config.toml when the override does not set them (see _fill_stack_ports).
 TOML and YAML carry the same keys in the same shape; a .toml file is read with
@@ -89,10 +90,70 @@ def _load() -> dict:
             merged = _deep_merge(base, over)
             # __source__ names BOTH layers so diagnostics show the override + the base.
             merged["__source__"] = f"{p} (over {default_path.name})"
-            return _fill_paths(_fill_stack_ports(merged, over))
+            return _apply_controls(_fill_paths(_fill_stack_ports(merged, over)), over)
 
     base["__source__"] = str(default_path)
-    return _fill_paths(_fill_stack_ports(base, {}))
+    return _apply_controls(_fill_paths(_fill_stack_ports(base, {})), {})
+
+
+# ── values set by a control ──────────────────────────────────────────────────────
+# A control (see controls.py) keeps the value it set in <state>/iris/controls.json,
+# and that value is layered over the config files when a process starts. Only the
+# keys named here are read from that file, so it cannot set anything else.
+CONTROL_KEYS = ("local_models_load_at_boot",)
+
+
+def _controls_file() -> Path:
+    from . import paths
+    return paths.app_state_dir("iris") / "controls.json"
+
+
+def control_values() -> dict:
+    """What controls have set, read from the file now: {key: {"value", "changedAt"}}."""
+    import json
+    try:
+        doc = json.loads(_controls_file().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    return {k: v for k, v in doc.items()
+            if k in CONTROL_KEYS and isinstance(v, dict) and "value" in v}
+
+
+def set_control_value(key: str, value) -> None:
+    """Record a control's value. Processes read it when they start; `value` None
+    removes it, so the config files decide again."""
+    import json
+    import time
+    if key not in CONTROL_KEYS:
+        raise KeyError(key)
+    doc = control_values()
+    if value is None:
+        doc.pop(key, None)
+    else:
+        doc[key] = {"value": value,
+                    "changedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    path = _controls_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def _apply_controls(cfg: dict, over: dict) -> dict:
+    """Layer the controls' values over the files, and keep what the files said."""
+    cfg["__files__"] = {k: (cfg.get(k), "own file" if k in over else "default")
+                        for k in CONTROL_KEYS}
+    for key, entry in control_values().items():
+        cfg[key] = entry["value"]
+    return cfg
+
+
+def file_value(key: str) -> tuple[object, str]:
+    """(value, source) the config files give a control's key, before any control:
+    source is "own file" or "default"."""
+    return _load()["__files__"][key]
 
 
 def _stack_ports() -> dict:

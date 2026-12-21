@@ -22,6 +22,8 @@ needs `Authorization: Bearer <token>` in `enforced` mode. A refused request gets
 | 401 | enforced mode with no token, or any mode with a token that is not valid | `{"error": "<why>", "origin": "iris", "reason": "unauthorized"}` plus a `WWW-Authenticate` header |
 | 403 | a service token whose grant lacks the scope `iris:use`; or, in enforced mode, a request that names a file with `image_path` | `{"error": "<why>", "origin": "iris", "reason": "forbidden", "scope_required": "iris:use"}` (`field: "image_path"` for the file case) |
 
+The controls list has its own rule; see [Controls](#controls).
+
 **Image input.** Routes marked "image" take a multipart upload in the field `image`.
 In permissive mode they also accept a form field `image_path`, a path readable on the
 Iris machine, instead of an upload. The path form is refused with 403 in enforced mode.
@@ -56,6 +58,68 @@ its own status codes they are listed with it.
 | `GET /percept/health` | Percept and caption backends. With percept enabled: `{enabled, ready, nodes, age_s, queues, vlm}`. Otherwise `{enabled, vlm}`. `vlm` lists the caption nodes, or the hosted API's state (`enabled`, `key_present`, `reachable`, `model_listed`). Probes the network, so it is slower than `/iris/health`. |
 | `GET /meminfo` | Memory snapshot of `irisd`. `?append=true&note=tag` also writes a CSV row. |
 | `POST /warmup` | Loads all models in `irisd` now. Returns `{warmed: {vl, embed, sam3, text}, ready: {...}}`; a model that failed shows its error string. 503 `capability_unconfigured` when `local_models_load_at_boot` is false. |
+
+## Controls
+
+The things a person can switch in Iris, as one list. A page or a command line can
+show and change them without knowing Iris. Every Subtexture service that has
+controls lists them in this shape.
+
+### `GET /iris/controls`
+
+`200` `{"service": "iris", "controls": [entry, ...]}`, in a stable order. In enforced
+mode a service token may read it with any of the scopes `iris:read`, `iris:use` or
+`iris:admin`; `iris:read` opens no other route.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable name, for example `local_models_load_at_boot`. |
+| `capability`, `group` | Which row and which section of a page the control belongs to. |
+| `order` | Stable position in the list. |
+| `label`, `help` | Fixed text. |
+| `kind` | `toggle`, `select` or `action`. An action also has `actionLabel`. |
+| `value` | What is in effect. |
+| `target` | The value being moved to while `state` is `changing`; otherwise `null`. |
+| `options` | For a select: `[{"value", "label"}]`. An option may carry `disabled` with a `reason`, `costs` and `confirm`. |
+| `state`, `detail` | `ready`, `changing`, `failed` or `unavailable`, and why in plain words. |
+| `retryAfterMs` | While changing: when to read the list again. `null` when the change waits for a person, such as a restart. |
+| `canChange`, `cannotChangeReason` | Whether the caller who asked may change it, and why not. |
+| `costs` | `{"amount", "currency", "per"}` for something rented; otherwise `null`. |
+| `confirm` | A sentence to show before a disruptive change; otherwise `null`. |
+| `needsRestart` | Whether a change waits for a restart. |
+| `source` | `default`, `stack file`, `own file` or `control`. |
+| `changedAt` | When a control last set it; otherwise `null`. |
+| `version` | Send it back with a change. |
+
+Iris's controls:
+
+| `id` | Kind | What it switches |
+| --- | --- | --- |
+| `local_models_load_at_boot` | toggle | Whether `irisd` loads this machine's models when it starts. The same setting as the config key. Needs a restart of `irisd`. |
+
+A control with `needsRestart` records the new value and leaves the running process
+alone. Until the restart the entry is `changing`: `value` is what the process runs
+with and `target` is what it will start with.
+
+### `POST /iris/controls/{id}`
+
+Body: `{"value": <new value>, "version": "<version>"}`, or `{"reset": true}` to go
+back to what the config files say. `version` is optional; when sent, it must be the
+one last read.
+
+Who may change a control: the machine owner with their own token, or a service whose
+grant from the machine owner holds the scope `iris:admin`. That scope is in no default
+grant. In permissive mode no token is needed, but a token that is sent must qualify.
+
+- `200` the updated entry. `202` the updated entry with `state: "changing"`.
+- `401`, `403` as for any route, when the caller may not change controls.
+- `404` `{"error": "unknown_control", "detail": "..."}`.
+- `409` `{"error": "stale_version", "detail": "..."}`: the control changed since it
+  was read. Read it again and retry.
+- `422` `{"error": "bad_body" | "bad_value", "detail": "..."}`.
+
+A value set here is kept in `<state>/iris/controls.json` and read when a process
+starts. The config file is never rewritten.
 
 ## Captions and vision (irisd)
 

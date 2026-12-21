@@ -63,7 +63,15 @@ uv run iris daemon start                # detached; returns when /iris/health an
 uv run iris daemon stop [--door-only]
 uv run iris daemon restart [--door-only]
 uv run iris daemon status [--json]
+uv run iris controls [--json]           # what can be switched, and how each stands
+uv run iris set <id> <value>            # change one control; on or off for a toggle
+uv run iris set <id> --default          # put it back to what the config files say
 ```
+
+`controls` and `set` talk to the running door; see "Controls" in the
+[HTTP API](http-api.md). In enforced mode they send the token given with `--token` or
+in `SUBTEXTURE_TOKEN`, and `set` needs the machine owner's. `set` exits 0 when the
+change was taken, 1 when it was refused, and 3 when the door is not running.
 
 `iris start`, `iris stop`, `iris restart` and `iris status` are the same commands
 without `daemon`; `iris start` detaches exactly as `iris daemon start` does. Arke's own
@@ -161,7 +169,7 @@ token in either auth mode.
 | `config_source` | the override file in use followed by `(over iris.default.yml)`, or the packaged default alone |
 | `configuredCapabilities` | what this config can serve once the processes behind it are up: any of `segment`, `embed`, `pose`, `depth`, `vlm`, `face`, `dino`, `video_embed`, `apple_vision`, `gliner`, `render`, `gen`. It is computed from config alone and does not say that the backend is reachable. `depth` is listed while a remote percept node is known, and `segment`, `embed` and `pose` while a node or a local model is. |
 | `ready` | `{sam3, vl, embed, text}`: which MLX models are resident in `irisd` |
-| `local_models_load_at_boot` | the config value of the same name; when false, `ready` stays false and that is not a fault |
+| `local_models_load_at_boot` | the config value of the same name, as the running `irisd` started with it; when false, `ready` stays false and that is not a fault |
 | `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error` |
 | `upstreamLastAnswer` | for each enabled process: `status` (`up`, `busy`, `loading`, `down`), `ok`, `detail`, and the time of the probe |
 | `percept` | the percept node roster: each remote node and whether it is ready |

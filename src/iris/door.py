@@ -52,7 +52,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, config, proc, service_token, sidecars
+from . import __version__, config, controls, proc, service_token, sidecars
 from . import subtexture_auth as auth
 from . import server as _mlx
 from . import telemetry
@@ -99,13 +99,57 @@ async def _count(request: Request, call_next):
 # caller's token. Arke runs the same check as this door: /gen passes the caller's
 # header through, and calls with no caller's header to pass (the render lane, the
 # door's own reads) present Iris's service token in enforced mode (service_token.py).
+#
+# The controls list has two classes of its own:
+#   read   GET /iris/controls: as any other route, but a service's grant may hold
+#          iris:read, iris:use or iris:admin. A page that only shows state needs no more.
+#   change POST /iris/controls/{id}: the machine owner (owner.json), or a service the
+#          machine owner granted the scope iris:admin. That scope is never in the
+#          default grants; the owner adds it on purpose. On a permissive machine no
+#          token is needed, but a token that is sent must qualify.
 SCOPE = "iris:use"
+ADMIN_SCOPE = "iris:admin"
+READ_SCOPES = ("iris:read", SCOPE, ADMIN_SCOPE)
 _OPEN = {"/iris/health", "/health", "/iris/whoami", "/openapi.json"}
 gate = auth.Gate()
 
 
 def route_class(method: str, path: str) -> str:
-    return "open" if method == "GET" and path in _OPEN else "use"
+    if method == "GET" and path in _OPEN:
+        return "open"
+    if method == "POST" and path.startswith("/iris/controls/"):
+        return "change"
+    if method == "GET" and path == "/iris/controls":
+        return "read"
+    return "use"
+
+
+def _check_read(authorization: str | None) -> None:
+    """Allow a read of the controls list or raise Denial: the use rule, except that
+    a service's grant needs only one of READ_SCOPES."""
+    caller = gate.check("use", authorization)
+    if caller is not None and not any(caller.allows_scope(s) for s in READ_SCOPES):
+        auth.require_scope(caller, READ_SCOPES[0])
+
+
+def _check_change(authorization: str | None) -> None:
+    """Allow a change to a control or raise Denial. A service may when the machine
+    owner granted it iris:admin; a grant from anyone else does not count. Anyone
+    else is held to the admin rule: the machine owner's own token, or no token at
+    all on a permissive machine."""
+    caller = gate.identify(authorization)
+    if caller is None or caller.actor is None:
+        gate.check("admin", authorization)
+        return
+    auth.require_scope(caller, ADMIN_SCOPE)
+    try:
+        owner = gate.keys().owner()
+    except auth.AuthError as e:
+        raise auth.Denial.forbidden(f"the machine owner cannot be read: {e}") from e
+    if owner is None or not owner.matches(caller):
+        raise auth.Denial.forbidden(
+            f"{ADMIN_SCOPE} counts only in a grant from the machine owner; this grant "
+            f"is from {caller.subject}")
 
 
 def _denied(denial: auth.Denial) -> JSONResponse:
@@ -122,11 +166,16 @@ async def _authorize(request: Request, call_next):
     """The gate, outermost: a refused request reaches no handler and is not counted
     as work in last2h."""
     kind = route_class(request.method, request.url.path)
-    if kind != "open":
-        try:
-            gate.check(kind, request.headers.get("authorization"), SCOPE)
-        except auth.Denial as denial:
-            return _denied(denial)
+    authorization = request.headers.get("authorization")
+    try:
+        if kind == "change":
+            _check_change(authorization)
+        elif kind == "read":
+            _check_read(authorization)
+        elif kind != "open":
+            gate.check(kind, authorization, SCOPE)
+    except auth.Denial as denial:
+        return _denied(denial)
     return await call_next(request)
 
 
@@ -210,8 +259,22 @@ _STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 _NOT_READY = {"sam3": False, "vl": False, "embed": False, "text": False}
 
 
+def _irisd_load_at_boot() -> bool | None:
+    """local_models_load_at_boot as the running irisd reports it: the value it started
+    with. None when it has not answered yet."""
+    running = (telemetry.sidecars().get("irisd") or {}).get("local_models_load_at_boot")
+    if running is None:
+        running = _last_mlx.get("local_models_load_at_boot")
+    return None if running is None else running is not False
+
+
 def _load_at_boot() -> bool:
-    """The config value local_models_load_at_boot. False: irisd holds nothing on purpose."""
+    """local_models_load_at_boot as irisd runs with it, or the config value before
+    irisd has answered. False: irisd holds nothing on purpose. A control may have set
+    a different value for irisd's next start; GET /iris/controls shows that."""
+    running = _irisd_load_at_boot()
+    if running is not None:
+        return running
     return config.get("local_models_load_at_boot", default=True) is not False
 
 
@@ -1475,6 +1538,38 @@ def _status_lines(h: dict, pid: int | None) -> list[str]:
     return lines
 
 
+# ── controls: what a person can switch (see controls.py for an entry) ────────────
+
+@app.get("/iris/controls", tags=["controls"],
+         summary="Everything a person can switch in Iris, and how each stands")
+def list_controls(request: Request) -> dict:
+    """Each entry says whether this caller may change it."""
+    try:
+        _check_change(request.headers.get("authorization"))
+        can, reason = True, None
+    except auth.Denial as denial:
+        can, reason = False, denial.reason
+    return {"service": "iris", "controls": controls.entries(can, reason, _irisd_load_at_boot())}
+
+
+@app.post("/iris/controls/{control_id}", tags=["controls"],
+          summary="Change one control, or put it back to what the config files say")
+async def change_control(control_id: str, request: Request) -> JSONResponse:
+    """Body {"value": ..., "version": "..."} or {"reset": true}. Answers the updated
+    entry: 200, or 202 while the change is not in effect yet. A refusal is
+    {"error", "detail"}; a version that is no longer current is 409."""
+    import json
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        body = None
+    try:
+        entry = controls.change(control_id, body, _irisd_load_at_boot())
+    except controls.Refused as refused:
+        return JSONResponse(status_code=refused.status, content=refused.body())
+    return JSONResponse(status_code=202 if entry["state"] == "changing" else 200, content=entry)
+
+
 # One handler, seven methods. A multi-method api_route gives every method the same
 # operation id, and OpenAPI requires them to be unique. Registering per method is
 # the only way FastAPI lets each one carry its own id. Still registered LAST, so every
@@ -1489,15 +1584,99 @@ _USAGE = """usage: iris daemon run                         run the door in this 
        iris daemon stop [--door-only]          stop the door, the sidecars, irisd and a managed Arke
        iris daemon restart [--door-only]       stop, then start detached
        iris daemon status [--json]             what is up; --json prints GET /iris/health
+       iris controls [--json]                  what can be switched, and how each stands
+       iris set <id> <value>                   change one control (on/off for a toggle)
+       iris set <id> --default                 put it back to what the config files say
 
 `iris start|stop|restart|status` are the same as `iris daemon ...`.
 --door-only stops or restarts the door alone and leaves the models and Arke running.
-The models alone: irisd start | stop | restart | status."""
+The models alone: irisd start | stop | restart | status.
+`controls` and `set` talk to the running door. On an enforced machine they send the
+token in --token or $SUBTEXTURE_TOKEN; `set` needs the machine owner's."""
+
+
+def _call(method: str, route: str, body: dict | None, token: str | None) -> tuple[int, object]:
+    """One request to the running door: (status, decoded JSON body). Status 0 when
+    nothing answers."""
+    import json
+    import os
+    token = token or os.environ.get("SUBTEXTURE_TOKEN") or None
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    try:
+        r = httpx.request(method, f"http://127.0.0.1:{_door_port()}{route}", json=body,
+                          headers=headers, timeout=30)
+    except httpx.HTTPError:
+        return 0, None
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, None
+
+
+def _control_line(e: dict) -> str:
+    def shown(v) -> str:
+        return "on" if v is True else "off" if v is False else str(v or "none")
+    value = shown(e["value"]) + (f" -> {shown(e['target'])}" if e["state"] == "changing" else "")
+    line = f"{e['id']:<28} {value:<16} {e['state']:<12} {e['detail']}"
+    if e.get("options"):
+        names = [str(o["value"]) + (" (unavailable)" if o.get("disabled") else "")
+                 for o in e["options"]]
+        line += f"\n{'':<28} choices: {', '.join(names)}"
+    if not e["canChange"]:
+        line += f"\n{'':<28} you cannot change this: {e['cannotChangeReason']}"
+    return line
+
+
+def _controls(as_json: bool, token: str | None) -> int:
+    """`iris controls`: print the running door's controls. Exit 0, 3 when the door
+    is not running, 1 when the list was refused."""
+    import json
+    status, doc = _call("GET", "/iris/controls", None, token)
+    if status != 200 or not isinstance(doc, dict):
+        print("iris: not running" if status == 0
+              else f"iris: the controls list was refused ({status}): {doc}", file=sys.stderr)
+        return 3 if status == 0 else 1
+    if as_json:
+        print(json.dumps(doc))
+    else:
+        print(f"{'control':<28} {'value':<16} {'state':<12} detail")
+        for e in doc["controls"]:
+            print(_control_line(e))
+    return 0
+
+
+def _set_control(control_id: str, value: str | None, reset: bool, token: str | None) -> int:
+    """`iris set`: change one control on the running door and print how it stands."""
+    typed = {"on": True, "true": True, "off": False, "false": False}.get((value or "").lower(), value)
+    status, doc = _call("POST", "/iris/controls/" + control_id,
+                        {"reset": True} if reset else {"value": typed}, token)
+    if status == 0:
+        print("iris: not running", file=sys.stderr)
+        return 3
+    if status not in (200, 202) or not isinstance(doc, dict):
+        why = (doc.get("detail") or doc.get("error")) if isinstance(doc, dict) else doc
+        print(f"iris: not changed ({status}): {why}", file=sys.stderr)
+        return 1
+    print(_control_line(doc))
+    return 0
 
 
 def main() -> None:
     """The `iris` command: the lifecycle of the whole rig (see _USAGE)."""
     args = sys.argv[1:]
+    if args[:1] in (["controls"], ["set"]):
+        token = None
+        if "--token" in args[:-1]:
+            i = args.index("--token")
+            token, args = args[i + 1], args[:i] + args[i + 2:]
+        flags = {a for a in args[1:] if a.startswith("--")}
+        rest = [a for a in args[1:] if not a.startswith("--")]
+        if args[0] == "controls" and not rest and flags <= {"--json"}:
+            raise SystemExit(_controls("--json" in flags, token))
+        if args[0] == "set" and flags <= {"--default"} and len(rest) == (1 if flags else 2):
+            raise SystemExit(_set_control(rest[0], None if flags else rest[1], bool(flags), token))
+        print(_USAGE, file=sys.stderr)
+        raise SystemExit(2)
     door_only = "--door-only" in args
     as_json = "--json" in args
     args = [a for a in args if a not in ("--door-only", "--json")]
