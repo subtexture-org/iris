@@ -323,7 +323,7 @@ Save it as `~/.config/subtexture/iris/config.toml` and put the key in
 `render.url = ""` does not disable `/render`; see the note above.
 
 What you get with it: `GET /iris/health` with `ok: true` and `configuredCapabilities`
-of `["vlm"]`, and `POST /percept/vlm`, which forwards your chat-completions request to
+of `["percept/vlm"]`, and `POST /percept/vlm`, which forwards your chat-completions request to
 the hosted API and returns its answer. Nothing else is available:
 
 | Route | Answer |

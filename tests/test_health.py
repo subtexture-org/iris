@@ -135,7 +135,9 @@ def test_iris_health_keeps_its_fields_and_adds_the_stack_ones(monkeypatch):
     assert body["version"] == iris.__version__
     assert body["authMode"] == "permissive"
     assert body["startedAt"].endswith("Z") and "T" in body["startedAt"]
-    assert body["configuredCapabilities"] == ["segment", "embed", "pose", "render"]   # the shipped default
+    assert body["configuredCapabilities"] == [                 # the shipped default
+        "see", "see_embed", "vl", "embed", "segment", "generate_text", "compose",
+        "percept/segment", "percept/embed", "percept/pose", "render", "upscale"]
     ula = body["upstreamLastAnswer"]
     assert set(ula) == {"irisd", "gliner", "face"}             # enabled ones only
     assert ula["gliner"]["ok"] is True and ula["gliner"]["status"] == "up"
@@ -165,7 +167,7 @@ def test_capabilities_follow_config(monkeypatch):
     over = {("local_models_load_at_boot",): False, ("render", "url"): "",
             ("phala",): {"enabled": True}, ("gliner",): {"enabled": True, "url": "http://127.0.0.1:7505"}}
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
-    assert door._configured_capabilities() == ["vlm", "gliner"]
+    assert door._configured_capabilities() == ["percept/vlm", "gliner2-decide", "gliner2-extract"]
     over[("phala",)] = {"enabled": False}
     over[("gliner",)] = {"enabled": False}
     assert door._configured_capabilities() == []               # nothing configured: an empty list
@@ -173,7 +175,8 @@ def test_capabilities_follow_config(monkeypatch):
     from iris import percept
     monkeypatch.setattr(percept, "_nodes", {"percept-1": {"url": "http://10.64.0.1:8000", "online": True,
                                                          "ready": True, "error": None}})
-    assert door._configured_capabilities() == ["segment", "embed", "pose", "depth"]
+    assert door._configured_capabilities() == [
+        "percept/segment", "percept/embed", "percept/pose", "percept/depth"]
 
 
 @pytest.mark.parametrize("status, body, expect", [
@@ -281,7 +284,7 @@ def test_the_example_config_is_the_minimal_remote_only_setup(monkeypatch):
         from iris import phala
         assert phala._api_key(phala.spec()) == "k"
         from iris import door
-        assert door._configured_capabilities() == ["vlm"]
+        assert door._configured_capabilities() == ["percept/vlm"]
         assert door._load_at_boot() is False
         assert door._down(True, NONE, {}) == []                # irisd up, models off: ok
     finally:
@@ -340,3 +343,16 @@ def test_a_helper_that_names_its_model_has_it_in_its_entry(monkeypatch):
     _, out = telemetry._probe("dino", {"enabled": True, "url": "http://127.0.0.1:1", "path": "/healthz"})
     assert (out["model"], out["provider"], out["backend"]) == ("example-vit", "box", "onnx-cpu")
     assert "ready" not in out and "tier" not in out and "role" not in out
+
+
+def test_every_capability_name_is_a_kind_a_route_is_counted_under():
+    """A name in configuredCapabilities is what last2h.byKind calls the same work."""
+    from iris import door, telemetry
+    paths = {r.path for r in door.app.routes if hasattr(r, "path")}
+    kinds = {telemetry.kind_of(p) for p in paths}
+    named = set(door._IRISD_KINDS) | {k for ks in door._SIDECAR_KINDS.values() for k in ks} | {
+        "percept/segment", "percept/embed", "percept/pose", "percept/depth", "percept/vlm",
+        "percept/face", "percept/dino", "render", "upscale"}
+    irisd_only = set(door._IRISD_KINDS)        # relayed by the catch-all route, not declared here
+    assert named - irisd_only <= kinds, named - irisd_only - kinds
+    assert telemetry.kind_of("/gen/anything/pick") == "gen/anything"
