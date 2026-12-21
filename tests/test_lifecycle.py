@@ -287,3 +287,20 @@ percept: {{enabled: false}}
     assert not proc.alive(pid)
     assert proc.read_pid("iris") is None
     assert door._iris_health() is None
+
+
+def test_irisd_binds_loopback_whatever_server_host_is(monkeypatch, tmp_path):
+    import sys
+    import uvicorn
+    from iris import config, server
+    seen = {}
+    real = config.get
+    monkeypatch.setattr(config, "get",
+                        lambda *k, **kw: "0.0.0.0" if k == ("server", "host") else real(*k, **kw))
+    monkeypatch.setattr(server, "_listener_pid", lambda port: None)
+    monkeypatch.setattr(server, "_log_path", lambda: str(tmp_path / "irisd.log"))
+    monkeypatch.setattr(sys, "stdout", sys.stdout)       # _serve tees both; put them back after
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    server._serve()
+    assert seen["host"] == "127.0.0.1"

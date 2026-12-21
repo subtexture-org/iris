@@ -146,7 +146,7 @@ All keys, as in `iris.default.yml`. Dotted names are tables in the file.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host` | `127.0.0.1` | Bind address of the door and also of `irisd`, which checks no credentials. Leave it on loopback unless you accept that anything that can reach the machine can call `irisd` directly. |
+| `host` | `127.0.0.1` | Bind address of the door. `irisd` checks no credentials and always binds `127.0.0.1`, whatever this is. |
 | `port` | `7406` | The door's port. When Iris's own config does not set it, `[ports] iris` in the stack-wide `~/.config/subtexture/config.toml` is used if present. |
 | `log_file` | empty | Empty means `<state>/logs/iris.log`. |
 | `log_max_mb` | `50` | Size cap for every log (door, `irisd`, sidecars). |
