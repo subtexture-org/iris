@@ -144,3 +144,20 @@ def test_upstream_down_is_still_the_503_bounce(monkeypatch, tmp_path):
         r = TestClient(door.app).post("/render", json={"prompt": "a rock"})
     assert r.status_code == 503 and r.headers["retry-after"] == "10"
     assert r.json()["reason"] == "backend_down" and r.json()["scope"] == "fleet"
+
+
+def test_with_no_render_url_the_render_routes_say_unconfigured(monkeypatch):
+    """An empty render.url is refused by name, not sent to a default address."""
+    from fastapi.testclient import TestClient
+
+    from iris import config, door
+    real = config.get
+    monkeypatch.setattr(config, "get", lambda *k, default=None:
+                        "" if k == ("render", "url") else real(*k, default=default))
+    c = TestClient(door.app)
+    for method, path in (("POST", "/render"), ("POST", "/upscale"),
+                         ("GET", "/neoforge/sdapi/v1/sd-models")):
+        r = c.request(method, path)
+        assert r.status_code == 503, path
+        assert r.json()["error"] == "capability_unconfigured" and "render.url" in r.json()["hint"]
+    assert "render" not in door._configured_capabilities()
