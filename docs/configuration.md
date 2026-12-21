@@ -16,7 +16,12 @@ key. The first override file that exists, in this order, is merged onto it:
 5. `~/.config/iris/config.toml`
 6. `~/.config/iris/iris.yml`
 
-Only that one file is used; later ones are ignored. A value set with a control
+Only that one file is used; later ones are ignored. `iris config show` prints every value
+in effect and marks the ones that do not come from the packaged defaults with what set
+them (`own file`, `stack file` or `control`). `iris config check` reports a key the
+defaults do not list, a value of the wrong kind, an enabled relay with no address and a
+service in use with no credential; it exits 1 when any of those is an error. Both read
+files only and work while Iris is stopped. A value set with a control
 (`iris set`, or `POST /iris/controls/{id}`) is kept in `<state>/iris/controls.json`
 and is layered over the file; `iris set <id> --default` removes it. Only
 `local_models_load_at_boot` can be set that way. The merge is key by key through

@@ -66,6 +66,8 @@ uv run iris daemon status [--json]
 uv run iris controls [--json]           # what can be switched, and how each stands
 uv run iris set <id> <value>            # change one control; on or off for a toggle
 uv run iris set <id> --default          # put it back to what the config files say
+uv run iris config show [--json]        # the config in effect and which file set what
+uv run iris config check [--json]       # problems in the config; exit 1 on an error
 uv run iris set models.restart on       # restart the model process
 ```
 
@@ -79,9 +81,8 @@ machine owner's token. `set` exits 0 when the
 change was taken, 1 when it was refused, and 3 when the door is not running.
 
 `iris start`, `iris stop`, `iris restart` and `iris status` are the same commands
-without `daemon`; `iris start` detaches exactly as `iris daemon start` does. Arke's own
-`arke start`, by contrast, runs in the foreground. The examples here use the `daemon`
-verbs. After `uv sync` the `iris` and `irisd` scripts are also in
+without `daemon`; `iris start` detaches exactly as `iris daemon start` does, and so does
+Arke's `arke start`. The examples here use the `daemon` verbs. After `uv sync` the `iris` and `irisd` scripts are also in
 `.venv/bin/`.
 
 - **`start`** runs the door detached and waits up to `server.start_timeout_s` (90 s)
