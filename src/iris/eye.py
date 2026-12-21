@@ -1755,7 +1755,14 @@ class Eye:
             if img is None:
                 print(f"iris.see_pose: cv2 could not read {image_path}", file=sys.stderr)
                 raise UnseeableError("the file does not decode as an image")
-            keypoints, scores = model(img)          # (N,133,2) xy, (N,133) conf
+            # The detector runs here, not inside the library's own call: with no person
+            # found, that call estimates a pose over the whole frame and returns one
+            # made-up skeleton. No box means nobody, and nobody is an empty result.
+            boxes = model.det_model(img)
+            if len(boxes):
+                keypoints, scores = model.pose_model(img, bboxes=boxes)   # (N,133,2), (N,133)
+            else:
+                keypoints, scores = np.zeros((0, 133, 2)), np.zeros((0, 133))
         except UnseeableError:
             raise
         except Exception as e:

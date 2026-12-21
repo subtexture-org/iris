@@ -448,7 +448,14 @@ def _pose(model, path: Path, with_keypoints: bool) -> dict:
     if img is None:
         raise _unreadable("pose", ValueError("cv2.imread returned nothing"))
     try:
-        keypoints, scores = model(img)
+        # The detector runs here, not inside the library's own call: with no person
+        # found, that call estimates a pose over the whole frame and returns one
+        # made-up skeleton. No box means nobody, and nobody is an empty result.
+        boxes = model.det_model(img)
+        if len(boxes):
+            keypoints, scores = model.pose_model(img, bboxes=boxes)   # (N,133,2), (N,133)
+        else:
+            keypoints, scores = np.zeros((0, 133, 2)), np.zeros((0, 133))
     except Exception as e:                                     # noqa: BLE001
         raise _failed("pose", e)
     result: dict = {}
