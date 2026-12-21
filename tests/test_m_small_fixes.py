@@ -271,6 +271,8 @@ def test_the_pose_function_raises_for_a_missing_or_undecodable_image(tmp_path):
 def test_pose_with_no_person_detected_returns_nobody(tmp_path):
     """No detected box is an empty result; the pose model is not run on the whole frame."""
     from iris import Eye
+    pytest.importorskip("cv2")                 # the pose extra; not in the base install
+    pytest.importorskip("rtmlib")
 
     class _Rtmw:
         def __init__(self, boxes):
