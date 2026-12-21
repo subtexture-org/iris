@@ -59,7 +59,8 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Reques
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__, config
-from .eye import (SAM3_DEFAULT_REPO, Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
+from .eye import (SAM3_DEFAULT_REPO, Eye, CapabilityUnconfiguredError, ModelsOffError,
+                  PoseFailedError, SeePassError, UnseeableError,
                   RenderUnavailableError, TextRequestRejectedError,
                   TextServerUnavailableError)
 
@@ -115,6 +116,19 @@ async def _render_unavailable_handler(request: Request, exc: RenderUnavailableEr
         content=body,
         headers={"Retry-After": "10"},
     )
+
+
+@app.exception_handler(UnseeableError)
+async def _unseeable_handler(request: Request, exc: UnseeableError):
+    """The image cannot be used → 422. Final for that image."""
+    return JSONResponse(status_code=422, content={"error": "unseeable_image", "detail": str(exc)})
+
+
+@app.exception_handler(PoseFailedError)
+async def _pose_failed_handler(request: Request, exc: PoseFailedError):
+    """The pose model failed on a good image → 503; a caller may ask again."""
+    return JSONResponse(status_code=503, headers={"Retry-After": "5"},
+                        content={"unavailable": "pose_model", "detail": str(exc)})
 
 
 @app.exception_handler(SeePassError)
@@ -524,7 +538,15 @@ async def see(image: Optional[UploadFile] = File(None),
     model that boot already loaded. Both answer 503 with local_models_load_at_boot false."""
     async with _TempImage(image, image_path) as p:
         fn = eye().see_resident if resident else eye().see
-        return fn(p, max_tokens=max_tokens)
+        seen = fn(p, max_tokens=max_tokens)
+        if not seen:
+            # {} from the eye: not an image, or the model's output collapsed. Final for
+            # this image, and never a 200 that could be read as an empty caption.
+            return JSONResponse(status_code=422, content={
+                "error": "unseeable_image",
+                "detail": "no caption: the file is not an image the model can read, or "
+                          "its output collapsed"})
+        return seen
 
 
 @app.post("/aes")
@@ -671,10 +693,10 @@ async def see_pose(image: Optional[UploadFile] = File(None),
                    image_path: Optional[str] = Form(None),
                    with_keypoints: bool = Form(True)):
     """image → skeleton PNG (b64) + COCO-WholeBody-133 keypoints. Runs RTMW
-    (rtmlib/onnxruntime) in-process, on this machine."""
+    (rtmlib/onnxruntime) in-process, on this machine. Nobody in the image is 200 with
+    `keypoints: []`; an unreadable image is 422 and a model failure 503."""
     async with _TempImage(image, image_path) as p:
-        out = eye().see_pose(str(p), with_keypoints=with_keypoints)
-        return out | _provenance("pose") if out else out
+        return eye().see_pose(str(p), with_keypoints=with_keypoints) | _provenance("pose")
 
 
 @app.post("/generate_text")
