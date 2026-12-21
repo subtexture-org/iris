@@ -641,6 +641,8 @@ _IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image,
 # percept is enabled, so one that comes up is used without anything being set. With no
 # node to take it, segment, embed and pose run on irisd's own models on this machine;
 # there is no local depth model, so depth answers 503 backend_down until a node is up.
+# `percept.prefer.<name>: local` turns the order round for one of those three: this
+# machine first, a node when it cannot. It is an order, never a way to stop looking.
 # The two are different builds of each model (precision, runtime, embed instruction),
 # so their vectors are close but not the same. Every answer is stamped with
 # model/precision/provider so a caller can keep them apart.
@@ -660,11 +662,21 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
                              "percept is disabled in iris.yml (percept.enabled)")
     body = await request.body()
     ctype = request.headers.get("content-type", "application/octet-stream")
+    local = gaze in _LOCAL_PERCEPT and _load_at_boot()
+    tried_local = None
+    if local and percept.prefer(gaze)[0] == "local":
+        # This machine first. A 503 from it (the model process down or busy) is not an
+        # answer about the image, so a node gets the call; anything else is returned.
+        tried_local = await _forward(_LOCAL_PERCEPT[gaze], request)
+        if tried_local.status_code != 503:
+            return tried_local
     out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is not None:
         status, content, out_ctype = out
         return Response(content=content, status_code=status, media_type=out_ctype)
-    if gaze in _LOCAL_PERCEPT and _load_at_boot():
+    if tried_local is not None:
+        return tried_local
+    if local:
         return await _forward(_LOCAL_PERCEPT[gaze], request)
     # Never `busy`: a busy node queues the gaze, so the only 503 here is no node ready,
     # or every ready node failing the call, with no model for it on this machine.

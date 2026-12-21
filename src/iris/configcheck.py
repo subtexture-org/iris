@@ -62,10 +62,14 @@ def show() -> dict:
         set_by["render.url"] = "stack file"
     for key in controls:
         set_by[key] = "control"
+    values = _flat(config.effective())
+    for key in config.LIVE_CONTROL_KEYS:
+        if key in controls:
+            values[key] = controls[key]["value"]
     return {"files": {"default": str(config.default_path()), "own": own_path,
                       "stack": str(paths.global_config_file()) if stack else None,
                       "controls": str(config._controls_file()) if controls else None},
-            "values": _flat(config.effective()), "setBy": dict(sorted(set_by.items()))}
+            "values": values, "setBy": dict(sorted(set_by.items()))}
 
 
 def _kind(v) -> str:

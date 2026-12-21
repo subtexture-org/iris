@@ -300,3 +300,60 @@ def test_healer_reallocates_a_relayed_or_failing_node_but_not_when_all_look_bad(
     assert run(lambda i: {a: sick, b: sick}) is None             # every node at once
     assert run(lambda i: {a: ok, b: sick if i % 2 else ok}) is None   # 50% is the link, not the node
     assert salad_heal.Healer("t").observe(None, {b: sick}) is None    # no salad block: off
+
+
+def _two_sides(monkeypatch, local_status):
+    """A stand-in for irisd answering `local_status`, and a node that always answers."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from iris import door, percept
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            payload = b'{"from": "irisd"}'
+            self.send_response(local_status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(door, "_mlx_base", lambda: f"http://127.0.0.1:{srv.server_address[1]}")
+    monkeypatch.setattr(door, "_load_at_boot", lambda: True)
+    monkeypatch.setattr(percept, "forward",
+                        lambda *a: (200, b'{"from": "node"}', "application/json"))
+    return srv
+
+
+def test_a_capability_goes_to_the_side_it_prefers_and_depth_always_to_a_node(monkeypatch):
+    from fastapi.testclient import TestClient
+    from iris import config, door
+    srv = _two_sides(monkeypatch, 200)
+    try:
+        c = TestClient(door.app)
+        post = lambda g: c.post(f"/percept/{g}", files={"image": ("a.png", b"PNG")}).json()  # noqa: E731
+        assert post("embed") == {"from": "node"}
+        config.set_control_value("percept.prefer.embed", "local")
+        assert post("embed") == {"from": "irisd"} and post("pose") == {"from": "node"}
+        assert post("depth") == {"from": "node"}
+    finally:
+        config.set_control_value("percept.prefer.embed", None)
+        srv.shutdown()
+
+
+def test_preferring_this_machine_still_uses_a_node_when_this_machine_cannot(monkeypatch):
+    from fastapi.testclient import TestClient
+    from iris import config, door
+    srv = _two_sides(monkeypatch, 503)
+    try:
+        config.set_control_value("percept.prefer.pose", "local")
+        r = TestClient(door.app).post("/percept/pose", files={"image": ("a.png", b"PNG")})
+        assert r.status_code == 200 and r.json() == {"from": "node"}
+    finally:
+        config.set_control_value("percept.prefer.pose", None)
+        srv.shutdown()

@@ -220,6 +220,22 @@ def online_urls() -> list[str]:
         return [p["url"] for p in _nodes.values() if p["online"] and not p["ready"]]
 
 
+PREFER = ("nodes", "local")
+
+
+def prefer(gaze: str) -> tuple[str, str, str | None]:
+    """(side, source, changedAt): which side takes `gaze` first. The side is "nodes"
+    or "local"; the source is "control", "own file" or "default"."""
+    from . import config
+    by_control = config.control_values().get(f"percept.prefer.{gaze}")
+    if by_control is not None and by_control["value"] in PREFER:
+        return by_control["value"], "control", by_control.get("changedAt")
+    value = config.get("percept", "prefer", gaze)
+    _, own = config.own_file()
+    mine = ((own.get("percept") or {}).get("prefer") or {}) if isinstance(own, dict) else {}
+    return (value if value in PREFER else "nodes"), ("own file" if gaze in mine else "default"), None
+
+
 def snapshot() -> dict:
     """For /health: what percept believes right now, without a refresh."""
     with _guard:
