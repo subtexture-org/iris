@@ -97,6 +97,7 @@ Iris's controls:
 | --- | --- | --- |
 | `local_models_load_at_boot` | toggle | Whether `irisd` loads this machine's models when it starts. The same setting as the config key. Needs a restart of `irisd`. |
 | `models.restart` | action | Restarts `irisd`, the same as `irisd restart`. Send `{}`. It answers `202`; the entry is `changing` with the step in `detail` until `irisd` is back with its models, then `ready`, or `failed` if it is not back in ten minutes. `unavailable` when `mlx.managed` is false. |
+| `capability.segment.prefer`, `capability.embed.prefer`, `capability.pose.prefer` | select | Which side takes that capability first when both can: `nodes` (a perception node, the default) or `local` (this machine's model). A preference only: the other side takes the call when the preferred one cannot, and nodes are looked for whatever is chosen. It takes effect at once. `detail` says which side is taking the capability now. |
 
 A control with `needsRestart` records the new value and leaves the running process
 alone. Until the restart the entry is `changing`: `value` is what the process runs

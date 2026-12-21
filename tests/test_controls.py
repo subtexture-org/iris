@@ -305,3 +305,43 @@ def test_a_stopped_model_process_shows_failed_and_restart_starts_it(rig):
     e = _restart_entry(rig.client)
     assert e["state"] == "failed" and "restart starts it" in e["detail"]
     assert rig.client.post("/iris/controls/models.restart", json={}).status_code == 202
+
+
+# ── capability.<name>.prefer ─────────────────────────────────────────────────────
+
+def _prefer_entry(gaze, irisd=None, ready=()):
+    from iris import controls, percept
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(percept, "snapshot", lambda: {"ready": list(ready)})
+        view = {"up": True, "load_at_boot": True} if irisd is None else irisd
+        return {e["id"]: e for e in controls.entries(True, None, view | {
+            "managed": True, "ready": {}, "restart": None, "begin_restart": lambda: None,
+        })}[f"capability.{gaze}.prefer"]
+
+
+def test_each_capability_with_two_sides_has_a_preference_that_defaults_to_nodes():
+    for gaze in ("segment", "embed", "pose"):
+        e = _prefer_entry(gaze, ready=["node-a"])
+        assert (e["kind"], e["value"], e["source"]) == ("select", "nodes", "default")
+        assert [o["value"] for o in e["options"]] == ["nodes", "local"]
+        assert e["capability"] == f"percept/{gaze}" and e["detail"] == f"a node is taking {gaze}"
+
+
+def test_the_detail_says_which_side_is_taking_it_now():
+    assert _prefer_entry("pose")["detail"] == "a node cannot take pose now, so this machine is"
+    down = _prefer_entry("pose", irisd={"up": False, "load_at_boot": True})
+    assert down["state"] == "failed" and "nothing can take pose" in down["detail"]
+
+
+def test_choosing_local_takes_effect_at_once_and_reset_undoes_it():
+    from iris import controls, percept
+    view = lambda: {"up": True, "load_at_boot": True, "managed": True, "ready": {},   # noqa: E731
+                    "restart": None, "begin_restart": lambda: None}
+    e = controls.change("capability.embed.prefer", {"value": "local"}, view)
+    assert (e["value"], e["source"]) == ("local", "control") and e["changedAt"]
+    assert percept.prefer("embed")[0] == "local" and percept.prefer("pose")[0] == "nodes"
+    e = controls.change("capability.embed.prefer", {"reset": True}, view)
+    assert (e["value"], e["source"]) == ("nodes", "default")
+    with pytest.raises(controls.Refused) as r:
+        controls.change("capability.embed.prefer", {"value": "off"}, view)
+    assert (r.value.status, r.value.error) == (422, "unknown_option")

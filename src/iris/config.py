@@ -103,6 +103,9 @@ def _load() -> dict:
 # and that value is layered over the config files when a process starts. Only the
 # keys named here are read from that file, so it cannot set anything else.
 CONTROL_KEYS = ("local_models_load_at_boot",)
+# Controls whose value is read each time it is needed, so a change takes effect at
+# once. They are kept in the same file and are not layered into the loaded config.
+LIVE_CONTROL_KEYS = ("percept.prefer.segment", "percept.prefer.embed", "percept.prefer.pose")
 
 
 def _controls_file() -> Path:
@@ -120,7 +123,7 @@ def control_values() -> dict:
     if not isinstance(doc, dict):
         return {}
     return {k: v for k, v in doc.items()
-            if k in CONTROL_KEYS and isinstance(v, dict) and "value" in v}
+            if k in CONTROL_KEYS + LIVE_CONTROL_KEYS and isinstance(v, dict) and "value" in v}
 
 
 def set_control_value(key: str, value) -> None:
@@ -128,7 +131,7 @@ def set_control_value(key: str, value) -> None:
     removes it, so the config files decide again."""
     import json
     import time
-    if key not in CONTROL_KEYS:
+    if key not in CONTROL_KEYS + LIVE_CONTROL_KEYS:
         raise KeyError(key)
     doc = control_values()
     if value is None:
@@ -148,7 +151,8 @@ def _apply_controls(cfg: dict, over: dict) -> dict:
     cfg["__files__"] = {k: (cfg.get(k), "own file" if k in over else "default")
                         for k in CONTROL_KEYS}
     for key, entry in control_values().items():
-        cfg[key] = entry["value"]
+        if key in CONTROL_KEYS:
+            cfg[key] = entry["value"]
     return cfg
 
 

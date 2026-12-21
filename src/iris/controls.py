@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from . import config
+from . import config, percept
 
 
 class Refused(Exception):
@@ -159,8 +159,57 @@ def _do_models_restart(body: dict, irisd: dict) -> None:
     irisd["begin_restart"]()
 
 
+# ── capability.<name>.prefer ─────────────────────────────────────────────────────
+
+_PREFER_LABELS = {"nodes": "A perception node first", "local": "This machine first"}
+_GAZES = ("segment", "embed", "pose")
+
+
+def _capability_prefer(gaze: str, irisd: dict) -> dict:
+    """Which side takes one capability first. A preference: the other side takes the
+    call when the preferred one cannot, and nodes are looked for whatever is chosen."""
+    value, source, changed_at = percept.prefer(gaze)
+    nodes = percept.snapshot().get("ready") or []
+    here = bool(irisd.get("load_at_boot")) and bool(irisd.get("up"))
+    first, second = (here, bool(nodes)) if value == "local" else (bool(nodes), here)
+    sides = ("this machine", "a node") if value == "local" else ("a node", "this machine")
+    if first:
+        detail = f"{sides[0]} is taking {gaze}"
+    elif second:
+        detail = f"{sides[0]} cannot take {gaze} now, so {sides[1]} is"
+    else:
+        detail = f"nothing can take {gaze} now: no node is up and this machine's model is not loaded"
+    return _entry(
+        id=f"capability.{gaze}.prefer", capability=f"percept/{gaze}", group="capabilities",
+        order=30 + _GAZES.index(gaze), label=f"{gaze}: which side first",
+        help="Which side takes this capability first when both can: a perception node or "
+             "this machine's own model. The other side takes the call when the preferred "
+             "one cannot. Nodes are looked for whatever is chosen.",
+        kind="select", value=value,
+        options=[{"value": v, "label": _PREFER_LABELS[v]} for v in percept.PREFER],
+        state="ready" if first or second else "failed", detail=detail,
+        source=source, changedAt=changed_at,
+        version=_version("prefer", gaze, value, source, changed_at))
+
+
+def _set_capability_prefer(gaze: str, body: dict) -> None:
+    key = f"percept.prefer.{gaze}"
+    if body.get("reset") is True:
+        config.set_control_value(key, None)
+        return
+    value = body.get("value")
+    if value not in percept.PREFER:
+        raise Refused(422, "unknown_option" if isinstance(value, str) else "bad_value",
+                      f'send {{"value": "nodes"}}, {{"value": "local"}} or {{"reset": true}}')
+    config.set_control_value(key, value)
+
+
 _CONTROLS = {_KEY: (_load_at_boot, lambda body, irisd: _set_load_at_boot(body)),
              "models.restart": (_models_restart, _do_models_restart)}
+for _gaze in _GAZES:
+    _CONTROLS[f"capability.{_gaze}.prefer"] = (
+        lambda irisd, g=_gaze: _capability_prefer(g, irisd),
+        lambda body, irisd, g=_gaze: _set_capability_prefer(g, body))
 
 
 # ── the list and a change ────────────────────────────────────────────────────────

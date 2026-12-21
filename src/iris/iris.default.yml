@@ -188,6 +188,14 @@ percept:
   api_auth_file: "percept-api-auth"
   timeout_s: 120                              # one gaze on one node
   refresh_s: 20                               # how stale the node roster may be
+  # Which side takes a capability first when both can: "nodes" or "local" (this
+  # machine's own model). A preference only: the other side takes the call when the
+  # preferred one cannot, and nodes are looked for whatever is chosen. The control
+  # capability.<name>.prefer changes one at run time without editing this file.
+  prefer:
+    segment: "nodes"
+    embed: "nodes"
+    pose: "nodes"
   # salad: {org: <salad-org>, project: <salad-project>, group: <container-group>, api_key_file: "salad-api-key"}
   #   set = Iris asks Salad for another machine when a node stays relayed or fails
   #   80% of its health checks for 15 min (salad_heal.py); unset = never. The key file

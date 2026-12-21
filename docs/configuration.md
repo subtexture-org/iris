@@ -23,8 +23,7 @@ defaults do not list, a value of the wrong kind, an enabled relay with no addres
 service in use with no credential; it exits 1 when any of those is an error. Both read
 files only and work while Iris is stopped. A value set with a control
 (`iris set`, or `POST /iris/controls/{id}`) is kept in `<state>/iris/controls.json`
-and is layered over the file; `iris set <id> --default` removes it. Only
-`local_models_load_at_boot` can be set that way. The merge is key by key through
+and is layered over the file; `iris set <id> --default` removes it. `local_models_load_at_boot` and the three `percept.prefer` keys can be set that way. The merge is key by key through
 nested tables, so an override states only the keys it changes. A list or a scalar in
 the override replaces the default. A file ending in `.toml` is read as TOML and
 anything else as YAML; the keys and nesting are the same. `config_source` in the
