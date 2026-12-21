@@ -178,3 +178,21 @@ def test_one_compose_model_is_held_at_a_time(fake_mlx_lm, tmp_path):
         assert out["compose_model"] == "acme/b"
         # another Eye does not see this one's model
         assert Eye(model="x", dummy_image=tmp_path / "d.png")._compose_model is None
+
+
+def test_health_names_the_sam3_model_that_is_loaded(monkeypatch):
+    """With no checkpoint configured, health names the default weights, the same
+    name the loader passes on."""
+    from iris import eye as eye_mod
+    from iris import server
+
+    class Stub:
+        model, embed_model, text_model, sam3_checkpoint = "vl", "embed", "text", None
+
+        def __getattr__(self, name):                  # nothing is loaded
+            return None
+    e = Stub()
+    monkeypatch.setattr(server, "eye", lambda: e)
+    assert server.health()["models"]["sam3"] == eye_mod.SAM3_DEFAULT_REPO == "mlx-community/sam3-image"
+    e.sam3_checkpoint = "example/sam3-8bit"
+    assert server.health()["models"]["sam3"] == "example/sam3-8bit"

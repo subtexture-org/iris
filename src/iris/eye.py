@@ -342,6 +342,10 @@ def _caption_fields(seen: str, model: str) -> dict:
     return {"caption": seen, keyed: seen}
 
 
+# The SAM3 weights loaded when config names none: the full-precision image model.
+SAM3_DEFAULT_REPO = "mlx-community/sam3-image"
+
+
 class Eye:
     """Iris's perception engine.
 
@@ -904,14 +908,10 @@ class Eye:
             # rides `hf_repo` — NOT `checkpoint_path`, which is a literal file PATH
             # (build_sam3_image_model does load_checkpoint(model, checkpoint_path) →
             # a repo id there fails "could not infer file format from extension").
-            # None → the builder's own default (mlx-community/sam3-image, full precision).
-            repo = getattr(self, "sam3_checkpoint", None)
-            print(f"  iris: loading SAM3 model ({repo or 'hub-default sam3-image'}) ...",
-                  file=sys.stderr)
-            if repo:
-                self._sam3 = build_sam3_image_model(hf_repo=repo)
-            else:
-                self._sam3 = build_sam3_image_model()
+            # None → SAM3_DEFAULT_REPO, named here so health can say what was loaded.
+            repo = getattr(self, "sam3_checkpoint", None) or SAM3_DEFAULT_REPO
+            print(f"  iris: loading SAM3 model ({repo}) ...", file=sys.stderr)
+            self._sam3 = build_sam3_image_model(hf_repo=repo)
         return self._sam3
 
     @staticmethod

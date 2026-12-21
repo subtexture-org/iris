@@ -59,7 +59,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body, Reques
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__, config
-from .eye import (Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
+from .eye import (SAM3_DEFAULT_REPO, Eye, CapabilityUnconfiguredError, ModelsOffError, SeePassError,
                   RenderUnavailableError, TextRequestRejectedError,
                   TextServerUnavailableError)
 
@@ -164,13 +164,13 @@ def eye() -> Eye:
         model = roster["model"] or "mlx-community/Qwen3.5-9B-MLX-8bit"
         embed_model = roster["embed_model"] or "mlx-community/Qwen3-VL-Embedding-2B-8bit"
         text_model = roster["text_model"] or "mlx-community/Qwen3.5-9B-MLX-8bit"
-        sam3_checkpoint = roster["sam3_checkpoint"]   # None → hub-default full SAM3
+        sam3_checkpoint = roster["sam3_checkpoint"]   # None → eye.SAM3_DEFAULT_REPO
         if roster.get("_unknown_tier"):
             print(f"  iris.boot: unknown tier {roster['_unknown_tier']!r} — falling "
                   f"back to `max`", file=sys.stderr)
         print(f"  iris.boot: tier={roster['tier']} ({roster.get('_note','')}) — "
               f"see/text={model.split('/')[-1]}, embed={embed_model.split('/')[-1]}, "
-              f"sam3={(sam3_checkpoint or 'hub-default').split('/')[-1]}", file=sys.stderr)
+              f"sam3={(sam3_checkpoint or SAM3_DEFAULT_REPO).split('/')[-1]}", file=sys.stderr)
         dummy = _ensure_dummy_image(Path(
             config.get("dummy_image") or "~/.config/iris/dummy.png"))
         # No `or <default>` here: it would turn a deliberate `reload_every: 0` (the
@@ -397,7 +397,7 @@ def health():
         "config_source": config.source(),
         "tier": config.get("tier") or "max",
         "models": {"vl": e.model, "embed": e.embed_model, "text": e.text_model,
-                   "sam3": e.sam3_checkpoint or "hub-default"},
+                   "sam3": e.sam3_checkpoint or SAM3_DEFAULT_REPO},
         "ready": {
             "sam3": e._sam3 is not None,         # segment — the slow cold-loader
             "vl": e._resident is not None,        # see / caption (resident VL)
