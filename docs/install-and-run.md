@@ -38,10 +38,28 @@ Optional extras, each added with `--extra <name>` (combine them in one command):
 | `pose` | `onnxruntime`, `rtmlib` | `/see_pose` and `/percept/pose` in local mode |
 | `aes` | `transformers`, `einops`, `timm` | `/aes` |
 | `gliner` | `gliner2` | `/gliner2-decide`, `/gliner2-extract` |
+| `siglip2` | `transformers`, `sentencepiece` | `/percept/siglip2` |
 
 ```bash
 uv sync --extra pose --extra gliner
 ```
+
+Two routes need a step that an extra cannot do:
+
+- `/percept/iqa` needs `pyiqa`, installed without its dependency list (which would
+  replace OpenCV):
+
+  ```bash
+  uv pip install --no-deps pyiqa==0.1.17 addict==2.4.0 facexlib==0.3.0 filterpy==2.0.0
+  ```
+
+- `/percept/embed-8b` needs an MLX copy of the model, made once from the official
+  weights (about 16 GB to download, about 9 GB kept), then named in `embed8b.weights`:
+
+  ```bash
+  python -m mlx_embeddings.convert --hf-path Qwen/Qwen3-VL-Embedding-8B \
+      --mlx-path ~/.cache/iris-models/Qwen3-VL-Embedding-8B-8bit -q --q-bits 8
+  ```
 
 The `segment` extra depends on `mlx-sam3`, which is not on PyPI. uv installs it from
 git, pinned to one commit of `github.com/subtexture-org/mlx_sam3` (`[tool.uv.sources]`
@@ -176,7 +194,7 @@ token in either auth mode.
 | `configuredCapabilities` | the kinds of work this config can serve once the processes behind it are up. Each name is the key `last2h.byKind` uses for the same work, for example `percept/embed`, `percept/face`, `gliner2-extract`, `render`, `see`; `gen` stands for every `gen/<kind>`. It is computed from config alone and does not say that the backend is reachable. `percept/depth` is listed while a remote percept node is known, and `percept/segment`, `percept/embed` and `percept/pose` while a node or a local model is. |
 | `ready` | `{sam3, vl, embed, text}`: which MLX models are resident in `irisd` |
 | `local_models_load_at_boot` | the config value of the same name, as the running `irisd` started with it; when false, `ready` stays false and that is not a fault |
-| `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error`. A helper that names what it runs in its health answer also has `model`, and `provider` and `backend` when it sends them |
+| `sidecars` | one entry per probed process: `irisd`, `vlm.local`, `vlm.jev`, `video_embed`, `apple_vision`, `gliner`, `embed8b`, `siglip2`, `iqa`, `face`, `dino`. Each has `enabled` and `url`; an enabled one also has `up`, `status`, `ms`, `age_s`, and `busy` (accepted the connection but is working), `loading` (answers but its model is not loaded) or `error`. A helper that names what it runs in its health answer also has `model`, and `provider` and `backend` when it sends them |
 | `upstreamLastAnswer` | for each enabled process: `status` (`up`, `busy`, `loading`, `down`), `ok`, `detail`, and the time of the probe |
 | `percept` | the percept node roster: each remote node and whether it is ready |
 | `last2h` | request counts over the last two hours, see below |

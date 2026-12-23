@@ -63,6 +63,13 @@ aes = [
 gliner = [
     "gliner2[local]==2.2.0",
 ]
+# siglip2 = SigLIP 2 image and text vectors (POST /percept/siglip2), torch.
+siglip2 = [
+    "transformers>=4.51",
+    "sentencepiece>=0.2",
+]
+# POST /percept/iqa needs pyiqa, which is not an extra: its dependency list would
+# replace OpenCV. src/iris/iqa.py gives the install line.
 
 # `uv sync` installs the dev group by default, so `uv run pytest` works from a clean
 # clone. tests/conftest.py isolates config, state and the network for every test.

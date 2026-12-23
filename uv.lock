@@ -1144,6 +1144,10 @@ segment = [
     { name = "mlx-sam3" },
     { name = "opencv-python" },
 ]
+siglip2 = [
+    { name = "sentencepiece" },
+    { name = "transformers" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1168,13 +1172,15 @@ requires-dist = [
     { name = "python-multipart", specifier = "==0.0.20" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "rtmlib", marker = "extra == 'pose'", specifier = ">=0.0.15" },
+    { name = "sentencepiece", marker = "extra == 'siglip2'", specifier = ">=0.2" },
     { name = "timm", marker = "extra == 'aes'", specifier = ">=1.0" },
     { name = "torch", specifier = ">=2.12.1" },
     { name = "torchvision", specifier = ">=0.27.1" },
     { name = "transformers", marker = "extra == 'aes'", specifier = ">=4.51" },
+    { name = "transformers", marker = "extra == 'siglip2'", specifier = ">=4.51" },
     { name = "uvicorn", specifier = ">=0.34" },
 ]
-provides-extras = ["aes", "gliner", "pose", "segment"]
+provides-extras = ["aes", "gliner", "pose", "segment", "siglip2"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]

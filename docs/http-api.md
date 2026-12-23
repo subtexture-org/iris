@@ -367,6 +367,42 @@ and returns a 2560-float vector, in a different space from `/percept/embed`. 503
 `capability_unconfigured` when the section is disabled, 503 `backend_down` when the
 server is unreachable.
 
+## Image-vector routes on this machine
+
+Three models that run only on this machine, each a process of its own. Each answer
+carries `model`, `precision`, `provider` (`local`), `queued_seconds` and
+`elapsed_seconds`. Each vector lives in a space of its own: keep one index per `model`.
+Errors are the same for all three: 400 for inputs the model does not take, 422 for an
+upload that is not a readable image (do not retry), 500 when the model fails on a
+readable input, 503 `capability_unconfigured` when the section is disabled, and 503
+while the model is loading or unreachable.
+
+### `POST /percept/embed-8b`
+
+Qwen3-VL-Embedding-8B. Multipart `image` and/or `text`, as `/percept/embed` takes:
+image alone, text alone (a search query), or both as one joint vector. Returns
+`{"vector": [...4096], "dim": 4096, "normalized": true, ...}`. The vector is
+L2-normalised. Not in `/percept/embed`'s space.
+
+### `POST /percept/siglip2`
+
+SigLIP 2 so400m. Multipart `image` OR `text`; both together is a 400, since the image
+tower and the text tower give separate vectors in one shared space. Returns
+`{"vector": [...1152], "dim": 1152, "normalized": true, "input": "image" | "text", ...}`.
+The image is resized to the model's fixed square (384 x 384) by the model's own
+processor, without cropping; a text is padded to 64 tokens.
+
+### `POST /percept/iqa`
+
+TOPIQ-NR, a no-reference measure of technical quality (sharpness, noise, compression,
+exposure), not of taste. Multipart `image` only. Returns `{"score": 0.71,
+"higher_is_better": true, "vector": [...256], "dim": 256, "normalized": false,
+"image_width", "image_height", "scored_width", "scored_height", "long_side_max",
+"resample": "bicubic", ...}`. `score` is about 0 to 1, higher is better. `vector` is the
+256 features the score is read from, as they are. An image whose long side is over
+`iqa.long_side_max` is scaled down to it before scoring, and the answer says what size
+was scored, since the score depends on it.
+
 ## Text extraction routes (relays to GLiNER)
 
 ### `POST /gliner2-decide`

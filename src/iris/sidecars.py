@@ -60,7 +60,8 @@ class Sidecar:
 
 # Start order. `iris stop` walks it backwards, so a wrapper stops before the server
 # it depends on. Drain times: a caption in flight takes 10-15 s; one video embed is
-# about 6 s plus decode; a batch of 32 short texts is about 2 s.
+# about 6 s plus decode; a batch of 32 short texts is about 2 s; one image through the
+# 8B embedder is a few seconds, and through SigLIP 2 or the quality model under one.
 SIDECARS: tuple[Sidecar, ...] = (
     Sidecar("vlm.local", "llama-server", "iris.vlm_local", "iris-vlm-local", 30),
     Sidecar("vlm.jev", "Bonsai-JEV llama-server", "iris.vlm_jev", "iris-vlm-jev-llama", 30,
@@ -69,6 +70,9 @@ SIDECARS: tuple[Sidecar, ...] = (
     Sidecar("video_embed", "video embed server", "iris.video_embed", "iris-video-embed", 30),
     Sidecar("apple_vision", "Apple Vision server", "iris.apple_vision", "iris-apple-vision", 15),
     Sidecar("gliner", "GLiNER server", "iris.gliner", "iris-gliner", 15),
+    Sidecar("embed8b", "8B embed server", "iris.embed8b", "iris-embed8b", 30),
+    Sidecar("siglip2", "SigLIP 2 server", "iris.siglip2", "iris-siglip2", 15),
+    Sidecar("iqa", "image-quality server", "iris.iqa", "iris-iqa", 15),
 )
 
 

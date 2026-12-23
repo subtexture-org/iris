@@ -371,6 +371,9 @@ _SIDECAR_KINDS = {
     "video_embed": ["percept/video-embed"],
     "apple_vision": ["percept/aesthetics", "percept/ocr", "percept/labels", "percept/featureprint"],
     "gliner": ["gliner2-decide", "gliner2-extract"],
+    "embed8b": ["percept/embed-8b"],
+    "siglip2": ["percept/siglip2"],
+    "iqa": ["percept/iqa"],
 }
 # irisd's own routes that need a model it loads when it starts.
 _IRISD_KINDS = ["see", "see_embed", "vl", "embed", "segment", "generate_text", "compose"]
@@ -822,6 +825,72 @@ async def percept_video_embed(request: Request):
                              "video-embed is disabled in iris.yml (video_embed.enabled)")
     url = f"http://{s['host']}:{s['port']}/embed"
     return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
+
+
+async def _vector_sidecar(name: str, request: Request) -> Response:
+    """Relay a multipart body verbatim to one of the image-vector sidecars (embed8b,
+    siglip2, iqa) at its own url and return its answer unchanged; disabled or
+    unreachable → 503 backend_down."""
+    import importlib
+    mod = importlib.import_module(f"iris.{name}")
+    s = mod.settings()
+    if not s["enabled"]:
+        return _unconfigured(name, f"{name}.enabled = true",
+                             f"{name} is disabled in iris.yml ({name}.enabled)")
+    url = f"http://{s['host']}:{s['port']}{mod.ROUTE}"
+    return await _relay(url, request, label=name, timeout=300, default_ctype="", stream=True)
+
+
+_VECTOR_ERRORS = {"422": {"description": "the upload is not a readable image; do not retry"},
+                  "500": {"description": "the model failed on a readable input; retry later"},
+                  "503": {"description": "disabled in iris.yml, still loading, or unreachable"}}
+
+
+@app.post("/percept/embed-8b", tags=["percept"],
+          summary="Recall vector from Qwen3-VL-Embedding-8B on this machine: 4096 floats, image and/or text",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "text": {"type": "string", "description": "embedded jointly with the image, or alone"}},
+              []) | {"responses": _VECTOR_ERRORS})
+async def percept_embed_8b(request: Request):
+    """Relayed verbatim to iris/embed8b.py's POST /embed at embed8b.url. Takes what
+    /percept/embed takes (image, text, or both as one joint vector) and answers the same
+    shape: `vector` (4096 floats, L2-normalised), `dim`, `normalized`, `model`,
+    `precision`, `provider`, plus `queued_seconds` and `elapsed_seconds`. NOT in
+    /percept/embed's space: keep it in an index of its own, keyed on `model`. Served by
+    this machine only; no percept node has this model."""
+    return await _vector_sidecar("embed8b", request)
+
+
+@app.post("/percept/siglip2", tags=["percept"],
+          summary="SigLIP 2 so400m vector on this machine: 1152 floats for an image, or for a text",
+          openapi_extra=_node_form({
+              "image": _IMAGE_FIELD,
+              "text": {"type": "string", "description": "a search text, instead of an image"}},
+              []) | {"responses": _VECTOR_ERRORS})
+async def percept_siglip2(request: Request):
+    """Relayed verbatim to iris/siglip2.py's POST /embed at siglip2.url. Send an image OR
+    a text, never both (400): the image tower and the text tower give separate vectors
+    in one shared space, so a text vector searches image vectors. Answers `vector` (1152
+    floats, L2-normalised), `dim`, `normalized`, `input` ("image" or "text"), `model`,
+    `precision`, `provider`, `queued_seconds`, `elapsed_seconds`. The image is resized to
+    the model's fixed square by the model's own processor, without cropping. Its own
+    space: an index of its own, keyed on `model`."""
+    return await _vector_sidecar("siglip2", request)
+
+
+@app.post("/percept/iqa", tags=["percept"],
+          summary="TOPIQ-NR technical quality on this machine: one score and its 256 features",
+          openapi_extra=_node_form({"image": _IMAGE_FIELD}, ["image"]) | {"responses": _VECTOR_ERRORS})
+async def percept_iqa(request: Request):
+    """Relayed verbatim to iris/iqa.py's POST /iqa at iqa.url. Image only (text → 400).
+    Answers `score` (about 0 to 1, higher is better; `higher_is_better` says so),
+    `vector` (the 256 features the score is read from, not normalised), `dim`,
+    `normalized`, and how the image was sized before scoring: `image_width`,
+    `image_height`, `scored_width`, `scored_height`, `long_side_max`, `resample`; then
+    `model`, `precision`, `provider`, `queued_seconds`, `elapsed_seconds`. It measures
+    technical quality (sharpness, noise, compression, exposure), not taste."""
+    return await _vector_sidecar("iqa", request)
 
 
 async def _apple_vision(route: str, request: Request):

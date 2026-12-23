@@ -274,10 +274,14 @@ local routes `/see` and `/vl` never use this API.
 | `video_embed` | `enabled false`, `url http://127.0.0.1:7503`, `model mlx-community/Qwen3-VL-Embedding-2B-8bit`, `fps 1`, `max_frames 64`, `total_pixels 7864320`, `cache_limit_gb 2` | `/percept/video-embed` |
 | `apple_vision` | `enabled false`, `url http://127.0.0.1:7504` | `/percept/aesthetics`, `ocr`, `labels`, `featureprint` |
 | `gliner` | `enabled false`, `url http://127.0.0.1:7505`, `model fastino/GLiNER2.5-Decide`, `extract_model fastino/gliner2.5-base-v1` (empty turns `/gliner2-extract` off), `threads 0` (torch default) | `/gliner2-decide`, `/gliner2-extract` |
+| `embed8b` | `enabled false`, `url http://127.0.0.1:7509`, `weights ""` (the MLX copy to load: a folder or a Hugging Face id; required), `model Qwen/Qwen3-VL-Embedding-8B` (the name answers carry), `precision 8bit-mlx`, `cache_limit_gb 2` | `/percept/embed-8b` |
+| `siglip2` | `enabled false`, `url http://127.0.0.1:7510`, `model google/siglip2-so400m-patch14-384`, `device auto` (`mps` when there is one, else `cpu`) | `/percept/siglip2` |
+| `iqa` | `enabled false`, `url http://127.0.0.1:7511`, `model pyiqa/topiq_nr`, `device cpu`, `long_side_max 1024` | `/percept/iqa` |
 | `face` | `enabled false`, `url http://127.0.0.1:7507`, `timeout_s 60` | `/percept/face` |
 | `dino` | `enabled false`, `url http://127.0.0.1:7506`, `timeout_s 60` | `/percept/dino` |
 
-`video_embed`, `apple_vision`, `gliner`, `vlm.local` and `vlm.jev` are processes on
+`video_embed`, `apple_vision`, `gliner`, `embed8b`, `siglip2`, `iqa`, `vlm.local` and
+`vlm.jev` are processes on
 this machine. `iris start` raises each enabled one, `iris stop` stops it, and its port
 is the port in its `url`. `face` and `dino` are one fixed machine each, which Iris only
 relays to and never starts; the servers are in `deploy/face` and `deploy/dino`. A

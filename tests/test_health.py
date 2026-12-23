@@ -246,6 +246,9 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
              ("/percept/ocr", {"files": img}, "apple_vision", "apple_vision.enabled"),
              ("/gliner2-extract", {"json": {}}, "gliner", "gliner.enabled"),
              ("/gliner2-decide", {"json": {}}, "gliner", "gliner.enabled"),
+             ("/percept/embed-8b", {"files": img}, "embed8b", "embed8b.enabled"),
+             ("/percept/siglip2", {"files": img}, "siglip2", "siglip2.enabled"),
+             ("/percept/iqa", {"files": img}, "iqa", "iqa.enabled"),
              ("/percept/face", {"files": img}, "face", "face.enabled"),
              ("/percept/dino", {"files": img}, "dino", "dino.enabled"),
              ("/percept/vlm", {"json": {}}, "vlm", "phala.enabled")]
