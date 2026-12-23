@@ -13,10 +13,10 @@ thread), so it never waits on irisd. The door relays POST /percept/embed-8b here
     GET  /health  →  {"ok", "role": "embed8b", "model", "loaded", "error"}
 
 `embed8b.weights` is what is loaded: an MLX copy of the model, as a folder or a
-Hugging Face id. There is no published MLX copy, so make one from the official weights:
+Hugging Face id. There is no published MLX copy, so make one from the official weights
+(about 16 GB to download, about 9 GB kept):
 
-    python -m mlx_embeddings.convert --hf-path Qwen/Qwen3-VL-Embedding-8B \
-        --mlx-path <folder> -q --q-bits 8
+    .venv/bin/python -m iris.embed8b --make-weights <folder>
 
 `embed8b.model` is the name answers carry; `embed8b.precision` says how the copy was
 made. The vector is L2-normalised, so cosine is the dot product.
@@ -69,8 +69,47 @@ def _compute(state, image_path: str | None, text: str | None) -> dict:
     return {"vector": v.tolist(), "dim": int(v.shape[0]), "normalized": True}
 
 
+def stage_source(snapshot: str, stage: str) -> None:
+    """A folder the converter can load: links to every file of the downloaded model, and
+    its config with `tie_word_embeddings` set. The published config leaves it unset, so
+    the loader expects an output head the embedding model does not ship; embedding never
+    uses that head."""
+    import json
+    os.makedirs(stage, exist_ok=True)
+    for name in os.listdir(snapshot):
+        if name != "config.json" and not os.path.lexists(os.path.join(stage, name)):
+            os.symlink(os.path.join(snapshot, name), os.path.join(stage, name))
+    with open(os.path.join(snapshot, "config.json")) as f:
+        cfg = json.load(f)
+    cfg["tie_word_embeddings"] = True
+    if isinstance(cfg.get("text_config"), dict):
+        cfg["text_config"]["tie_word_embeddings"] = True
+    with open(os.path.join(stage, "config.json"), "w") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def make_weights(out: str, source: str = DEFAULT_MODEL, bits: int = 8) -> None:
+    """Download `source` and write a quantised MLX copy to `out`, with the chat template
+    the processor needs (the converter does not copy it)."""
+    import shutil
+    import tempfile
+    from huggingface_hub import snapshot_download
+    from mlx_embeddings.convert import convert
+    out = os.path.expanduser(out)
+    snapshot = snapshot_download(source)
+    with tempfile.TemporaryDirectory(prefix="iris-embed8b-") as stage:
+        stage_source(snapshot, stage)
+        convert(hf_path=stage, mlx_path=out, quantize=True, q_bits=bits)
+    shutil.copyfile(os.path.join(snapshot, "chat_template.jinja"),
+                    os.path.join(out, "chat_template.jinja"))
+    print(f"iris.embed8b: wrote {out}; set embed8b.weights to it", file=sys.stderr)
+
+
 def main(argv: list[str]) -> None:
-    del argv
+    if argv[:1] == ["--make-weights"]:
+        if len(argv) != 2:
+            sys.exit("usage: python -m iris.embed8b --make-weights <folder>")
+        return make_weights(argv[1])
     s = settings()
     provenance = {"model": s["model"], "precision": s["precision"], "provider": "local"}
     vecserver.serve("embed8b", ROUTE, s, vecserver.make_app(

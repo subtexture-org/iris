@@ -151,3 +151,16 @@ def test_capabilities_name_the_three_routes_when_enabled(monkeypatch):
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
     caps = door._configured_capabilities()
     assert {"percept/embed-8b", "percept/siglip2", "percept/iqa"} <= set(caps)
+
+
+def test_staged_source_links_the_files_and_ties_the_output_head(tmp_path):
+    from iris import embed8b
+    snap, stage = tmp_path / "snap", tmp_path / "stage"
+    snap.mkdir()
+    (snap / "config.json").write_text(json.dumps({"model_type": "qwen3_vl", "text_config": {"hidden_size": 8}}))
+    (snap / "model.safetensors").write_bytes(b"w")
+    embed8b.stage_source(str(snap), str(stage))
+    cfg = json.loads((stage / "config.json").read_text())
+    assert cfg["tie_word_embeddings"] is True and cfg["text_config"]["tie_word_embeddings"] is True
+    assert (stage / "model.safetensors").is_symlink() and (stage / "model.safetensors").read_bytes() == b"w"
+    assert "tie_word_embeddings" not in json.loads((snap / "config.json").read_text())   # the download is untouched

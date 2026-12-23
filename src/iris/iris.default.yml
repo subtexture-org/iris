@@ -323,8 +323,9 @@ gliner:
 # takes; answers 4096 floats, L2-normalised. A different space from /percept/embed, so
 # an index of its own. MLX, a process of its own, raised by `iris start` and stopped by
 # `iris stop`; log <state>/logs/iris-embed8b.log. `weights` is the MLX copy to load (a
-# folder or a Hugging Face id); iris/embed8b.py says how to make one. `model` is the
-# name answers carry and `precision` how the copy was made. About 10 GB of memory.
+# folder or a Hugging Face id); `python -m iris.embed8b --make-weights <folder>` makes
+# one. `model` is the name answers carry and `precision` how the copy was made. About
+# 10 GB of memory.
 embed8b:
   enabled: false
   url: "http://127.0.0.1:7509"

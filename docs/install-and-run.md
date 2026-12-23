@@ -57,8 +57,7 @@ Two routes need a step that an extra cannot do:
   weights (about 16 GB to download, about 9 GB kept), then named in `embed8b.weights`:
 
   ```bash
-  python -m mlx_embeddings.convert --hf-path Qwen/Qwen3-VL-Embedding-8B \
-      --mlx-path ~/.cache/iris-models/Qwen3-VL-Embedding-8B-8bit -q --q-bits 8
+  .venv/bin/python -m iris.embed8b --make-weights ~/.cache/iris-models/Qwen3-VL-Embedding-8B-8bit
   ```
 
 The `segment` extra depends on `mlx-sam3`, which is not on PyPI. uv installs it from
