@@ -73,6 +73,7 @@ SIDECARS: tuple[Sidecar, ...] = (
     Sidecar("embed8b", "8B embed server", "iris.embed8b", "iris-embed8b", 30),
     Sidecar("siglip2", "SigLIP 2 server", "iris.siglip2", "iris-siglip2", 15),
     Sidecar("iqa", "image-quality server", "iris.iqa", "iris-iqa", 15),
+    Sidecar("rerank", "reranker", "iris.rerank", "iris-rerank", 15),
 )
 
 

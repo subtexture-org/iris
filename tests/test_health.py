@@ -249,6 +249,7 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
              ("/percept/embed-8b", {"files": img}, "embed8b", "embed8b.enabled"),
              ("/percept/siglip2", {"files": img}, "siglip2", "siglip2.enabled"),
              ("/percept/iqa", {"files": img}, "iqa", "iqa.enabled"),
+             ("/percept/rerank", {"files": {"document": ("a.png", b"PNG", "image/png")}}, "rerank", "rerank.enabled"),
              ("/percept/face", {"files": img}, "face", "face.enabled"),
              ("/percept/dino", {"files": img}, "dino", "dino.enabled"),
              ("/percept/vlm", {"json": {}}, "vlm", "phala.enabled")]

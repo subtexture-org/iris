@@ -28,7 +28,7 @@ _FREE_FORM = {"percept.salad", "vlm.salad"}
 _CREDENTIALS = {"vlm": ("api_auth_file", "vlm-api-auth", "VLM_API_AUTH"),
                 "phala": ("api_key_file", "phala-api-key", "PHALA_API_KEY")}
 # Sections that relay to one address and need it when enabled.
-_NEED_URL = ("face", "dino", "gliner", "video_embed", "apple_vision", "embed8b", "siglip2", "iqa")
+_NEED_URL = ("face", "dino", "gliner", "video_embed", "apple_vision", "embed8b", "siglip2", "iqa", "rerank")
 
 
 def _defaults() -> dict:

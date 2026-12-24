@@ -374,6 +374,7 @@ _SIDECAR_KINDS = {
     "embed8b": ["percept/embed-8b"],
     "siglip2": ["percept/siglip2"],
     "iqa": ["percept/iqa"],
+    "rerank": ["percept/rerank"],
 }
 # irisd's own routes that need a model it loads when it starts.
 _IRISD_KINDS = ["see", "see_embed", "vl", "embed", "segment", "generate_text", "compose"]
@@ -828,8 +829,8 @@ async def percept_video_embed(request: Request):
 
 
 async def _vector_sidecar(name: str, request: Request) -> Response:
-    """Relay a multipart body verbatim to one of the image-vector sidecars (embed8b,
-    siglip2, iqa) at its own url and return its answer unchanged; disabled or
+    """Relay a multipart body verbatim to one of the image sidecars (embed8b, siglip2,
+    iqa, rerank) at its own url and return its answer unchanged; disabled or
     unreachable → 503 backend_down."""
     import importlib
     mod = importlib.import_module(f"iris.{name}")
@@ -838,7 +839,7 @@ async def _vector_sidecar(name: str, request: Request) -> Response:
         return _unconfigured(name, f"{name}.enabled = true",
                              f"{name} is disabled in iris.yml ({name}.enabled)")
     url = f"http://{s['host']}:{s['port']}{mod.ROUTE}"
-    return await _relay(url, request, label=name, timeout=300, default_ctype="", stream=True)
+    return await _relay(url, request, label=name, timeout=600, default_ctype="", stream=True)
 
 
 _VECTOR_ERRORS = {"422": {"description": "the upload is not a readable image; do not retry"},
@@ -891,6 +892,28 @@ async def percept_iqa(request: Request):
     `model`, `precision`, `provider`, `queued_seconds`, `elapsed_seconds`. It measures
     technical quality (sharpness, noise, compression, exposure), not taste."""
     return await _vector_sidecar("iqa", request)
+
+
+@app.post("/percept/rerank", tags=["percept"],
+          summary="Qwen3-VL-Reranker-2B on this machine: how well each candidate image answers one query",
+          openapi_extra=_node_form({
+              "query": {"type": "string", "description": "what is being searched for"},
+              "query_image": _IMAGE_FIELD,
+              "instruction": {"type": "string", "description": "the task, in one sentence; a default when absent"},
+              "max_image_tokens": {"type": "integer", "description": "64 to 1280; default from rerank.image_tokens"},
+              "document": {"type": "string", "format": "binary",
+                           "description": "one candidate image; repeat the part for each candidate"}},
+              ["document"]) | {"responses": _VECTOR_ERRORS})
+async def percept_rerank(request: Request):
+    """Relayed verbatim to iris/rerank.py's POST /rerank at rerank.url. Send a `query`
+    (text), a `query_image`, or both, and one `document` part per candidate image (1 to
+    rerank.max_documents, default 100). Answers `scores` (one per document, in the order
+    sent, 0 to 1, higher is more relevant), `logits` (the raw values the scores are the
+    sigmoid of), `n`, `image_tokens` (the size each image was scaled down to),
+    `instruction`, `model`, `precision`, `provider`, `queued_seconds`,
+    `elapsed_seconds`. A cross-encoder: each candidate costs a pass through the model,
+    so send a short list. 422 names the document that could not be decoded."""
+    return await _vector_sidecar("rerank", request)
 
 
 async def _apple_vision(route: str, request: Request):

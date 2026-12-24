@@ -358,6 +358,22 @@ iqa:
   device: "cpu"
   long_side_max: 1024
 
+# ── rerank: Qwen3-VL-Reranker-2B, a query against candidate images (iris/rerank.py) ─
+# Relayed at POST /percept/rerank: multipart query and/or query_image, and one document
+# part per candidate image; answers one 0-1 score per candidate. PyTorch on the Apple
+# GPU when there is one (fp16), else the CPU. Each image is scaled down to at most
+# image_tokens tokens of 32 x 32 pixels (a caller may send max_image_tokens instead);
+# candidates go through the model batch at a time. Raised by `iris start`, stopped by
+# `iris stop`; log <state>/logs/iris-rerank.log. About 4.3 GB of weights.
+rerank:
+  enabled: false
+  url: "http://127.0.0.1:7512"
+  model: "Qwen/Qwen3-VL-Reranker-2B"
+  device: "auto"                              # auto | mps | cpu
+  image_tokens: 512
+  batch: 8
+  max_documents: 100
+
 # ── phala: a straight forward to Phala's chat-completions API (attested) ──
 # Used by /percept/vlm as its last fallback: the caller POSTs the exact OpenAI-style
 # body Phala should see; the door adds the API key and returns Phala's answer with

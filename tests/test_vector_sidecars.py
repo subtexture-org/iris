@@ -123,13 +123,13 @@ def test_door_relays_each_route_to_its_own_sidecar(monkeypatch):
     srv = HTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        from iris import door, embed8b, iqa, siglip2
+        from iris import door, embed8b, iqa, rerank, siglip2
         on = {"enabled": True, "host": "127.0.0.1", "port": srv.server_address[1]}
-        for mod in (embed8b, siglip2, iqa):
+        for mod in (embed8b, siglip2, iqa, rerank):
             monkeypatch.setattr(mod, "settings", lambda: on)
         c = TestClient(door.app)
         for route, path in (("/percept/embed-8b", "/embed"), ("/percept/siglip2", "/embed"),
-                            ("/percept/iqa", "/iqa")):
+                            ("/percept/iqa", "/iqa"), ("/percept/rerank", "/rerank")):
             r = c.post(route, files={"image": ("a.png", b"PNGBYTES", "image/png")}, data={"text": "hi"})
             assert r.status_code == 200 and r.json() == {"vector": [0.5], "dim": 1}, route
             got_path, ctype, body = seen[-1]
@@ -146,11 +146,12 @@ def test_capabilities_name_the_three_routes_when_enabled(monkeypatch):
     real = config.get
     over = {("local_models_load_at_boot",): False, ("render", "url"): "", ("phala",): {"enabled": False},
             ("iqa",): {"enabled": True, "url": "http://127.0.0.1:7511"},
+            ("rerank",): {"enabled": True, "url": "http://127.0.0.1:7512"},
             ("siglip2",): {"enabled": True, "url": "http://127.0.0.1:7510"},
             ("embed8b",): {"enabled": True, "url": "http://127.0.0.1:7509", "weights": "/w"}}
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
     caps = door._configured_capabilities()
-    assert {"percept/embed-8b", "percept/siglip2", "percept/iqa"} <= set(caps)
+    assert {"percept/embed-8b", "percept/siglip2", "percept/iqa", "percept/rerank"} <= set(caps)
 
 
 def test_staged_source_links_the_files_and_ties_the_output_head(tmp_path):
@@ -164,3 +165,66 @@ def test_staged_source_links_the_files_and_ties_the_output_head(tmp_path):
     assert cfg["tie_word_embeddings"] is True and cfg["text_config"]["tie_word_embeddings"] is True
     assert (stage / "model.safetensors").is_symlink() and (stage / "model.safetensors").read_bytes() == b"w"
     assert "tie_word_embeddings" not in json.loads((snap / "config.json").read_text())   # the download is untouched
+
+
+# ── rerank ─────────────────────────────────────────────────────────────────────
+
+def _rerank_client(monkeypatch, max_documents=3):
+    from iris import rerank
+    seen = {}
+
+    def fake(state, query, qpath, dpaths, instruction, tokens, batch):
+        from iris import vecserver
+        for i, p in enumerate(dpaths):
+            try:
+                vecserver.open_image(p)
+            except vecserver.Unreadable as e:
+                raise vecserver.Unreadable(f"document {i}: {e}") from e
+        seen.update(query=query, query_image=bool(qpath), n=len(dpaths), instruction=instruction,
+                    tokens=tokens, batch=batch)
+        return {"scores": [0.5] * len(dpaths), "n": len(dpaths)}
+    monkeypatch.setattr(rerank, "_compute", fake)
+    s = {"model": "test/reranker", "image_tokens": 512, "batch": 8, "max_documents": max_documents}
+    c = TestClient(rerank.make_app(s, {"model": "test/reranker", "provider": "local"}, lambda: "S"))
+    for _ in range(200):
+        if c.get("/health").json()["loaded"]:
+            break
+        time.sleep(0.01)
+    return c, seen
+
+
+def test_rerank_scores_every_document_in_one_call(monkeypatch):
+    c, seen = _rerank_client(monkeypatch)
+    docs = [("document", (f"{i}.png", PNG, "image/png")) for i in range(3)]
+    r = c.post("/rerank", data={"query": "a red bicycle"}, files=docs)
+    assert r.status_code == 200
+    assert r.json()["scores"] == [0.5, 0.5, 0.5] and r.json()["model"] == "test/reranker"
+    assert seen == {"query": "a red bicycle", "query_image": False, "n": 3,
+                    "instruction": "Retrieve images relevant to the user's query.", "tokens": 512, "batch": 8}
+    r = c.post("/rerank", data={"instruction": "Find pictures like this one.", "max_image_tokens": "256"},
+               files=[("query_image", ("q.png", PNG, "image/png"))] + docs[:1])
+    assert r.status_code == 200 and seen["query_image"] and seen["query"] is None
+    assert seen["instruction"] == "Find pictures like this one." and seen["tokens"] == 256 and seen["n"] == 1
+
+
+def test_rerank_refuses_calls_it_cannot_score(monkeypatch):
+    c, _ = _rerank_client(monkeypatch)
+    doc = [("document", ("a.png", PNG, "image/png"))]
+    assert c.post("/rerank", files=doc).status_code == 400                                # no query
+    assert c.post("/rerank", data={"query": "x"}).status_code == 400                      # no documents
+    assert c.post("/rerank", data={"query": "x", "document": "not a file"}).status_code == 400
+    assert c.post("/rerank", data={"query": "x"}, files=doc * 4).status_code == 400       # over the limit
+    assert c.post("/rerank", data={"query": "x", "max_image_tokens": "9999"}, files=doc).status_code == 400
+    r = c.post("/rerank", data={"query": "x"},
+               files=doc + [("document", ("b.png", b"not an image", "image/png"))])
+    assert r.status_code == 422 and "document 1" in r.json()["detail"]
+
+
+def test_rerank_fit_keeps_the_shape_within_the_token_budget():
+    from PIL import Image
+    from iris import rerank
+    small = Image.new("RGB", (100, 80))
+    assert rerank.fit(small, 512) is small
+    big = rerank.fit(Image.new("RGB", (1664, 2048)), 512)
+    assert big.size[0] * big.size[1] <= 512 * 32 * 32
+    assert abs(big.size[0] / big.size[1] - 1664 / 2048) < 0.01

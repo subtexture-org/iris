@@ -11,7 +11,7 @@ Four rules, enforced here so no test has to remember them:
   * Tailnet. `tailscale status` is never run: node discovery fails as it would on a
     machine with no tailnet, unless a test supplies its own canned document.
   * Network. A socket may connect only to loopback, and never to the ports the
-    real services use (7406, 7407, 7500-7511, and 1215-1227 from
+    real services use (7406, 7407, 7500-7512, and 1215-1227 from
     before the port change). A test that tries fails, even when the code
     under test swallowed the connection error: the attempt is recorded and the
     test is failed at teardown.
@@ -52,7 +52,7 @@ for _name in _UNSET:
     os.environ.pop(_name, None)
 os.chdir(_CWD)
 
-SERVICE_PORTS = {7406, 7407, *range(7500, 7512), *range(1215, 1228)}
+SERVICE_PORTS = {7406, 7407, *range(7500, 7513), *range(1215, 1228)}
 _violations: list[str] = []
 _real_connect = socket.socket.connect
 _real_connect_ex = socket.socket.connect_ex

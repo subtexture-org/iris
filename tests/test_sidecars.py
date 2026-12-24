@@ -88,12 +88,13 @@ def test_health_probes_come_from_the_same_table(monkeypatch):
     from iris import telemetry
     specs = telemetry.sidecar_specs()
     assert list(specs) == ["irisd", "vlm.local", "vlm.jev", "video_embed", "apple_vision",
-                           "gliner", "embed8b", "siglip2", "iqa", "face", "dino"]
+                           "gliner", "embed8b", "siglip2", "iqa", "rerank", "face", "dino"]
     assert specs["irisd"] == {"enabled": True, "url": "http://127.0.0.1:7500", "path": "/health"}
     assert specs["gliner"] == {"enabled": False, "url": "http://127.0.0.1:7505", "path": "/health"}
     assert specs["embed8b"] == {"enabled": False, "url": "http://127.0.0.1:7509", "path": "/health"}
     assert specs["siglip2"] == {"enabled": False, "url": "http://127.0.0.1:7510", "path": "/health"}
     assert specs["iqa"] == {"enabled": False, "url": "http://127.0.0.1:7511", "path": "/health"}
+    assert specs["rerank"] == {"enabled": False, "url": "http://127.0.0.1:7512", "path": "/health"}
     assert specs["face"] == {"enabled": False, "url": "http://127.0.0.1:7507", "path": "/healthz"}
 
 

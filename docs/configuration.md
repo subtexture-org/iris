@@ -277,10 +277,11 @@ local routes `/see` and `/vl` never use this API.
 | `embed8b` | `enabled false`, `url http://127.0.0.1:7509`, `weights ""` (the MLX copy to load: a folder or a Hugging Face id; required), `model Qwen/Qwen3-VL-Embedding-8B` (the name answers carry), `precision 8bit-mlx`, `cache_limit_gb 2` | `/percept/embed-8b` |
 | `siglip2` | `enabled false`, `url http://127.0.0.1:7510`, `model google/siglip2-so400m-patch14-384`, `device auto` (`mps` when there is one, else `cpu`) | `/percept/siglip2` |
 | `iqa` | `enabled false`, `url http://127.0.0.1:7511`, `model pyiqa/topiq_nr`, `device cpu`, `long_side_max 1024` | `/percept/iqa` |
+| `rerank` | `enabled false`, `url http://127.0.0.1:7512`, `model Qwen/Qwen3-VL-Reranker-2B`, `device auto` (`mps` when there is one, else `cpu`), `image_tokens 512`, `batch 8`, `max_documents 100` | `/percept/rerank` |
 | `face` | `enabled false`, `url http://127.0.0.1:7507`, `timeout_s 60` | `/percept/face` |
 | `dino` | `enabled false`, `url http://127.0.0.1:7506`, `timeout_s 60` | `/percept/dino` |
 
-`video_embed`, `apple_vision`, `gliner`, `embed8b`, `siglip2`, `iqa`, `vlm.local` and
+`video_embed`, `apple_vision`, `gliner`, `embed8b`, `siglip2`, `iqa`, `rerank`, `vlm.local` and
 `vlm.jev` are processes on
 this machine. `iris start` raises each enabled one, `iris stop` stops it, and its port
 is the port in its `url`. `face` and `dino` are one fixed machine each, which Iris only

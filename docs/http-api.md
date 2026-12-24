@@ -403,6 +403,19 @@ exposure), not of taste. Multipart `image` only. Returns `{"score": 0.71,
 `iqa.long_side_max` is scaled down to it before scoring, and the answer says what size
 was scored, since the score depends on it.
 
+### `POST /percept/rerank`
+
+Qwen3-VL-Reranker-2B, a cross-encoder: how well each candidate image answers one query.
+Multipart: `query` (text) and/or `query_image` (an image), optional `instruction` (one
+sentence saying what to look for; a default when absent), optional `max_image_tokens`
+(64 to 1280), and one `document` part per candidate image, 1 to `rerank.max_documents`
+(default 100). Returns `{"scores": [...], "logits": [...], "n", "image_tokens",
+"instruction", ...}`: one score per document, in the order sent, 0 to 1, higher is more
+relevant; `logits` are the raw values the scores are the sigmoid of. Each image is
+scaled down, keeping its shape, to at most `image_tokens` tokens of 32 x 32 pixels.
+Every candidate is a pass through the model, so send a short list that a vector search
+already found. A 422 names the document that could not be decoded.
+
 ## Text extraction routes (relays to GLiNER)
 
 ### `POST /gliner2-decide`
