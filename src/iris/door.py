@@ -375,6 +375,7 @@ _SIDECAR_KINDS = {
     "siglip2": ["percept/siglip2"],
     "iqa": ["percept/iqa"],
     "rerank": ["percept/rerank"],
+    "text_steer": ["percept/text-encode", "percept/text-generate-steered"],
 }
 # irisd's own routes that need a model it loads when it starts.
 _IRISD_KINDS = ["see", "see_embed", "vl", "embed", "segment", "generate_text", "compose"]
@@ -914,6 +915,39 @@ async def percept_rerank(request: Request):
     `elapsed_seconds`. A cross-encoder: each candidate costs a pass through the model,
     so send a short list. 422 names the document that could not be decoded."""
     return await _vector_sidecar("rerank", request)
+
+
+async def _text_steer(route: str, request: Request) -> Response:
+    """Relay a JSON body verbatim to iris/text_steer.py at text_steer.url; disabled or
+    unreachable → 503 backend_down."""
+    from . import text_steer
+    s = text_steer.settings()
+    if not s["enabled"]:
+        return _unconfigured("text_steer", "text_steer.enabled = true",
+                             "text_steer is disabled in iris.yml (text_steer.enabled)")
+    url = f"http://{s['host']}:{s['port']}{route}"
+    return await _relay(url, request, label="text-steer", timeout=900,
+                        default_ctype="application/json")
+
+
+@app.post("/percept/text-encode", tags=["percept"],
+          summary="Hidden states of the study text model at chosen layers, mean-pooled per prompt")
+async def percept_text_encode(request: Request):
+    """Relayed verbatim to iris/text_steer.py's POST /text-encode. JSON body
+    {"prompts": [...], "taps": [layer, ...], "pool": "mean"}. Answers `tapLayers`,
+    `vectorsByTap` (per tap, one L2-normalised vector per prompt as little-endian
+    float16 base64), `dim`, `n`, `model`, `queued_seconds`, `elapsed_seconds`."""
+    return await _text_steer("/text-encode", request)
+
+
+@app.post("/percept/text-generate-steered", tags=["percept"],
+          summary="Greedy text from the study text model, optionally steered at chosen layers")
+async def percept_text_generate_steered(request: Request):
+    """Relayed verbatim to iris/text_steer.py's POST /text-generate-steered. JSON body
+    {"prompt", "system", "maxTokens", "eta", "vectorMapJson"}. eta 0 or no vectors
+    gives the plain text. Answers `text`, `model`, `eta`, `taps`, `tokens`,
+    `queued_seconds`, `elapsed_seconds`."""
+    return await _text_steer("/text-generate-steered", request)
 
 
 async def _apple_vision(route: str, request: Request):

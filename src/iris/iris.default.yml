@@ -374,6 +374,18 @@ rerank:
   batch: 8
   max_documents: 100
 
+# ── text_steer: a pure-text LLM whose hidden states are read and rotated (iris/text_steer.py) ─
+# A study sidecar, off unless enabled. Relayed at POST /percept/text-encode (mean-pooled,
+# L2-normalised layer outputs for calibration) and POST /percept/text-generate-steered
+# (greedy text, thinking off, each tapped layer turned toward a direction by a
+# norm-preserving rotation). MLX on the Apple GPU. Raised by `iris start`, stopped by
+# `iris stop`; log <state>/logs/iris-text-steer.log. About 13 GB for Gemma 3 12B 8-bit.
+text_steer:
+  enabled: false
+  url: "http://127.0.0.1:7513"
+  model: "mlx-community/gemma-3-12b-it-8bit"
+  cache_limit_gb: 2
+
 # ── phala: a straight forward to Phala's chat-completions API (attested) ──
 # Used by /percept/vlm as its last fallback: the caller POSTs the exact OpenAI-style
 # body Phala should see; the door adds the API key and returns Phala's answer with
