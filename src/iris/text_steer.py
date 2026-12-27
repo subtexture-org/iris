@@ -1,7 +1,7 @@
 """text_steer — a pure-text causal LLM whose hidden states can be read and rotated.
 
 A study sidecar, off unless enabled: it loads one MLX text model (default
-mlx-community/Qwen3-8B-8bit) and offers two calls. One reads the model's hidden states
+mlx-community/gemma-3-12b-it-8bit, a family apart from the Qwen models elsewhere in Iris) and offers two calls. One reads the model's hidden states
 at chosen layers, so a caller can calibrate a direction in that space. The other writes
 text while turning the hidden states at those layers a little toward a given direction,
 so the same prompt can be written plainly and steered. A process of its own; the door
@@ -49,7 +49,7 @@ from . import vecserver
 
 SECTION = "text_steer"
 DEFAULT_URL = "http://127.0.0.1:7513"
-DEFAULT_MODEL = "mlx-community/Qwen3-8B-8bit"
+DEFAULT_MODEL = "mlx-community/gemma-3-12b-it-8bit"
 MAX_PROMPTS = 64
 MAX_TOKENS_CAP = 1024
 
@@ -100,6 +100,10 @@ class Tap:
         hook = self.hooks.get(self.index)
         return hook(out) if hook else out
 
+    def __getattr__(self, name):
+        # Anything else (cache setup reads attributes off a layer) is the real layer's.
+        return getattr(self.inner, name)
+
 
 def load(s: dict) -> dict:
     import mlx.core as mx
@@ -107,11 +111,17 @@ def load(s: dict) -> dict:
     print(f"iris.text_steer: loading {s['model']} ...", file=sys.stderr)
     mx.set_cache_limit(int(s["cache_limit_gb"] * (1 << 30)))
     model, tokenizer = mlx_load(s["model"])
-    layers = model.model.layers
+    layers = model.layers          # the decoder's own list, for every mlx_lm model family
     hooks: dict = {}
     for i in range(len(layers)):
         layers[i] = Tap(layers[i], i, hooks)
-    dim = int(model.args.hidden_size)
+    seen: list = []
+    hooks[0] = lambda h: seen.append(h) or h
+    try:
+        model(mx.array([tokenizer.encode("a")]))
+    finally:
+        hooks.clear()
+    dim = int(seen[0].shape[-1])
     return {"model": model, "tokenizer": tokenizer, "hooks": hooks,
             "layers": len(layers), "dim": dim, "lock": threading.Lock()}
 
