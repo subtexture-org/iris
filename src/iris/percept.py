@@ -30,6 +30,12 @@ Config (iris.yml):
       api_auth_file: percept-api-auth  # holds user:pass, the node group's PERCEPT_API_AUTH
       timeout_s: 300                 # backstop only; a lost node is caught by its health check
       refresh_s: 20                  # how stale the node list may be
+      embed8b_prefix: "embed8b-"     # hostnames with this prefix are 8B-embedder nodes
+
+Nodes come in two kinds, told apart by hostname: a full percept node, and a node that
+serves only Qwen3-VL-Embedding-8B (deploy/salad-percept with PERCEPT_MODELS=embed and
+TS_HOST_PREFIX=embed8b). Both carry the percept tag. percept gazes go to percept nodes
+only; forward(..., kind="embed8b") reaches the 8B nodes.
 """
 from __future__ import annotations
 
@@ -134,11 +140,19 @@ def _stale(s: dict) -> bool:
     return age >= float(s.get("refresh_s", 20) or 20)
 
 
+def kind_of(name: str, s: dict) -> str:
+    """"embed8b" for a node whose hostname carries the 8B-embedder prefix, else "percept"."""
+    prefix = str(s.get("embed8b_prefix") or "embed8b-")
+    return "embed8b" if name.startswith(prefix) else "percept"
+
+
 def _refresh(s: dict) -> None:
     global _nodes, _nodes_at
     try:
         found = parse_peers(_status(s), tag=str(s.get("tag") or "tag:percept"),
                             port=int(s.get("port", 8000) or 8000))
+        for name, node in found.items():
+            node["kind"] = kind_of(name, s)
     except Exception as e:                                     # noqa: BLE001
         print(f"  iris.percept: discovery failed ({type(e).__name__}: {str(e)[:120]})",
               file=sys.stderr)
@@ -149,7 +163,8 @@ def _refresh(s: dict) -> None:
     for name, node in found.items():
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
-    _healer.observe(s.get("salad"), found)
+    # the healer reallocates nodes of the percept group only; 8B nodes live in their own group
+    _healer.observe(s.get("salad"), {n: p for n, p in found.items() if p["kind"] == "percept"})
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}
@@ -204,20 +219,21 @@ def _url_alive(url: str) -> bool:
         return any(p["url"] == url and p["online"] for p in _nodes.values())
 
 
-def ready_urls() -> list[str]:
+def ready_urls(kind: str = "percept") -> list[str]:
     refresh()
     with _guard:
-        return [p["url"] for p in _nodes.values() if p["ready"]]
+        return [p["url"] for p in _nodes.values() if p["ready"] and p.get("kind", "percept") == kind]
 
 
-def online_urls() -> list[str]:
+def online_urls(kind: str = "percept") -> list[str]:
     """Nodes online on the tailnet whose last health check failed. Tried after the ready
     ones, never refused outright: when the upload link is saturated with images, a 2-3 s
     health check to a working node can time out in waves while the node itself is up.
     The call itself finds out."""
     refresh()
     with _guard:
-        return [p["url"] for p in _nodes.values() if p["online"] and not p["ready"]]
+        return [p["url"] for p in _nodes.values()
+                if p["online"] and not p["ready"] and p.get("kind", "percept") == kind]
 
 
 PREFER = ("nodes", "local")
@@ -240,8 +256,12 @@ def snapshot() -> dict:
     """For /health: what percept believes right now, without a refresh."""
     with _guard:
         return {"enabled": spec() is not None,
-                "ready": sorted(n for n, p in _nodes.items() if p["ready"]),
-                "nodes": {n: {k: p[k] for k in ("url", "online", "ready", "error")}
+                "ready": sorted(n for n, p in _nodes.items()
+                                if p["ready"] and p.get("kind", "percept") == "percept"),
+                "embed8bReady": sorted(n for n, p in _nodes.items()
+                                       if p["ready"] and p.get("kind") == "embed8b"),
+                "nodes": {n: {k: p.get(k, "percept") if k == "kind" else p[k]
+                              for k in ("url", "online", "ready", "error", "kind")}
                           for n, p in _nodes.items()},
                 "age_s": round(time.time() - _nodes_at, 1) if _nodes_at else None}
 
@@ -303,7 +323,8 @@ def _auth(s: dict, roster: str = "percept") -> tuple[str, str] | None:
     return (u, p)
 
 
-def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str] | None:
+def forward(gaze: str, body: bytes, content_type: str,
+            kind: str = "percept") -> tuple[int, bytes, str] | None:
     """One gaze, byte for byte, on the first node that answers: ready nodes first, then
     nodes online on the tailnet whose health check last failed.
 
@@ -317,12 +338,12 @@ def forward(gaze: str, body: bytes, content_type: str) -> tuple[int, bytes, str]
     s = spec()
     if s is None:
         return None
-    urls = ready_urls()
+    urls = ready_urls(kind)
     with _guard:
         start = _rr % len(urls) if urls else 0
         _rr += 1
     order = _least_loaded(urls[start:] + urls[:start], gaze) if urls else []
-    order += [u for u in online_urls() if u not in order]
+    order += [u for u in online_urls(kind) if u not in order]
     if not order:
         return None
     timeout = float(s.get("timeout_s", 300) or 300)
