@@ -213,7 +213,7 @@ def test_forward_returns_a_nodes_500_and_422_but_moves_on_from_502(monkeypatch):
     from iris import percept
     import httpx
     monkeypatch.setattr(percept, "spec", lambda: _spec())
-    monkeypatch.setattr(percept, "ready_urls", lambda: ["http://a:8000", "http://b:8000"])
+    monkeypatch.setattr(percept, "ready_urls", lambda kind="percept": ["http://a:8000", "http://b:8000"])
     monkeypatch.setattr(percept, "_least_loaded", lambda urls, gaze: urls)
     monkeypatch.setattr(percept, "_url_alive", lambda url: True)
     monkeypatch.setattr(percept, "_mark_down", lambda url, why: None)
@@ -246,15 +246,15 @@ def test_a_node_online_but_failing_its_health_check_still_gets_the_call(monkeypa
     from iris import percept
     import httpx
     monkeypatch.setattr(percept, "spec", lambda: _spec())
-    monkeypatch.setattr(percept, "ready_urls", lambda: [])
-    monkeypatch.setattr(percept, "online_urls", lambda: ["http://a:8000"])
+    monkeypatch.setattr(percept, "ready_urls", lambda kind="percept": [])
+    monkeypatch.setattr(percept, "online_urls", lambda kind="percept": ["http://a:8000"])
     monkeypatch.setattr(percept, "_url_alive", lambda url: True)
 
     class R:
         status_code, content, headers = 200, b"{}", {}
     monkeypatch.setattr(httpx, "post", lambda url, **kw: R())
     assert percept.forward("pose", b"x", "multipart/form-data")[0] == 200
-    monkeypatch.setattr(percept, "online_urls", lambda: [])
+    monkeypatch.setattr(percept, "online_urls", lambda kind="percept": [])
     assert percept.forward("pose", b"x", "multipart/form-data") is None
 
 
@@ -357,3 +357,52 @@ def test_preferring_this_machine_still_uses_a_node_when_this_machine_cannot(monk
     finally:
         config.set_control_value("percept.prefer.pose", None)
         srv.shutdown()
+
+
+def test_embed8b_hostnames_form_their_own_kind_and_never_take_percept_gazes(monkeypatch):
+    """An 8B-embedder node shares the percept tag; its hostname prefix keeps percept gazes
+    off it, keeps it out of the percept healer, and makes it the only kind="embed8b" target."""
+    from iris import percept
+    monkeypatch.setattr(percept, "spec", lambda: _spec(refresh_s=0))
+    doc = {"Peer": {
+        "a": {"HostName": "percept-aaa", "Tags": ["tag:percept"], "TailscaleIPs": ["100.0.0.1"], "Online": True, "CurAddr": "x"},
+        "b": {"HostName": "embed8b-bbb", "Tags": ["tag:percept"], "TailscaleIPs": ["100.0.0.2"], "Online": True, "CurAddr": "x"}}}
+    monkeypatch.setattr(percept, "_status", lambda s: doc)
+    monkeypatch.setattr(percept, "_probe", lambda url, timeout=3.0: (True, None))
+    seen = {}
+    monkeypatch.setattr(percept._healer, "observe", lambda salad, nodes: seen.update(nodes))
+    percept.refresh(force=True)
+    assert percept.ready_urls() == ["http://100.0.0.1:8000"]
+    assert percept.ready_urls("embed8b") == ["http://100.0.0.2:8000"]
+    assert list(seen) == ["percept-aaa"]
+    snap = percept.snapshot()
+    assert snap["ready"] == ["percept-aaa"] and snap["embed8bReady"] == ["embed8b-bbb"]
+    assert snap["nodes"]["embed8b-bbb"]["kind"] == "embed8b"
+
+
+def test_embed_8b_route_tries_an_8b_node_first_then_this_machine(monkeypatch):
+    from iris import door, percept
+    _nodes_mode(monkeypatch)
+    calls = []
+
+    def fake_forward(gaze, body, ctype, kind="percept"):
+        calls.append((gaze, kind, body))
+        return (200, b'{"dim": 4096}', "application/json")
+
+    monkeypatch.setattr(percept, "forward", fake_forward)
+    from fastapi.testclient import TestClient
+    c = TestClient(door.app)
+    r = c.post("/percept/embed-8b", data={"text": "a lighthouse"})
+    assert r.status_code == 200 and r.json() == {"dim": 4096}
+    assert calls and calls[0][:2] == ("embed", "embed8b") and b"lighthouse" in calls[0][2]
+
+    local = []
+
+    async def fake_sidecar(name, request):
+        local.append(name)
+        return door.Response(content=b'{"local": true}', media_type="application/json")
+
+    monkeypatch.setattr(percept, "forward", lambda *a, **k: None)
+    monkeypatch.setattr(door, "_vector_sidecar", fake_sidecar)
+    r = c.post("/percept/embed-8b", data={"text": "a lighthouse"})
+    assert r.json() == {"local": True} and local == ["embed8b"]

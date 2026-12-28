@@ -110,3 +110,30 @@ direct `/segment`, `/embed` and `/see_pose` routes always use `irisd`.
   `model`, `precision`, `provider` in the body; the local `/see_pose` is untouched.
 - Only `/segment`, `/embed`, `/pose`, `/depth` (POST, auth) and `/healthz` (GET) exist
   on :8000; everything else is 404.
+
+## The Qwen 8B embedder node
+
+The same image serves a node that holds only Qwen3-VL-Embedding-8B, set by environment:
+
+| env | value |
+|---|---|
+| `PERCEPT_MODELS` | `embed` (only this gaze loads; the others answer 404) |
+| `EMBED_MODEL` | `Qwen/Qwen3-VL-Embedding-8B` |
+| `EMBED_QUANT` | `int8` (bitsandbytes 8-bit trunk, vision tower in bf16: fits a 12 GB card) |
+| `PERCEPT_ROLE` | `qwen-8b-embedder` (the `role` in `/healthz`) |
+| `TS_HOST_PREFIX` | `embed8b` (Iris tells this kind apart by hostname; it keeps `tag:percept`) |
+| `PYTHONPATH` | `/app/pylib` (bitsandbytes, added as its own layer) |
+| `HF_HUB_OFFLINE` / `HF_HUB_ENABLE_HF_TRANSFER` | `0` / `0`: the weights (~17 GB) download from the Hub at boot |
+
+Build it with no build pod: on top of the percept tag, append one layer holding the
+bitsandbytes wheel unpacked under `/app/pylib` and one holding `app.py` and
+`entrypoint.sh`, then set the env with `crane mutate --env …`.
+
+Deploy it as its own Salad group (one RTX 3060, low priority) with `deploy-salad.sh`'s
+shape, but with TCP probes on port 8000 instead of `/healthz`: the boot download takes
+longer than an HTTP startup probe allows, and `/healthz` stays 503 until the model is
+hot. Iris routes by `/healthz`, so a loading node is never handed work.
+
+In Iris, `/percept/embed-8b` goes to a ready `embed8b-…` node first and to this machine's
+`embed8b` sidecar when none can take it. Percept gazes never go to an `embed8b-…` node,
+and the percept healer leaves them alone.

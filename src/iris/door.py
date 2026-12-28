@@ -849,18 +849,27 @@ _VECTOR_ERRORS = {"422": {"description": "the upload is not a readable image; do
 
 
 @app.post("/percept/embed-8b", tags=["percept"],
-          summary="Recall vector from Qwen3-VL-Embedding-8B on this machine: 4096 floats, image and/or text",
+          summary="Recall vector from Qwen3-VL-Embedding-8B, on an 8B node or this machine: 4096 floats, image and/or text",
           openapi_extra=_node_form({
               "image": _IMAGE_FIELD,
               "text": {"type": "string", "description": "embedded jointly with the image, or alone"}},
               []) | {"responses": _VECTOR_ERRORS})
 async def percept_embed_8b(request: Request):
-    """Relayed verbatim to iris/embed8b.py's POST /embed at embed8b.url. Takes what
-    /percept/embed takes (image, text, or both as one joint vector) and answers the same
-    shape: `vector` (4096 floats, L2-normalised), `dim`, `normalized`, `model`,
-    `precision`, `provider`, plus `queued_seconds` and `elapsed_seconds`. NOT in
-    /percept/embed's space: keep it in an index of its own, keyed on `model`. Served by
-    this machine only; no percept node has this model."""
+    """Qwen3-VL-Embedding-8B. Takes what /percept/embed takes (image, text, or both as
+    one joint vector) and answers `vector` (4096 floats, L2-normalised), `dim`, `model`,
+    `precision` and `provider`. NOT in /percept/embed's space: keep it in an index of its
+    own, keyed on `model`. An 8B embedder node on the tailnet (hostname embed8b-…) takes
+    it first, its answer relayed as sent; this machine's model (iris/embed8b.py at
+    embed8b.url, which adds `normalized`, `queued_seconds` and `elapsed_seconds`) takes
+    it when no node can."""
+    from . import percept
+    if percept.spec() is not None:
+        body = await request.body()
+        ctype = request.headers.get("content-type", "application/octet-stream")
+        out = await asyncio.to_thread(percept.forward, "embed", body, ctype, "embed8b")
+        if out is not None:
+            status, content, out_ctype = out
+            return Response(content=content, status_code=status, media_type=out_ctype)
     return await _vector_sidecar("embed8b", request)
 
 

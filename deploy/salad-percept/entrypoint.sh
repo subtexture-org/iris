@@ -10,6 +10,7 @@
 # Optional:
 #   TS_TAG            default tag:percept (must be in the auth key's tags)
 #   TS_DEBUG_MTU      set 1150 on Salad — the path drops packets past ~1208 B
+#   TS_HOST_PREFIX    tailnet hostname prefix (default percept); Iris tells node kinds apart by it
 #   MIN_VRAM_MIB      refuse nodes below this (default 11000 — the three models are ~11 GB)
 set -u
 echo "=== percept boot $(date -u +%FT%TZ) ==="
@@ -35,7 +36,7 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
     for i in $(seq 1 30); do
         tailscale --socket="$TS_SOCK" status >/dev/null 2>&1 && break; sleep 1
     done
-    TS_HOST="percept-${SALAD_MACHINE_ID:-$(hostname)}"; TS_HOST="${TS_HOST:0:63}"
+    TS_HOST="${TS_HOST_PREFIX:-percept}-${SALAD_MACHINE_ID:-$(hostname)}"; TS_HOST="${TS_HOST:0:63}"
     if ! tailscale --socket="$TS_SOCK" up \
             --authkey="$TS_AUTHKEY" --hostname="$TS_HOST" \
             --advertise-tags="${TS_TAG:-tag:percept}" \

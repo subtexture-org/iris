@@ -4,7 +4,7 @@
     POST /embed     image=<file> [text=<str>] | text=<str>                  → {"vector":[…],"dim":2048}  (image+text → ONE joint vector)
     POST /pose      image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
     POST /depth     image=<file>                                            → {"depth_png_b64","min","max","width","height"}
-    GET  /healthz                                                           → 200 once all four are hot, 503 before
+    GET  /healthz                                                           → 200 once every model in PERCEPT_MODELS is hot, 503 before
 
 Errors: 422 when the image cannot be decoded (the caller stops asking), 500 when a
 model fails on a readable image (ask again later), 503 while the models load. A 200 is
@@ -49,10 +49,17 @@ _locks = {"sam3": threading.Lock(), "embed": threading.Lock(), "pose": threading
 _queue = {"sam3": 0, "embed": 0, "pose": 0, "depth": 0}       # gazes waiting or running, per model
 _queue_lock = threading.Lock()
 _models: dict = {}
-_ready = {"pose": False, "sam3": False, "embed": False, "depth": False}
+# PERCEPT_MODELS picks which gazes this node loads (comma list); the same image then
+# serves a full percept node or a single-model one such as the 8B embedder.
+PERCEPT_MODELS = [m.strip() for m in os.environ.get("PERCEPT_MODELS", "pose,sam3,embed,depth").split(",") if m.strip()]
+_ready = {name: False for name in PERCEPT_MODELS}
 _boot_error: Optional[str] = None
 
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "Qwen/Qwen3-VL-Embedding-2B")
+# EMBED_QUANT=int8 loads the language trunk in 8-bit (bitsandbytes) and keeps the vision
+# tower in bf16: how an 8B embedder fits a 12 GB card.
+EMBED_QUANT = os.environ.get("EMBED_QUANT", "").strip().lower()
+ROLE = os.environ.get("PERCEPT_ROLE", "percept")
 DEPTH_MODEL = os.environ.get("DEPTH_MODEL", "depth-anything/Depth-Anything-V2-Base-hf")
 PROVIDER = os.environ.get("PERCEPT_PROVIDER", "salad")
 # Provenance stamped on every answer. A vector from this node is the same network as
@@ -60,7 +67,8 @@ PROVIDER = os.environ.get("PERCEPT_PROVIDER", "salad")
 # so it must be labelled at the source, not by whoever relays it.
 _PROVENANCE = {
     "sam3":  {"model": "facebook/sam3", "precision": "fp32+bf16-autocast", "provider": PROVIDER},
-    "embed": {"model": EMBED_MODEL, "precision": "bf16-cuda", "provider": PROVIDER},
+    "embed": {"model": EMBED_MODEL, "precision": "int8-bnb-cuda" if EMBED_QUANT == "int8" else "bf16-cuda",
+              "provider": PROVIDER},
     "pose":  {"model": "rtmlib/RTMW-x-l", "precision": "onnx-cuda", "provider": PROVIDER},
     "depth": {"model": DEPTH_MODEL, "precision": "fp16-cuda", "provider": PROVIDER},
 }
@@ -138,7 +146,13 @@ class _Qwen3VLForEmbedding:
             def forward(self, **kw):
                 return self.model(**kw).last_hidden_state
 
-        self.model = _Trunk.from_pretrained(repo, dtype=torch.bfloat16).to("cuda").eval()
+        if EMBED_QUANT == "int8":
+            from transformers import BitsAndBytesConfig
+            q = BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=["visual"])
+            self.model = _Trunk.from_pretrained(repo, dtype=torch.bfloat16, quantization_config=q,
+                                                device_map={"": 0}).eval()
+        else:
+            self.model = _Trunk.from_pretrained(repo, dtype=torch.bfloat16).to("cuda").eval()
         # padding_side right, like mlx_embeddings' prepare_embedding_inputs
         self.processor = Qwen3VLProcessor.from_pretrained(repo, padding_side="right")
 
@@ -173,7 +187,7 @@ class _Qwen3VLForEmbedding:
 
 
 def _load_embed():
-    _log(f"loading embed model {EMBED_MODEL} (bf16)")
+    _log(f"loading embed model {EMBED_MODEL} ({EMBED_QUANT or 'bf16'})")
     _models["embed"] = _Qwen3VLForEmbedding(EMBED_MODEL)
     _ready["embed"] = True
     _vram("embed")
@@ -194,12 +208,14 @@ def _load_depth():
 
 def _boot():
     """Each gaze loads on its own; one failing never hides the others. /healthz stays
-    503 until all four are hot, so a node missing a model is never handed work, but
+    503 until every model it loads is hot, so a node missing a model is never handed work, but
     its log says exactly which one and why."""
     global _boot_error
     t0 = time.time()
     errors = []
-    for name, loader in (("pose", _load_pose), ("sam3", _load_sam3), ("embed", _load_embed), ("depth", _load_depth)):
+    loaders = {"pose": _load_pose, "sam3": _load_sam3, "embed": _load_embed, "depth": _load_depth}
+    for name in PERCEPT_MODELS:
+        loader = loaders[name]
         try:
             loader()
         except Exception as e:                                 # noqa: BLE001
@@ -287,6 +303,8 @@ def _failed(gaze: str, e: Exception):
 
 
 def _require(name: str):
+    if name not in _ready:
+        raise HTTPException(404, f"{name} is not served by this node")
     if not _ready[name]:
         detail = _boot_error or f"{name} still loading"
         raise HTTPException(503, detail, headers={"Retry-After": "10"})
@@ -334,7 +352,7 @@ async def healthz():
     ok = all(_ready.values())
     with _queue_lock:
         q = dict(_queue)
-    body = {"ok": ok, "ready": dict(_ready), "role": "percept",
+    body = {"ok": ok, "ready": dict(_ready), "role": ROLE,
             "queue": q, "queue_total": sum(q.values())}
     if _boot_error:
         body["error"] = _boot_error
