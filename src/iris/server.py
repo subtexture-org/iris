@@ -297,8 +297,16 @@ def _boot_load_models():
         return
 
     e = eye()
+    # local_models_skip names models to leave out of the boot load (vl, embed, sam3,
+    # text): their memory stays free, and the lazy `_load_*` guard still loads one on
+    # its first call.
+    skip = {str(n) for n in (config.get("local_models_skip", default=None) or [])}
     for name, load in (("vl", e._load_vl), ("embed", e._load_embed),
                        ("sam3", e._load_sam3), ("text", e._load_text_llm)):
+        if name in skip:
+            print(f"  iris.boot: {name} skipped (local_models_skip); loads on first use",
+                  file=sys.stderr)
+            continue
         try:
             load()
             print(f"  iris.boot: {name} resident", file=sys.stderr)
