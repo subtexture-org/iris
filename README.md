@@ -46,6 +46,8 @@ Read this before the first start. The defaults load models at boot at `tier: max
 about 24 GB resident plus the downloads. On a 16 to 24 GB Mac set `tier = "medium"` in
 `~/.config/subtexture/iris/config.toml` first, or start from `config.example.toml`,
 which loads no model (`local_models_load_at_boot = false`).
+To keep only some models out of memory, list them in `local_models_skip`
+(any of `vl`, `embed`, `sam3`, `text`); a skipped model loads on its first call.
 
 ```bash
 git clone https://github.com/repolex-ai/iris.git
