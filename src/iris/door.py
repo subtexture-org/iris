@@ -289,12 +289,19 @@ def _load_at_boot() -> bool:
     return config.get("local_models_load_at_boot", default=True) is not False
 
 
+def _boot_skipped() -> set[str]:
+    """Models irisd leaves out of its boot load (local_models_skip): not loaded on
+    purpose, so not a reason for the door to be down."""
+    return {str(n) for n in (config.get("local_models_skip", default=None) or [])}
+
+
 def _down(irisd_up: bool, ready: dict, side: dict) -> list[str]:
     """The one rule. Everything that makes the door not ok, by name."""
     down = set(_alarm.down_now())
     if not irisd_up:
         down.add("irisd")
-    elif _load_at_boot() and not (ready and all(ready.values())):
+    elif _load_at_boot() and not (ready and all(
+            v for k, v in ready.items() if k not in _boot_skipped())):
         down.add("models")
     down |= {n for n, s in side.items()
              if n != "irisd" and s.get("enabled") and s.get("up") is not True}
