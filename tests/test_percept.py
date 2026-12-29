@@ -406,3 +406,18 @@ def test_embed_8b_route_tries_an_8b_node_first_then_this_machine(monkeypatch):
     monkeypatch.setattr(door, "_vector_sidecar", fake_sidecar)
     r = c.post("/percept/embed-8b", data={"text": "a lighthouse"})
     assert r.json() == {"local": True} and local == ["embed8b"]
+
+
+def test_static_8b_node_joins_as_embed8b_and_stays_out_of_the_healer(monkeypatch):
+    from iris import percept
+    monkeypatch.setattr(percept, "_status", lambda s: {})
+    monkeypatch.setattr(percept, "parse_peers", lambda status, tag, port: {})
+    monkeypatch.setattr(percept, "_probe", lambda url: (True, None))
+    seen = []
+    monkeypatch.setattr(percept._healer, "observe", lambda salad, found: seen.append(dict(found)))
+    percept._refresh({"static_nodes": {"embed8b-gpu-box": "http://10.0.0.5:8000/"}})
+    snap = percept.snapshot()
+    assert snap["embed8bReady"] == ["embed8b-gpu-box"]
+    assert snap["ready"] == []
+    assert percept.ready_urls("embed8b") == ["http://10.0.0.5:8000"]
+    assert seen == [{}]
