@@ -521,3 +521,17 @@ def test_percept_vlm_runs_on_its_own_threads(monkeypatch):
     r = TestClient(door.app).post("/percept/vlm", content=b"{}")
     assert r.status_code == 200
     assert names and names[0].startswith("iris-vlm")
+
+
+def test_static_nodes_join_the_roster_and_stay_out_of_the_healer(monkeypatch):
+    from iris import vlm
+    monkeypatch.setattr(vlm, "_status", lambda s: {})
+    monkeypatch.setattr(vlm.percept, "parse_peers", lambda status, tag, port: {})
+    monkeypatch.setattr(vlm, "_probe", lambda url: (url == "http://10.0.0.5:8000", None))
+    seen = []
+    monkeypatch.setattr(vlm._healer, "observe", lambda salad, found: seen.append(dict(found)))
+    vlm._refresh({"static_nodes": {"gpu-box": "http://10.0.0.5:8000/", "other": "http://10.0.0.6:8000"}})
+    snap = vlm.snapshot()
+    assert snap["ready"] == ["gpu-box"]
+    assert snap["nodes"]["gpu-box"]["url"] == "http://10.0.0.5:8000"
+    assert seen == [{}]

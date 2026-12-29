@@ -151,6 +151,18 @@ def refresh(force: bool = False) -> None:
         _refresh_lock.release()
 
 
+def _static_nodes(s: dict) -> dict[str, dict]:
+    """Caption nodes at fixed addresses, from vlm.static_nodes ({name: url}): servers that
+    are not Salad nodes and carry no tailnet tag, such as a GPU box on the local network.
+    They take the same password and paths as a Salad node and are probed the same way;
+    the Salad healer never sees them."""
+    nodes = s.get("static_nodes") or {}
+    if not isinstance(nodes, dict):
+        return {}
+    return {str(n): {"url": str(u).rstrip("/"), "online": True, "ready": False, "error": None}
+            for n, u in nodes.items() if u}
+
+
 def _stale(s: dict) -> bool:
     with _guard:
         age = time.time() - _nodes_at
@@ -170,10 +182,12 @@ def _refresh(s: dict) -> None:
             if time.time() - _nodes_at > _MAX_STALENESS_S:
                 _nodes = {}
         return
+    discovered = dict(found)
+    found.update(_static_nodes(s))
     for name, node in found.items():
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
-    _healer.observe(s.get("salad"), found)
+    _healer.observe(s.get("salad"), discovered)
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}
