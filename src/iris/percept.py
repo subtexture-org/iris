@@ -146,11 +146,25 @@ def kind_of(name: str, s: dict) -> str:
     return "embed8b" if name.startswith(prefix) else "percept"
 
 
+def static_nodes(s: dict) -> dict[str, dict]:
+    """Nodes at fixed addresses, from static_nodes ({name: url}): servers that are not
+    Salad nodes and carry no tailnet tag, such as a GPU box on the local network. A name
+    gives the kind the same way a hostname does (embed8b-... is an 8B node). Probed and
+    used like discovered nodes; the healer never sees them."""
+    nodes = s.get("static_nodes") or {}
+    if not isinstance(nodes, dict):
+        return {}
+    return {str(n): {"url": str(u).rstrip("/"), "online": True, "ready": False, "error": None,
+                     "static": True}
+            for n, u in nodes.items() if u}
+
+
 def _refresh(s: dict) -> None:
     global _nodes, _nodes_at
     try:
         found = parse_peers(_status(s), tag=str(s.get("tag") or "tag:percept"),
                             port=int(s.get("port", 8000) or 8000))
+        found.update(static_nodes(s))
         for name, node in found.items():
             node["kind"] = kind_of(name, s)
     except Exception as e:                                     # noqa: BLE001
@@ -164,7 +178,8 @@ def _refresh(s: dict) -> None:
         if node["online"]:
             node["ready"], node["error"] = _probe(node["url"])
     # the healer reallocates nodes of the percept group only; 8B nodes live in their own group
-    _healer.observe(s.get("salad"), {n: p for n, p in found.items() if p["kind"] == "percept"})
+    _healer.observe(s.get("salad"), {n: p for n, p in found.items()
+                                     if p["kind"] == "percept" and not p.get("static")})
     with _guard:
         was = {n for n, p in _nodes.items() if p["ready"]}
         now = {n for n, p in found.items() if p["ready"]}
