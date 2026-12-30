@@ -1491,7 +1491,7 @@ def _stop(*, door_only: bool = False) -> bool:
         return ok
     for sc in reversed(sidecars.SIDECARS):
         port = sc.port()
-        if port is not None:
+        if port is not None and not sc.remote():          # another machine's, not ours
             ok = _stop_port(port, sc.stop_label(), sc.drain_s, daemon=sc.daemon,
                             markers=sc.markers()) and ok
     if _irisd_cmd() is not None:

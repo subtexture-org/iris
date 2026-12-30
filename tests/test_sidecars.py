@@ -122,3 +122,25 @@ def test_stop_port_waits_for_the_process_then_kills_it(monkeypatch):
     assert sent == [signal.SIGTERM, signal.SIGKILL]   # the port was free, the process was not
     monkeypatch.setattr(proc, "listener_pid", lambda port: None)
     assert proc.stop_port(1, "thing", 3) is True      # nothing listening is a success
+
+
+def test_a_sidecar_on_another_machine_is_neither_started_nor_stopped(monkeypatch, capsys):
+    from iris import config, door, proc, sidecars
+    real = config.get
+    monkeypatch.setattr(config, "get", lambda *k, default=None: (
+        real(*k, default=default) | {"enabled": True, "url": "http://cpu-box.local:7510"}
+        if k == ("siglip2",) else real(*k, default=default)))
+    monkeypatch.setattr(proc, "listener_pid", lambda port: None)
+    spawned = []
+    monkeypatch.setattr(sidecars.subprocess, "Popen", lambda cmd, **k: spawned.append(cmd))
+    sc = next(s for s in sidecars.SIDECARS if s.name == "siglip2")
+    assert sc.remote() and sc.port() == 7510
+    sidecars.ensure(sc)
+    assert spawned == []
+    assert "runs at http://cpu-box.local:7510" in capsys.readouterr().err
+    stopped = []
+    monkeypatch.setattr(door, "_stop_port", lambda port, label, drain, **kw: stopped.append(label) or True)
+    monkeypatch.setattr(door, "_irisd_cmd", lambda: None)
+    door._stop()
+    assert stopped == ["iris"]
+    assert sidecars.probe_specs()["siglip2"]["url"] == "http://cpu-box.local:7510"

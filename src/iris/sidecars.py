@@ -7,6 +7,9 @@ here, not a copy of a spawner, a stop call and a probe entry.
 irisd and Arke are not in the table: they have their own start rules (irisd tees its
 own log; Arke is only managed when configured). The fixed remote servers (face, dino)
 are probed but never started, so telemetry lists them itself.
+
+A sidecar whose url names another machine runs there (the same module, started on
+that machine): the door probes it and relays to it, and never starts or stops it.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from . import config, paths, proc
 
@@ -39,6 +43,11 @@ class Sidecar:
 
     def settings(self) -> dict:
         return importlib.import_module(self.module).settings()
+
+    def remote(self) -> bool:
+        """Its url names another machine, so it is not this door's to start or stop."""
+        host = urlparse(str(self.section().get("url") or "")).hostname
+        return host not in (None, "127.0.0.1", "localhost", "::1", "0.0.0.0")
 
     def port(self) -> int | None:
         """The port this process listens on, or None when the sidecar is disabled."""
@@ -105,6 +114,10 @@ def ensure(sc: Sidecar) -> None:
     port = sc.port()
     if port is None:
         print(f"  iris.boot: {sc.name} disabled — no {sc.label} to raise", file=sys.stderr)
+        return
+    if sc.remote():
+        print(f"  iris.boot: {sc.label} runs at {sc.section().get('url')} — "
+              "relayed to, not started here", file=sys.stderr)
         return
     err = sc.config_error()
     if err:
