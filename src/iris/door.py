@@ -34,7 +34,7 @@ WHAT LIVES HERE:
     (503 backend_down when irisd is unreachable).
 
 LIFECYCLE: `iris daemon run|start|stop|restart|status` manages the whole rig: this
-door, irisd, enabled sidecars (vlm.local, vlm.jev, video_embed, apple_vision,
+door, irisd, enabled sidecars (vlm.local, vlm.jev, apple_vision,
 gliner) and a managed Arke. `run` stays in the terminal; `start` detaches and
 returns once GET /iris/health answers. `iris start|stop|restart|status` are aliases.
 `irisd start|stop|restart|status` cycles the model process alone without
@@ -375,10 +375,9 @@ def health():
 # The routes behind each sidecar, as last2h names them (telemetry.kind_of).
 _SIDECAR_KINDS = {
     "vlm.jev": ["percept/vlm-jev"],
-    "video_embed": ["percept/video-embed"],
     "apple_vision": ["percept/aesthetics", "percept/ocr", "percept/labels", "percept/featureprint"],
     "gliner": ["gliner2-decide", "gliner2-extract"],
-    "embed8b": ["percept/embed-8b"],
+    "embed8b": ["percept/embed-8b", "percept/video-embed"],
     "siglip2": ["percept/siglip2"],
     "iqa": ["percept/iqa"],
     "rerank": ["percept/rerank"],
@@ -821,24 +820,25 @@ _VIDEO_EMBED_DOC = {
                               "precision": "8bit-mlx", "provider": "mac"}}}},
                   "422": {"description": "the upload is not a video ffmpeg can decode; do not retry"},
                   "500": {"description": "the model failed on a readable video; retry later"},
-                  "503": {"description": "video-embed disabled in iris.yml, still loading, or unreachable"}}}
+                  "503": {"description": "embed8b disabled in iris.yml, still loading, or unreachable"}}}
 
 
 @app.post("/percept/video-embed", tags=["percept"],
-          summary="Recall vector for a whole video, on this machine (video_embed.model) — video only",
+          summary="Recall vector for a whole video, from this machine's 8B embedder — video only",
           openapi_extra=_VIDEO_EMBED_DOC)
 async def percept_video_embed(request: Request):
-    """Relayed verbatim to iris/video_embed.py's POST /embed at video_embed.url: multipart
-    `video` (+ optional `text`, `fps`, `max_frames`). For VIDEOS only; images and text go
-    to /percept/embed-8b. Runs here so a large clip never crosses the network; the model
-    is video_embed.model, and its vectors get an index of their own. Its answer is
-    forwarded unchanged; disabled or unreachable → 503 backend_down."""
-    from . import video_embed
-    s = video_embed.settings()
+    """Relayed verbatim to iris/embed8b.py's POST /embed-video at embed8b.url, always on
+    this machine so a large clip never crosses the network: multipart `video` (+
+    optional `text`, `fps`, `max_frames`). For VIDEOS only; pictures and text go to
+    /percept/embed-8b. Its vectors get an index of their own. The answer is forwarded
+    unchanged; disabled or unreachable → 503 backend_down."""
+    from . import embed8b
+    s = embed8b.settings()
     if not s["enabled"]:
-        return _unconfigured("video_embed", "video_embed.enabled = true",
-                             "video-embed is disabled in iris.yml (video_embed.enabled)")
-    url = f"http://{s['host']}:{s['port']}/embed"
+        return _unconfigured("embed8b", "embed8b.enabled = true",
+                             "video embedding runs on this machine's 8B embedder, which is "
+                             "disabled in iris.yml (embed8b.enabled)")
+    url = f"http://{s['host']}:{s['port']}{embed8b.VIDEO_ROUTE}"
     return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
 
 

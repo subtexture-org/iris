@@ -50,7 +50,7 @@ CASES = [
     ("sidecar up", {"side": {"gliner": {"up": True, "status": 200}}}, True, []),
     ("sidecar loading", {"side": {"gliner": {"up": False, "status": 200, "loading": True}}}, False, ["gliner"]),
     ("sidecar failed", {"side": {"gliner": {"up": False, "status": 200, "error": "OSError"}}}, False, ["gliner"]),
-    ("sidecar not answering", {"side": {"video_embed": {"up": False, "error": "ConnectError"}}}, False, ["video_embed"]),
+    ("sidecar not answering", {"side": {"embed8b": {"up": False, "error": "ConnectError"}}}, False, ["embed8b"]),
     ("disabled sidecar ignored", {"side": {"gliner": {"enabled": False}}}, True, []),
     ("two things", {"ready": LOADING, "side": {"face": {"up": False}}}, False, ["face", "models"]),
 ]
@@ -75,7 +75,7 @@ def test_health_routes_and_status_agree(monkeypatch, name, rig, ok, down):
 def test_status_says_models_off_and_never_loading_when_models_are_switched_off(monkeypatch):
     door = _rig(monkeypatch, ready=NONE, models_off=True,
                 side={"gliner": {"up": True, "status": 200},
-                      "video_embed": {"up": False, "status": 200, "loading": True},
+                      "embed8b": {"up": False, "status": 200, "loading": True},
                       "dino": {"enabled": False}})
     from iris import paths
     body = TestClient(door.app).get("/iris/health").json()
@@ -85,7 +85,7 @@ def test_status_says_models_off_and_never_loading_when_models_are_switched_off(m
     assert f"door UP on :7406 (pid 4242)" in text and "auth permissive" in text
     assert str(paths.log_file("iris")) in text and str(paths.log_file("irisd")) in text
     assert str(paths.log_file("iris-gliner")) in text
-    assert "video_embed" in text and "loading" in text
+    assert "embed8b" in text and "loading" in text
     assert "arke" in text and "not managed by iris" in text
     assert "dino" not in text                                   # disabled: not listed
 
@@ -242,7 +242,7 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
     c = TestClient(door.app)
     img = {"image": ("a.png", b"PNG", "image/png")}
     cases = [("/percept/vlm-jev", {"json": {}}, "vlm.jev", "vlm.jev.enabled"),
-             ("/percept/video-embed", {"files": {"video": ("a.mp4", b"x")}}, "video_embed", "video_embed.enabled"),
+             ("/percept/video-embed", {"files": {"video": ("a.mp4", b"x")}}, "embed8b", "embed8b.enabled"),
              ("/percept/ocr", {"files": img}, "apple_vision", "apple_vision.enabled"),
              ("/gliner2-extract", {"json": {}}, "gliner", "gliner.enabled"),
              ("/gliner2-decide", {"json": {}}, "gliner", "gliner.enabled"),

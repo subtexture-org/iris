@@ -44,9 +44,10 @@ text vector from the same model can search the video index.
 
 The same clips through this server and through the 8B on a CUDA node (8-bit
 bitsandbytes language model, bf16 vision tower, a different transformers release)
-agree at cosine 0.94–0.99, so keep every video vector from one server: this one. The
-model is set in config (`video_embed.model` and `video_embed.weights`), so the older
-2B can still be run the same way.
+agree at cosine 0.94–0.99, so keep every video vector from one server: this one.
+
+One copy of the weights serves this route and the picture-and-text route
+(`/percept/embed-8b`, which tries an 8B node first and this machine when none can).
 
 ## How it looks at a video
 
@@ -67,9 +68,9 @@ Phone clips stored sideways with a rotation tag are read upright.
 | piece | where |
 |---|---|
 | route | `POST /percept/video-embed` on Iris, port 7406, relayed verbatim (600 s timeout) |
-| server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:7503 |
-| config | `video_embed` in iris.yml (`enabled`, `url`, `model`, `weights`, `precision`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
-| lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-video-embed.log` |
+| server | `iris/embed8b.py`, `POST /embed-video` (and `POST /embed` for pictures and text) on 127.0.0.1:7509; the video half is `iris/video_embed.py` |
+| config | `embed8b` in iris.yml (`enabled`, `url`, `weights`, `model`, `precision`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
+| lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-embed8b.log` |
 | memory | about 9 GB of weights for the 8B |
 | frames | ffmpeg / ffprobe from Homebrew |
 
@@ -78,6 +79,6 @@ Phone clips stored sideways with a rotation tag are read upright.
 `mlx_embeddings` 0.1.0 refuses video ("not supported by the custom MLX processor"). And
 `mlx_vlm`'s position code treats a whole video as one block of tokens, while Qwen3-VL's
 own code splits it per frame pair, because the timestamps sit between frames. Without
-that split the model fails outright (`Cannot max reduce zero size array`). The server
+that split the model fails outright (`Cannot max reduce zero size array`). The code
 brings in the transformers video processor and passes the frame grid one row per
 frame pair. Matching the CUDA node's vectors on the same clips is what shows the split is right.
