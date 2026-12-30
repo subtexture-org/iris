@@ -2,7 +2,6 @@
 
     POST /segment   prompts=<a,b,c> image=<file> [confidence] [polygon_verts] → {"regions":[…]}
     POST /embed     image=<file> [text=<str>] | text=<str>                  → {"vector":[…],"dim":2048}  (image+text → ONE joint vector)
-    POST /embed-video  video=<file> [text] [fps] [max_frames]               → {"vector":[…],"dim","frames","frame_times",…}  (one vector per video)
     POST /pose      image=<file> [with_keypoints]                           → {"skeleton_png_b64","keypoints"}
     POST /depth     image=<file>                                            → {"depth_png_b64","min","max","width","height"}
     GET  /healthz                                                           → 200 once every model in PERCEPT_MODELS is hot, 503 before
@@ -157,35 +156,6 @@ class _Qwen3VLForEmbedding:
         # padding_side right, like mlx_embeddings' prepare_embedding_inputs
         self.processor = Qwen3VLProcessor.from_pretrained(repo, padding_side="right")
 
-    def embed_video(self, path: str, text: Optional[str], fps: float, max_frames: int) -> dict:
-        """One vector for a whole video, in the same space as /embed: same instruction,
-        same last-token pooling. Frames as iris/video_embed.py takes them (_video_frames)."""
-        import torch
-        from transformers.video_utils import VideoMetadata
-        arr, src_fps, idx, dur = _video_frames(path, fps, max_frames)
-        content = [{"type": "video"}] + ([{"type": "text", "text": text}] if text else [])
-        conv = [{"role": "system", "content": [{"type": "text", "text": EMBED_INSTRUCTION}]},
-                {"role": "user", "content": content}]
-        prompt = self.processor.apply_chat_template([conv], tokenize=False, add_generation_prompt=True)
-        meta = VideoMetadata(total_num_frames=int(round(dur * src_fps)), fps=src_fps, duration=dur,
-                             frames_indices=idx.tolist(), width=arr.shape[2], height=arr.shape[1])
-        batch = self.processor(text=prompt, videos=[arr], video_metadata=[meta], do_sample_frames=False,
-                               size={"longest_edge": VIDEO_TOTAL_PIXELS, "shortest_edge": VIDEO_MIN_PIXELS},
-                               return_tensors="pt", padding=True, truncation=True,
-                               max_length=EMBED_MAX_LENGTH)
-        tokens = int(batch["input_ids"].shape[1])
-        batch = {k: (v.to("cuda") if hasattr(v, "to") else v) for k, v in batch.items()}
-        with torch.inference_mode():
-            hidden = self.model(**batch)
-            mask = batch["attention_mask"]
-            last = mask.shape[1] - mask.flip(dims=[1]).argmax(dim=1) - 1
-            pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), last]
-            vec = torch.nn.functional.normalize(pooled.float(), p=2, dim=-1)[0].cpu().numpy()
-        return {"vector": vec.astype(np.float32).tolist(), "dim": int(vec.shape[0]),
-                "frames": int(len(arr)), "frame_times": [round(float(i) / src_fps, 3) for i in idx],
-                "duration_seconds": round(dur, 3), "input_tokens": tokens,
-                "truncated": tokens >= EMBED_MAX_LENGTH}
-
     def embed(self, item: dict) -> np.ndarray:
         import torch
         content = []
@@ -214,75 +184,6 @@ class _Qwen3VLForEmbedding:
             pooled = hidden[torch.arange(hidden.shape[0], device=hidden.device), last]
             vec = torch.nn.functional.normalize(pooled.float(), p=2, dim=-1)
         return vec[0].cpu().numpy().astype(np.float32)
-
-
-# Video frames, exactly as iris/video_embed.py takes them (Qwen3-VL-Embedding's own video
-# defaults): 1 frame a second, at most 64, an even count of at least 2, about 7.9
-# megapixels across all frames together. ffmpeg decodes, so a rotated phone clip comes
-# out upright.
-VIDEO_FPS = 1.0
-VIDEO_MAX_FRAMES = 64
-VIDEO_TOTAL_PIXELS = 10 * 768 * 32 * 32
-VIDEO_MIN_PIXELS = 128 * 32 * 32
-
-
-class _VideoUnreadable(Exception):
-    pass
-
-
-def _video_tail(err: str, path: str) -> str:
-    return err.replace(path, "<upload>").strip().splitlines()[-1][:160] if err.strip() else ""
-
-
-def _video_probe(path: str) -> tuple:
-    import json
-    import subprocess
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height,avg_frame_rate:stream_side_data=rotation"
-                        ":stream_tags=rotate:format=duration,format_name", "-of", "json", path],
-                       capture_output=True, text=True)
-    try:
-        d = json.loads(r.stdout)
-        st, fmt = d["streams"][0], d["format"]
-    except Exception as e:                                     # noqa: BLE001
-        raise _VideoUnreadable(f"no video stream found ({_video_tail(r.stderr, path) or type(e).__name__})")
-    if "image2" in fmt.get("format_name", "") or fmt.get("format_name", "").endswith("_pipe"):
-        raise _VideoUnreadable(f"this is a still image ({fmt['format_name']}), not a video")
-    try:
-        num, den = st["avg_frame_rate"].split("/")
-        w, h, fps, dur = int(st["width"]), int(st["height"]), float(num) / float(den), float(fmt["duration"])
-    except Exception as e:                                     # noqa: BLE001
-        raise _VideoUnreadable(f"no usable video stream ({type(e).__name__})")
-    rot = st.get("tags", {}).get("rotate")
-    for sd in st.get("side_data_list", []):
-        rot = sd.get("rotation", rot)
-    if rot is not None and abs(int(float(rot))) % 180 == 90:
-        w, h = h, w
-    return w, h, fps, dur
-
-
-def _video_frames(path: str, fps: float, max_frames: int):
-    import subprocess
-    w, h, src_fps, dur = _video_probe(path)
-    if not (w and h and src_fps > 0 and dur > 0):
-        raise _VideoUnreadable(f"no usable video stream ({w}x{h}, {src_fps} fps, {dur} s)")
-    total = max(1, int(round(dur * src_fps)))
-    k = max(2, min(max_frames, int(dur * fps)))
-    k -= k % 2
-    idx = np.linspace(0, total - 1, k).round().astype(int)
-    sel = "+".join(f"eq(n\\,{i})" for i in idx)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", f"select='{sel}'",
-                        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                       capture_output=True)
-    n = len(r.stdout) // (w * h * 3)
-    if r.returncode != 0 or n < 1 or len(r.stdout) % (w * h * 3):
-        raise _VideoUnreadable(f"ffmpeg decoded no clean frames "
-                               f"({_video_tail(r.stderr.decode(errors='replace'), path)})")
-    arr = np.frombuffer(r.stdout[: n * w * h * 3], np.uint8).reshape(n, h, w, 3)
-    if n % 2:                                                  # keep frames in pairs
-        arr = np.concatenate([arr, arr[-1:]])
-        idx = np.append(idx[:n], idx[n - 1])
-    return arr, src_fps, idx[: len(arr)], dur
 
 
 def _load_embed():
@@ -516,34 +417,6 @@ def _segment(model, path: Path, prompts: list, confidence: float, polygon_verts:
                 "verts": nv,
             })
     return regions
-
-
-@app.post("/embed-video")
-async def embed_video(video: Optional[UploadFile] = File(None), text: Optional[str] = Form(None),
-                      fps: Optional[float] = Form(None), max_frames: Optional[int] = Form(None)):
-    """One vector for a whole video, in the same space as /embed. Same answer shape as
-    iris/video_embed.py's POST /embed, so the door can send a video to either."""
-    model = _require("embed")
-    if video is None:
-        raise HTTPException(400, "video required")
-    f = fps if fps and fps > 0 else VIDEO_FPS
-    m = max_frames if max_frames and max_frames >= 2 else VIDEO_MAX_FRAMES
-    suffix = os.path.splitext(video.filename or "")[1] or ".mp4"
-    t0 = time.time()
-    with tempfile.NamedTemporaryFile(suffix=suffix, prefix="percept-video-") as tmp:
-        while chunk := await video.read(8 << 20):
-            tmp.write(chunk)
-        tmp.flush()
-        try:
-            out = await _work("embed", model.embed_video, tmp.name, text or None, f, m)
-        except _VideoUnreadable as e:
-            raise HTTPException(422, f"embed-video: video could not be decoded ({e})")
-        except HTTPException:
-            raise
-        except Exception as e:                                 # noqa: BLE001
-            raise _failed("embed-video", e)
-    _log(f"embed-video: {out['frames']} frames {out['input_tokens']} tokens {time.time() - t0:.1f} s")
-    return out | {"elapsed_seconds": round(time.time() - t0, 3)} | _PROVENANCE["embed"]
 
 
 @app.post("/embed")

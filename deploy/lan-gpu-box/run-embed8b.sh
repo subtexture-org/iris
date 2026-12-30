@@ -20,7 +20,7 @@ echo "8B app pid $!"
 fi
 if listening "${LISTEN##*:}"; then echo "gate already on $LISTEN"; else
 nohup python3 "$(dirname "$0")/gate.py" --listen "$LISTEN" --upstream 127.0.0.1:7870 \
-    --auth-file "$D/api-auth" --health /healthz=/healthz --post /embed --post /embed-video \
+    --auth-file "$D/api-auth" --health /healthz=/healthz --post /embed \
     >> "$D/gate.log" 2>&1 < /dev/null &
 echo "gate pid $! on $LISTEN"
 fi

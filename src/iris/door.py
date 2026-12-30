@@ -375,6 +375,7 @@ def health():
 # The routes behind each sidecar, as last2h names them (telemetry.kind_of).
 _SIDECAR_KINDS = {
     "vlm.jev": ["percept/vlm-jev"],
+    "video_embed": ["percept/video-embed"],
     "apple_vision": ["percept/aesthetics", "percept/ocr", "percept/labels", "percept/featureprint"],
     "gliner": ["gliner2-decide", "gliner2-extract"],
     "embed8b": ["percept/embed-8b"],
@@ -403,8 +404,6 @@ def _configured_capabilities() -> list[str]:
             caps += ["percept/segment", "percept/embed", "percept/pose"]
         if nodes:
             caps.append("percept/depth")
-        if percept.snapshot().get("embed8bReady"):
-            caps.append("percept/video-embed")
     if vlm.spec() is not None or vlm.local_spec() is not None or phala.spec() is not None:
         caps.append("percept/vlm")
     for name in ("face", "dino"):
@@ -813,41 +812,34 @@ _VIDEO_EMBED_DOC = {
             "fps": {"type": "number", "description": "frames per second of video to look at; server default 1"},
             "max_frames": {"type": "integer",
                            "description": "most frames, spread evenly over the clip; server default 64"}}}}}},
-    "responses": {"200": {"description": "One vector for the whole video, in the same space as /percept/embed-8b",
+    "responses": {"200": {"description": "One vector for the whole video, for a video index of its own",
                           "content": {"application/json": {"example": {
                               "vector": [0.0123, -0.0456, "... 4096 numbers"], "dim": 4096, "frames": 12,
                               "frame_times": [0.0, 1.0, 2.0, "..."], "duration_seconds": 12.042,
                               "input_tokens": 3725, "truncated": False, "elapsed_seconds": 6.1,
                               "model": "Qwen/Qwen3-VL-Embedding-8B",
-                              "precision": "int8-bnb-cuda", "provider": "clxbox"}}}},
+                              "precision": "8bit-mlx", "provider": "mac"}}}},
                   "422": {"description": "the upload is not a video ffmpeg can decode; do not retry"},
                   "500": {"description": "the model failed on a readable video; retry later"},
-                  "503": {"description": "percept disabled in iris.yml, or no 8B embedder node up"}}}
+                  "503": {"description": "video-embed disabled in iris.yml, still loading, or unreachable"}}}
 
 
 @app.post("/percept/video-embed", tags=["percept"],
-          summary="Recall vector for a whole video (Qwen3-VL-Embedding-8B on an 8B node) — video only",
+          summary="Recall vector for a whole video, on this machine (video_embed.model) — video only",
           openapi_extra=_VIDEO_EMBED_DOC)
 async def percept_video_embed(request: Request):
-    """Relayed verbatim to an 8B embedder node's POST /embed-video (hostname or static
-    node name embed8b-…, deploy/salad-percept/app.py): multipart `video` (+ optional
-    `text`, `fps`, `max_frames`). For VIDEOS only; images and text go to
-    /percept/embed-8b, whose index the vector shares (same model, instruction and
-    pooling). Its answer is forwarded unchanged. No 8B node up → 503 backend_down:
-    there is no fallback, since any other model's vector would land in the wrong index."""
-    from . import percept
-    if percept.spec() is None:
-        return _unconfigured("percept", "percept.enabled = true",
-                             "video embedding runs on an 8B embedder node and percept is "
-                             "disabled in iris.yml (percept.enabled)")
-    body = await request.body()
-    ctype = request.headers.get("content-type", "application/octet-stream")
-    out = await asyncio.to_thread(percept.forward, "embed-video", body, ctype, "embed8b")
-    if out is not None:
-        status, content, out_ctype = out
-        return Response(content=content, status_code=status, media_type=out_ctype)
-    return _unavailable(503, "no 8B embedder node could take the video (ready: "
-                             f"{percept.snapshot().get('embed8bReady') or []})")
+    """Relayed verbatim to iris/video_embed.py's POST /embed at video_embed.url: multipart
+    `video` (+ optional `text`, `fps`, `max_frames`). For VIDEOS only; images and text go
+    to /percept/embed-8b. Runs here so a large clip never crosses the network; the model
+    is video_embed.model, and its vectors get an index of their own. Its answer is
+    forwarded unchanged; disabled or unreachable → 503 backend_down."""
+    from . import video_embed
+    s = video_embed.settings()
+    if not s["enabled"]:
+        return _unconfigured("video_embed", "video_embed.enabled = true",
+                             "video-embed is disabled in iris.yml (video_embed.enabled)")
+    url = f"http://{s['host']}:{s['port']}/embed"
+    return await _relay(url, request, label="video-embed", timeout=600, default_ctype="", stream=True)
 
 
 async def _vector_sidecar(name: str, request: Request) -> Response:
