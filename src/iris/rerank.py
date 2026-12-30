@@ -20,7 +20,13 @@ higher is more relevant. `logits` is the raw "yes" minus "no". Each image (query
 document) is scaled down, keeping its shape, to at most `max_image_tokens` tokens of
 32 x 32 pixels; smaller is faster and coarser.
 
-The score is read in two steps, `_last_hidden` then `_score`, so a later experiment can
+Two ways to run it. With `rerank.weights` unset, PyTorch loads `rerank.model` in fp16 on
+the Apple GPU (fp32 on a CPU). With `rerank.weights` set to an MLX copy (quantised, e.g.
+8-bit; `python -m iris.rerank --make-weights <folder>` makes one from `rerank.model`), MLX
+runs it at about half the memory, one pair at a time; inputs are built by the same
+processor and the score is the same "yes" minus "no" at the last position.
+
+On the PyTorch path the score is read in two steps, `_last_hidden` then `_score`, so a later experiment can
 change the hidden state between them, or hook a decoder layer
 (`model.model.language_model.layers`), without touching how inputs are built.
 """
@@ -52,6 +58,8 @@ SYSTEM = ('Judge whether the Document meets the requirements based on the Query 
 def settings() -> dict:
     s = vecserver.settings(SECTION, DEFAULT_URL, DEFAULT_MODEL)
     return s | {"device": str(s.get("device") or "auto"),
+                "weights": os.path.expanduser(str(s.get("weights") or "")),
+                "precision": str(s.get("precision") or "8bit-mlx"),
                 "image_tokens": int(s.get("image_tokens") or 512),
                 "batch": int(s.get("batch") or 8),
                 "max_documents": int(s.get("max_documents") or 100)}
@@ -77,6 +85,38 @@ def _load(s: dict, dev: str):
     # it gives the same number as the difference of the two full logits.
     yes_no = (w[vocab["yes"]] - w[vocab["no"]]).to(dtype)
     return {"lm": lm, "processor": processor, "yes_no": yes_no, "device": dev}
+
+
+def _load_mlx(s: dict):
+    """The MLX copy at rerank.weights, and the processor of rerank.model."""
+    from mlx_vlm.utils import load_model
+    from pathlib import Path
+    from transformers import AutoProcessor
+    print(f"iris.rerank: loading {s['weights']} (MLX) ...", file=sys.stderr)
+    model = load_model(Path(s["weights"]))
+    processor = AutoProcessor.from_pretrained(s["model"])
+    vocab = processor.tokenizer.get_vocab()
+    return {"mlx": model, "processor": processor, "yes": vocab["yes"], "no": vocab["no"]}
+
+
+def _mlx_logit(state, inputs) -> float:
+    """"yes" minus "no" at the last position, for one unpadded pair."""
+    import mlx.core as mx
+    out = state["mlx"](mx.array(inputs["input_ids"]),
+                       pixel_values=mx.array(inputs["pixel_values"]),
+                       image_grid_thw=mx.array(inputs["image_grid_thw"]))
+    last = getattr(out, "logits", out)[0, -1].astype(mx.float32)
+    x = last[state["yes"]] - last[state["no"]]
+    mx.eval(x)
+    return float(x.item())
+
+
+def make_weights(out: str, source: str, bits: int = 8) -> None:
+    """Download `source` and write an MLX copy quantised to `bits` to `out`."""
+    from mlx_vlm.convert import convert
+    out = os.path.expanduser(out)
+    convert(hf_path=source, mlx_path=out, quantize=True, q_bits=bits)
+    print(f"iris.rerank: wrote {out}; set rerank.weights to it", file=sys.stderr)
 
 
 def fit(image, tokens: int):
@@ -113,7 +153,6 @@ def _score(state, hidden):
 
 def _compute(state, query: str | None, query_path: str | None, doc_paths: list[str],
              instruction: str, tokens: int, batch: int) -> dict:
-    import torch
     proc = state["processor"]
     qimg = fit(vecserver.open_image(query_path), tokens) if query_path else None
     docs = []
@@ -125,13 +164,19 @@ def _compute(state, query: str | None, query_path: str | None, doc_paths: list[s
     text = proc.apply_chat_template(_messages(instruction, query, qimg is not None),
                                     tokenize=False, add_generation_prompt=True)
     logits: list[float] = []
-    with torch.no_grad():
-        for i in range(0, len(docs), batch):
-            chunk = docs[i:i + batch]
-            images = [im for d in chunk for im in ([qimg, d] if qimg is not None else [d])]
-            inputs = proc(text=[text] * len(chunk), images=images, padding=True,
-                          return_tensors="pt").to(state["device"])
-            logits += _score(state, _last_hidden(state, inputs)).cpu().tolist()
+    if "mlx" in state:                            # one pair at a time: no padding to mask
+        for d in docs:
+            images = [qimg, d] if qimg is not None else [d]
+            logits.append(_mlx_logit(state, proc(text=[text], images=images, return_tensors="np")))
+    else:
+        import torch
+        with torch.no_grad():
+            for i in range(0, len(docs), batch):
+                chunk = docs[i:i + batch]
+                images = [im for d in chunk for im in ([qimg, d] if qimg is not None else [d])]
+                inputs = proc(text=[text] * len(chunk), images=images, padding=True,
+                              return_tensors="pt").to(state["device"])
+                logits += _score(state, _last_hidden(state, inputs)).cpu().tolist()
     return {"scores": [round(1 / (1 + math.exp(-x)), 6) for x in logits],
             "logits": [round(x, 4) for x in logits], "n": len(logits),
             "image_tokens": tokens, "instruction": instruction}
@@ -198,12 +243,20 @@ def make_app(s: dict, provenance: dict, load) -> FastAPI:
 
 
 def main(argv: list[str]) -> None:
-    del argv
     s = settings()
-    dev = device(s["device"])
-    precision = f"{'fp32' if dev == 'cpu' else 'fp16'}-torch-{dev}"
-    provenance = {"model": s["model"], "precision": precision, "provider": "local"}
-    vecserver.serve("rerank", ROUTE, s, make_app(s, provenance, lambda: _load(s, dev)))
+    if argv[:1] == ["--make-weights"]:
+        if len(argv) != 2:
+            sys.exit("usage: python -m iris.rerank --make-weights <folder>")
+        return make_weights(argv[1], s["model"])
+    if s["weights"]:
+        provenance = {"model": s["model"], "precision": s["precision"], "provider": "local"}
+        load = lambda: _load_mlx(s)               # noqa: E731
+    else:
+        dev = device(s["device"])
+        precision = f"{'fp32' if dev == 'cpu' else 'fp16'}-torch-{dev}"
+        provenance = {"model": s["model"], "precision": precision, "provider": "local"}
+        load = lambda: _load(s, dev)              # noqa: E731
+    vecserver.serve("rerank", ROUTE, s, make_app(s, provenance, load))
 
 
 if __name__ == "__main__":
