@@ -143,10 +143,18 @@ def _stale(s: dict) -> bool:
     return age >= float(s.get("refresh_s", 20) or 20)
 
 
+# A node named for one gaze (depth-..., pose-..., segment-...) runs only that model, such
+# as a small CPU server on the local network. It is tried before the shared nodes.
+GAZE_KINDS = ("depth", "pose", "segment")
+
+
 def kind_of(name: str, s: dict) -> str:
-    """"embed8b" for a node whose hostname carries the 8B-embedder prefix, else "percept"."""
+    """"embed8b" for a node whose hostname carries the 8B-embedder prefix, the gaze for a
+    node named for one gaze (GAZE_KINDS), else "percept"."""
     prefix = str(s.get("embed8b_prefix") or "embed8b-")
-    return "embed8b" if name.startswith(prefix) else "percept"
+    if name.startswith(prefix):
+        return "embed8b"
+    return next((g for g in GAZE_KINDS if name.startswith(g + "-")), "percept")
 
 
 def static_nodes(s: dict) -> dict[str, dict]:

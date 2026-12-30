@@ -76,7 +76,9 @@ def test_local_gazes_are_plain_forwards_and_percept_routes_try_a_node_first(monk
     answers = {"segment": (200, b'{"regions": [{"prompt": "dog"}]}', "application/json"),
                "embed": None}
 
-    def fake_forward(gaze, body, content_type):
+    def fake_forward(gaze, body, content_type, kind="percept"):
+        if kind != "percept":
+            return None                                  # no node that runs only this gaze
         seen.append((gaze, body, content_type))
         return answers[gaze]
     monkeypatch.setattr(percept, "forward", fake_forward)
@@ -111,7 +113,7 @@ def test_percept_route_returns_the_nodes_status_and_bytes_verbatim(monkeypatch):
     from iris import door, percept
     _nodes_mode(monkeypatch)
     monkeypatch.setattr(percept, "forward",
-                        lambda gaze, body, ctype: (422, b'{"detail": "prompts required"}', "application/json"))
+                        lambda gaze, body, ctype, kind="percept": (422, b'{"detail": "prompts required"}', "application/json"))
     from fastapi.testclient import TestClient
     c = TestClient(door.app)
     r = c.post("/percept/segment", files={"image": ("a.png", b"PNG")})
@@ -179,7 +181,9 @@ def test_percept_depth_route_forwards_to_node(monkeypatch):
     _nodes_mode(monkeypatch)
     seen = []
 
-    def fake_forward(gaze, body, content_type):
+    def fake_forward(gaze, body, content_type, kind="percept"):
+        if kind != "percept":
+            return None                                  # no node that runs only depth
         seen.append((gaze, body, content_type))
         return 200, b'{"depth_png_b64": "b64data", "min": 0.1, "max": 10.0}', "application/json"
 
@@ -462,3 +466,22 @@ def test_forward_keeps_bodies_too_big_for_salad_on_fixed_nodes(monkeypatch):
     percept.forward("embed", b"x" * 5, "image/png", "embed8b")
     assert tried == ["http://salad:8000/embed"]
     assert percept._inflight.get("http://salad:8000", 0) == 0
+
+
+def test_a_node_named_for_one_gaze_gets_only_that_gaze_and_comes_first(monkeypatch):
+    from iris import door, percept
+    assert percept.kind_of("depth-cpu-box", {}) == "depth"
+    assert percept.kind_of("pose-cpu-box", {}) == "pose"
+    assert percept.kind_of("embed8b-gpu-box", {}) == "embed8b"
+    assert percept.kind_of("salad-percept-1", {}) == "percept"
+    _nodes_mode(monkeypatch)
+    kinds = []
+
+    def fake_forward(gaze, body, content_type, kind="percept"):
+        kinds.append(kind)
+        return 200, b'{"from": "%s"}' % kind.encode(), "application/json"
+
+    monkeypatch.setattr(percept, "forward", fake_forward)
+    from fastapi.testclient import TestClient
+    r = TestClient(door.app).post("/percept/depth", files={"image": ("a.png", b"PNG")})
+    assert r.json() == {"from": "depth"} and kinds == ["depth"]
