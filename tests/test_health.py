@@ -129,7 +129,9 @@ def test_iris_health_keeps_its_fields_and_adds_the_stack_ones(monkeypatch):
                 "processedBuckets", "failedBuckets"):
         assert key in l2
     assert l2["processed"] == 4 and l2["meanMs"] == 265.0 and len(l2["processedBuckets"]) == 24
-    assert l2["byKind"] == {"render": {"processed": 4, "failed": 0, "meanMs": 265.0}}
+    r = l2["byKind"]["render"]
+    assert list(l2["byKind"]) == ["render"] and (r["processed"], r["failed"], r["meanMs"]) == (4, 0, 265.0)
+    assert sum(r["processedBuckets"]) == 4
     # the additions
     assert l2["maxMs"] == 1000.0 and l2["p95Ms"] == 1000.0
     assert body["version"] == iris.__version__
@@ -328,9 +330,24 @@ def test_a_failed_request_is_counted_as_failed_and_not_as_processed():
     ring.record("percept/depth", False, 2.0, now=t0)
     snap = ring.snapshot(now=t0)
     assert (snap["processed"], snap["failed"], snap["meanMs"]) == (1, 2, 134.0)
-    assert snap["byKind"] == {"percept/depth": {"processed": 0, "failed": 1, "meanMs": 2.0},
-                              "render": {"processed": 1, "failed": 1, "meanMs": 200.0}}
+    assert {k: {f: v[f] for f in ("processed", "failed", "meanMs")} for k, v in snap["byKind"].items()} == \
+        {"percept/depth": {"processed": 0, "failed": 1, "meanMs": 2.0},
+         "render": {"processed": 1, "failed": 1, "meanMs": 200.0}}
     assert (snap["processedBuckets"][-1], snap["failedBuckets"][-1]) == (1, 2)
+
+
+def test_each_route_has_its_own_sparkline():
+    from iris import telemetry
+    ring, t0 = telemetry.Last2h(), 1_000_000 * 300
+    ring.record("percept/depth", True, 5.0, now=t0 - 600)       # two buckets back
+    ring.record("percept/depth", True, 5.0, now=t0)
+    ring.record("percept/depth", False, 5.0, now=t0)
+    ring.record("percept/pose", True, 5.0, now=t0)
+    by = ring.snapshot(now=t0)["byKind"]
+    assert len(by["percept/depth"]["processedBuckets"]) == telemetry.BUCKETS
+    assert by["percept/depth"]["processedBuckets"][-3:] == [1, 0, 1]
+    assert by["percept/depth"]["failedBuckets"][-3:] == [0, 0, 1]
+    assert by["percept/pose"]["processedBuckets"][-3:] == [0, 0, 1]
 
 
 def test_a_helper_that_names_its_model_has_it_in_its_entry(monkeypatch):

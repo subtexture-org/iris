@@ -6,7 +6,9 @@ so GET /iris/health only reads memory.
 last2h: 24 buckets of 5 minutes. Each finished request adds one to its bucket, under a
 `kind` named by its path (percept/vlm, percept/embed, render, gen, ...). A request that
 ends in 5xx counts as failed and every other one as processed: the two never overlap,
-and meanMs is over both. GET requests are not counted: they are health checks and
+and meanMs is over both. Each kind under `byKind` carries its own processedBuckets and
+failedBuckets (oldest first), so every route can be drawn as its own sparkline. GET
+requests are not counted: they are health checks and
 queue polls, not work.
 
 Sidecars: the processes Iris relays to on this machine (vlm.local, vlm.jev,
@@ -61,6 +63,7 @@ class Last2h:
         n = int((time.time() if now is None else now) // BUCKET_S)
         oldest = n - BUCKETS + 1
         totals: dict[str, list] = {}
+        series: dict[str, list] = {}                      # kind -> [processed per bucket, failed per bucket]
         per_p = [0] * BUCKETS                             # oldest to newest
         per_f = [0] * BUCKETS
         samples: list[float] = []
@@ -77,6 +80,9 @@ class Last2h:
                         t[2] += ms
                         per_p[idx - oldest] += p
                         per_f[idx - oldest] += f
+                        sp, sf = series.setdefault(k, [[0] * BUCKETS, [0] * BUCKETS])
+                        sp[idx - oldest] += p
+                        sf[idx - oldest] += f
         processed = sum(t[0] for t in totals.values())
         failed = sum(t[1] for t in totals.values())
         calls = processed + failed
@@ -90,7 +96,8 @@ class Last2h:
             "p95Ms": round(p95, 1),
             "maxMs": round(longest, 1),
             "byKind": {k: {"processed": p, "failed": f,
-                           "meanMs": round(ms / (p + f), 1) if p + f else None}
+                           "meanMs": round(ms / (p + f), 1) if p + f else None,
+                           "processedBuckets": series[k][0], "failedBuckets": series[k][1]}
                        for k, (p, f, ms) in sorted(totals.items())},
             "bucketSeconds": BUCKET_S,
             "bucketStartEpoch": oldest * BUCKET_S,
