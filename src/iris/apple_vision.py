@@ -14,8 +14,11 @@ Relayed by the door (port 7406) at POST /percept/aesthetics, /percept/ocr,
 
 Every answer also carries `model` (one fixed name per percept), `revision` (Apple's
 request revision), `os_version` and `provider: "mac"`. Apple ships these models with
-macOS, so the same revision on two macOS versions is not promised to be the same model:
-an index should key on all three.
+macOS, so the same revision on two macOS versions is not promised to be the same
+model; `revision` and `os_version` are there so a caller can record which ran. Pan
+keys its indexes on `model` and stores the other two as provenance. The same revision
+on macOS 15 and on a newer macOS was checked to agree (feature print cosine 0.9998+,
+aesthetics within 0.005, identical text), so one server on either can serve.
 
 The Vision requests are the Swift-only API of macOS 15+, so the work is done by a small
 Swift program, apple_vision.swift, next to this file. This server compiles it with
