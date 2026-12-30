@@ -242,7 +242,6 @@ def test_a_capability_that_is_off_says_so_in_a_form_a_program_can_act_on(monkeyp
     c = TestClient(door.app)
     img = {"image": ("a.png", b"PNG", "image/png")}
     cases = [("/percept/vlm-jev", {"json": {}}, "vlm.jev", "vlm.jev.enabled"),
-             ("/percept/video-embed", {"files": {"video": ("a.mp4", b"x")}}, "video_embed", "video_embed.enabled"),
              ("/percept/ocr", {"files": img}, "apple_vision", "apple_vision.enabled"),
              ("/gliner2-extract", {"json": {}}, "gliner", "gliner.enabled"),
              ("/gliner2-decide", {"json": {}}, "gliner", "gliner.enabled"),

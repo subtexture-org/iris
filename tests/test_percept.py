@@ -485,3 +485,22 @@ def test_a_node_named_for_one_gaze_gets_only_that_gaze_and_comes_first(monkeypat
     from fastapi.testclient import TestClient
     r = TestClient(door.app).post("/percept/depth", files={"image": ("a.png", b"PNG")})
     assert r.json() == {"from": "depth"} and kinds == ["depth"]
+
+
+def test_a_video_goes_to_an_8b_node_and_nowhere_else(monkeypatch):
+    from iris import door, percept
+    _nodes_mode(monkeypatch)
+    calls = []
+
+    def fake_forward(gaze, body, content_type, kind="percept"):
+        calls.append((gaze, kind))
+        return answer
+    monkeypatch.setattr(percept, "forward", fake_forward)
+    from fastapi.testclient import TestClient
+    c = TestClient(door.app)
+    answer = (200, b'{"dim": 4096}', "application/json")
+    r = c.post("/percept/video-embed", files={"video": ("a.mp4", b"MP4")})
+    assert r.json() == {"dim": 4096} and calls == [("embed-video", "embed8b")]
+    answer = None                                    # no 8B node: no other model stands in
+    r = c.post("/percept/video-embed", files={"video": ("a.mp4", b"MP4")})
+    assert r.status_code == 503 and r.json()["reason"] == "backend_down"
