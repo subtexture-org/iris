@@ -1,7 +1,7 @@
-# POST /percept/video-embed — one vector per video, on the Mac
+# POST /percept/video-embed — one vector per video, from the 8B embedder
 
-Embeds a video clip locally without sending large video files over the network,
-keeping the remote perception image lightweight.
+Embeds a whole video clip with Qwen3-VL-Embedding-8B on an 8B embedder node, in the
+same space as `/percept/embed-8b`.
 
 ## Calling it
 
@@ -19,33 +19,29 @@ curl -F video=@clip.mp4 http://127.0.0.1:7406/percept/video-embed
 Answer:
 
 ```json
-{"vector": [... 2048 floats, unit length ...], "dim": 2048, "frames": 12,
- "frame_times": [0.0, 1.0, ...], "duration_seconds": 12.042,
- "input_tokens": 3725, "truncated": false, "elapsed_seconds": 6.3,
- "model": "mlx-community/Qwen3-VL-Embedding-2B-8bit", "precision": "8bit-mlx", "provider": "mac"}
+{"vector": [... 4096 floats, unit length ...], "dim": 4096, "frames": 6,
+ "frame_times": [0.0, 1.208, ...], "duration_seconds": 6.0,
+ "input_tokens": 1640, "truncated": false, "elapsed_seconds": 1.9,
+ "model": "Qwen/Qwen3-VL-Embedding-8B", "precision": "int8-bnb-cuda", "provider": "gpu-box"}
 ```
 
 | status | meaning | caller should |
 |---|---|---|
 | 200 | a real vector | store it |
-| 422 | not a video ffmpeg can decode, or a still image | stop asking; images go to `/percept/embed` |
+| 422 | not a video ffmpeg can decode, or a still image | stop asking; images go to `/percept/embed-8b` |
 | 500 | the model failed on a readable video | ask again later |
-| 503 | disabled in iris.yml, still loading, or the server is down (`reason: backend_down`) | ask again later |
+| 503 | no 8B embedder node is up, or percept is disabled (`reason: backend_down`) | ask again later |
 
-**Videos only.** Images and text keep going to `/percept/embed`.
+**Videos only.** Images and text go to `/percept/embed-8b`. There is no fallback to
+another model: any other vector would land in the wrong index.
 
-## Same index as images and text
+## Same index as 8B images and text
 
-The model is Qwen3-VL-Embedding-2B, the same one behind `/embed` (Mac, 8-bit MLX) and
-`/percept/embed` (Salad, bf16), with the same instruction ("Represent the user's
-input."), last-token pooling and unit length. A video vector can be compared directly
-with image and text vectors, so they all belong in the one `qwen3-vl-embedding-2b`
-index.
-
-The same frames run through this server (8-bit MLX) and through the bf16 PyTorch
-model agree at cosine **~0.999**, matching the ~0.998 agreement measured for still
-images between 8-bit MLX and bf16 CUDA. Text queries against matching video clips
-score substantially higher (~0.50–0.64 cosine) than unrelated descriptions (~0.11–0.26).
+The node uses the same model, instruction ("Represent the user's input."), last-token
+pooling and unit length as its `/embed`, so a video vector can be compared directly
+with 8B image and text vectors and belongs in the same index. A clip made from one
+still picture scores about 0.91 cosine against that picture's image vector; an
+unrelated clip scores about 0.10.
 
 ## How it looks at a video
 
@@ -57,29 +53,14 @@ Qwen3-VL-Embedding's own video defaults (QwenLM/Qwen3-VL-Embedding,
   smaller frames;
 - each frame carries its time in the prompt (`<3.5 seconds>`), as the model was trained.
 
-| clip | frames | frame size | tokens | time |
-|---|---|---|---|---|
-| 12 s, 1280×1728 | 12 | about 928×672 | 3,725 | 4–8 s |
-| 193 s, 1280×1728, 100 MB | 64 | about 384×288 | 3,779 | 10.6 s |
-
-Phone clips stored sideways with a rotation tag are read upright.
+Phone clips stored sideways with a rotation tag are read upright (ffmpeg decodes them).
 
 ## Where it runs
 
 | piece | where |
 |---|---|
-| route | `POST /percept/video-embed` on Iris, port 7406, relayed verbatim (600 s timeout) |
-| server | `iris/video_embed.py`, `POST /embed` and `GET /health` on 127.0.0.1:7503 |
-| config | `video_embed` in iris.yml (`enabled`, `url`, `model`, `fps`, `max_frames`, `total_pixels`, `cache_limit_gb`) |
-| lifecycle | `iris start` raises it, `iris stop` stops it; log `<state>/logs/iris-video-embed.log` |
-| memory | 5.6 GB footprint after a few clips (2.5 GB of weights) |
-| frames | ffmpeg / ffprobe from Homebrew |
+| route | `POST /percept/video-embed` on Iris, port 7406, relayed verbatim to an 8B node |
+| node | `POST /embed-video` on the percept app (`deploy/salad-percept/app.py`) loaded as an 8B embedder: a Salad `embed8b-…` node, or a fixed node named `embed8b-…` in `percept.static_nodes` (see `deploy/lan-gpu-box`) |
+| frames | ffmpeg / ffprobe on the node |
 
-## Why it needed its own code
-
-`mlx_embeddings` 0.1.0 refuses video ("not supported by the custom MLX processor"). And
-`mlx_vlm`'s position code treats a whole video as one block of tokens, while Qwen3-VL's
-own code splits it per frame pair, because the timestamps sit between frames. Without
-that split the model fails outright (`Cannot max reduce zero size array`). The server
-brings in the transformers video processor and passes the frame grid one row per
-frame pair. The cosine check above is what shows the split is right.
+`iris/video_embed.py` is the older 2B server for the Mac; the route no longer uses it.
