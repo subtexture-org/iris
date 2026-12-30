@@ -653,6 +653,8 @@ _IMAGE_FIELD = {"type": "string", "format": "binary", "description": "the image,
 # percept is enabled, so one that comes up is used without anything being set. With no
 # node to take it, segment, embed and pose run on irisd's own models on this machine;
 # there is no local depth model, so depth answers 503 backend_down until a node is up.
+# A node named for one gaze (depth-..., see percept.GAZE_KINDS) is tried before the
+# shared nodes, after this machine's own model when that is preferred.
 # `percept.prefer.<name>: local` turns the order round for one of those three: this
 # machine first, a node when it cannot. It is an order, never a way to stop looking.
 # The two are different builds of each model (precision, runtime, embed instruction),
@@ -682,7 +684,11 @@ async def _percept_gaze(gaze: str, request: Request) -> Response:
         tried_local = await _forward(_LOCAL_PERCEPT[gaze], request)
         if tried_local.status_code != 503:
             return tried_local
-    out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
+    out = None
+    if gaze in percept.GAZE_KINDS:                 # a node that runs only this model first
+        out = await asyncio.to_thread(percept.forward, gaze, body, ctype, gaze)
+    if out is None:
+        out = await asyncio.to_thread(percept.forward, gaze, body, ctype)
     if out is not None:
         status, content, out_ctype = out
         return Response(content=content, status_code=status, media_type=out_ctype)
