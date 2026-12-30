@@ -16,7 +16,7 @@ import argparse, base64, hmac, http.client, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TIMEOUT_S = 300   # the Salad node's nginx gives up on an upstream after 300 s as well
-MAX_BODY = 64 * 1024 * 1024
+MAX_BODY = 256 * 1024 * 1024   # source photos reach ~100 MB as PNG; the node scales them down itself
 
 
 def make_handler(upstream: tuple[str, int], expected: str, health: tuple[str, str],
