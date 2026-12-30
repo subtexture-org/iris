@@ -421,3 +421,44 @@ def test_static_8b_node_joins_as_embed8b_and_stays_out_of_the_healer(monkeypatch
     assert snap["ready"] == []
     assert percept.ready_urls("embed8b") == ["http://10.0.0.5:8000"]
     assert seen == [{}]
+
+
+def test_least_loaded_counts_this_doors_open_calls(monkeypatch):
+    from iris import percept
+
+    class R:
+        status_code = 200
+        def json(self):
+            return {"queue": {"embed": 0}}
+    monkeypatch.setattr(percept.httpx, "get", lambda url, timeout: R())
+    monkeypatch.setattr(percept, "_inflight", {"http://salad:8000": 2})
+    assert percept._least_loaded(["http://salad:8000", "http://lan:8010"], "embed") == \
+        ["http://lan:8010", "http://salad:8000"]
+
+
+def test_forward_keeps_bodies_too_big_for_salad_on_fixed_nodes(monkeypatch):
+    from iris import percept
+    monkeypatch.setattr(percept, "spec", lambda: {"timeout_s": 5})
+    monkeypatch.setattr(percept, "_auth", lambda s: None)
+    monkeypatch.setattr(percept, "ready_urls", lambda kind: ["http://salad:8000", "http://lan:8010"])
+    monkeypatch.setattr(percept, "online_urls", lambda kind: [])
+    monkeypatch.setattr(percept, "_least_loaded", lambda urls, gaze: urls)
+    monkeypatch.setattr(percept, "_static_urls", lambda: {"http://lan:8010"})
+    monkeypatch.setattr(percept, "SALAD_MAX_BODY", 10)
+    tried = []
+
+    class R:
+        status_code = 200
+        content = b"{}"
+        headers = {"content-type": "application/json"}
+    def post(url, alive, **kw):
+        tried.append(url)
+        return R()
+    monkeypatch.setattr(percept, "watched_post", post)
+    percept.forward("embed", b"x" * 11, "image/png", "embed8b")
+    assert tried == ["http://lan:8010/embed"]
+    tried.clear()
+    monkeypatch.setattr(percept, "_rr", 0)        # start the rotation at the Salad node
+    percept.forward("embed", b"x" * 5, "image/png", "embed8b")
+    assert tried == ["http://salad:8000/embed"]
+    assert percept._inflight.get("http://salad:8000", 0) == 0

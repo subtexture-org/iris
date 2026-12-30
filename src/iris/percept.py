@@ -56,6 +56,9 @@ _healer = Healer("percept")          # reallocates a Salad node that stays bad
 _nodes: dict[str, dict] = {}          # name → {"url", "online", "ready", "error"}
 _nodes_at = 0.0
 _rr = 0                               # round-robin cursor across ready nodes
+_inflight: dict[str, int] = {}        # url → calls this door has open on it now
+# A Salad node's nginx refuses bodies over 64 MB (client_max_body_size in its image).
+SALAD_MAX_BODY = 64 * 1024 * 1024
 _MAX_STALENESS_S = 180.0
 
 
@@ -234,6 +237,11 @@ def _url_alive(url: str) -> bool:
         return any(p["url"] == url and p["online"] for p in _nodes.values())
 
 
+def _static_urls() -> set[str]:
+    with _guard:
+        return {p["url"] for p in _nodes.values() if p.get("static")}
+
+
 def ready_urls(kind: str = "percept") -> list[str]:
     refresh()
     with _guard:
@@ -313,6 +321,10 @@ def _least_loaded(urls: list[str], gaze: str) -> list[str]:
             depth = 1 << 30                            # a v1.1 node reports no queue: try it last
         else:
             depth = int((body.get("queue") or {}).get(model, 0))
+        # The node's queue counts only calls whose body has arrived; a call still
+        # uploading over a slow link is invisible there, so add this door's own open calls.
+        with _guard:
+            depth += _inflight.get(url, 0)
         scored.append((depth, i, url))
     scored.sort()
     return [u for _, _, u in scored]
@@ -359,11 +371,17 @@ def forward(gaze: str, body: bytes, content_type: str,
         _rr += 1
     order = _least_loaded(urls[start:] + urls[:start], gaze) if urls else []
     order += [u for u in online_urls(kind) if u not in order]
+    if len(body) > SALAD_MAX_BODY:
+        # too big for a Salad node's proxy: only fixed-address nodes can take it
+        fixed = _static_urls()
+        order = [u for u in order if u in fixed]
     if not order:
         return None
     timeout = float(s.get("timeout_s", 300) or 300)
     auth = _auth(s)
     for url in order:
+        with _guard:
+            _inflight[url] = _inflight.get(url, 0) + 1
         try:
             r = watched_post(f"{url}/{gaze}", lambda: _url_alive(url), content=body,
                              headers={"content-type": content_type}, auth=auth,
@@ -372,6 +390,9 @@ def forward(gaze: str, body: bytes, content_type: str,
             _mark_down(url, f"{gaze}: {type(e).__name__}")
             print(f"  iris.percept: {url} {gaze} → {type(e).__name__}; trying next", file=sys.stderr)
             continue
+        finally:
+            with _guard:
+                _inflight[url] = max(0, _inflight.get(url, 1) - 1)
         if r.status_code in (502, 503, 504):
             # the node's proxy is up but its app is not (or still loading): try the next
             _mark_down(url, f"{gaze}: HTTP {r.status_code}")
