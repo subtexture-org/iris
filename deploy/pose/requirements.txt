@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+python-multipart
+onnxruntime==1.23.2
+rtmlib>=0.0.15
+opencv-python-headless
+numpy
