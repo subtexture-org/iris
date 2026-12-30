@@ -342,10 +342,11 @@ an image that is not a `data:` URL. Requires `vlm.jev.enabled`.
 ### `POST /percept/video-embed`
 
 Multipart: `video` (required; anything ffmpeg reads), `text`, `fps`, `max_frames`.
-Returns one vector for the whole video in the same space as `/percept/embed`:
+Runs on this machine's 8B embedder (`embed8b`, its `POST /embed-video`), so a clip never
+crosses the network. Returns one vector for the whole video, for an index of its own:
 `{vector, dim, frames, frame_times, duration_seconds, input_tokens, truncated,
 elapsed_seconds, model, precision, provider}`. 422 when the upload cannot be decoded
-(do not retry), 500 when the model fails (retry later). Requires `video_embed.enabled`.
+(do not retry), 500 when the model fails (retry later). Requires `embed8b.enabled`.
 See [Video embeddings](video-embed.md).
 
 ### `POST /percept/aesthetics`, `/percept/ocr`, `/percept/labels`, `/percept/featureprint`

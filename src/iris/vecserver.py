@@ -96,6 +96,7 @@ def make_app(role: str, route: str, s: dict, provenance: dict, load: Callable[[]
     `provenance` (model, precision, provider)."""
     worker = Worker(role, load)
     app = FastAPI(title=role, description=f"{s['model']} behind POST {route}")
+    app.state.worker = worker              # for a sidecar that adds a route of its own
 
     @app.get("/health")
     def health():

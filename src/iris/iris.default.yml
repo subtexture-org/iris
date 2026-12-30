@@ -278,20 +278,6 @@ vlm:
     ctx_size: 4096
     parallel: 1
 
-# ── video_embed: one recall vector per video (iris/video_embed.py) ──────
-# Relayed at POST /percept/video-embed. Qwen3-VL-Embedding-2B 8-bit (the model /embed
-# uses), so video vectors share the image/text index. A process of its own, raised by
-# `iris start` and stopped by `iris stop`; log <state>/logs/iris-video-embed.log. About
-# 5.6 GB resident after a few clips; 4-11 s per clip. Frame defaults are Qwen's own.
-video_embed:
-  enabled: false
-  url: "http://127.0.0.1:7503"
-  model: "mlx-community/Qwen3-VL-Embedding-2B-8bit"
-  fps: 1                                      # frames per second of video
-  max_frames: 64                              # spread evenly over longer clips
-  total_pixels: 7864320                       # across all frames (10 x 768 x 32 x 32)
-  cache_limit_gb: 2
-
 # ── apple_vision: Apple's on-device Vision requests (iris/apple_vision.py) ─────────
 # Relayed at POST /percept/aesthetics, /percept/ocr, /percept/labels and
 # /percept/featureprint. A process of its own that keeps one small Swift program
@@ -318,10 +304,10 @@ gliner:
   extract_model: "fastino/gliner2.5-base-v1"  # "" turns /gliner2-extract off
   threads: 0                                  # torch CPU threads; 0 = torch's default
 
-# ── embed8b: Qwen3-VL-Embedding-8B, images and text in one space (iris/embed8b.py) ──
-# Relayed at POST /percept/embed-8b: multipart image and/or text, as /percept/embed
-# takes; answers 4096 floats, L2-normalised. A different space from /percept/embed, so
-# an index of its own. MLX, a process of its own, raised by `iris start` and stopped by
+# ── embed8b: Qwen3-VL-Embedding-8B, images, text and videos (iris/embed8b.py) ──
+# Relayed at POST /percept/embed-8b (multipart image and/or text, after any 8B node)
+# and POST /percept/video-embed (every video, always here: a clip never crosses the
+# network). 4096 floats, L2-normalised; videos go in an index of their own. MLX, a process of its own, raised by `iris start` and stopped by
 # `iris stop`; log <state>/logs/iris-embed8b.log. `weights` is the MLX copy to load (a
 # folder or a Hugging Face id); `python -m iris.embed8b --make-weights <folder>` makes
 # one. `model` is the name answers carry and `precision` how the copy was made. About
@@ -333,6 +319,9 @@ embed8b:
   model: "Qwen/Qwen3-VL-Embedding-8B"
   precision: "8bit-mlx"
   cache_limit_gb: 2
+  fps: 1                                      # video: frames per second looked at
+  max_frames: 64                              # video: spread evenly over longer clips
+  total_pixels: 7864320                       # video: across all frames (10 x 768 x 32 x 32)
 
 # ── siglip2: SigLIP 2 so400m image and text vectors (iris/siglip2.py) ─────────────
 # Relayed at POST /percept/siglip2: multipart image OR text; answers 1152 floats,

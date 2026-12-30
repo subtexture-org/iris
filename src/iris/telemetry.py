@@ -10,7 +10,7 @@ and meanMs is over both. GET requests are not counted: they are health checks an
 queue polls, not work.
 
 Sidecars: the processes Iris relays to on this machine (vlm.local, vlm.jev,
-video_embed, apple_vision, gliner), the fixed remote servers (face, dino) and irisd.
+apple_vision, gliner, embed8b, ...), the fixed remote servers (face, dino) and irisd.
 Each enabled one is probed every POLL_S with a short timeout; a disabled one is listed
 as disabled and never probed. `up` means the process answers AND its model reports
 loaded; a process that answers while loading is up false with `loading` true.

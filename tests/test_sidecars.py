@@ -38,7 +38,7 @@ def test_nothing_is_started_or_stopped_when_every_sidecar_is_disabled(monkeypatc
 
 def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, tmp_path):
     from iris import door, proc, sidecars
-    _enable(monkeypatch, "vlm.local", "vlm.jev", "video_embed", "apple_vision", "gliner")
+    _enable(monkeypatch, "vlm.local", "vlm.jev", "apple_vision", "gliner")
     monkeypatch.setattr(proc, "listener_pid", lambda port: None)
     spawned = []
     monkeypatch.setattr(sidecars.subprocess, "Popen",
@@ -48,7 +48,6 @@ def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, 
     assert spawned == [[sys.executable, "-m", "iris.vlm_local"],
                        [sys.executable, "-m", "iris.vlm_jev", "llama"],
                        [sys.executable, "-m", "iris.vlm_jev"],
-                       [sys.executable, "-m", "iris.video_embed"],
                        [sys.executable, "-m", "iris.apple_vision"],
                        [sys.executable, "-m", "iris.gliner"]]
     from iris import paths
@@ -62,7 +61,6 @@ def test_enabled_sidecars_start_in_table_order_and_stop_in_reverse(monkeypatch, 
     assert stopped == [(7406, "iris", 5),
                        (7505, "GLiNER server (gliner)", 15),
                        (7504, "Apple Vision server (apple_vision)", 15),
-                       (7503, "video embed server (video_embed)", 30),
                        (7502, "Bonsai-JEV wrapper (vlm.jev)", 15),
                        (7501, "Bonsai-JEV llama-server (vlm.jev)", 30),
                        (7508, "llama-server (vlm.local)", 30)]
@@ -87,7 +85,7 @@ def test_a_listening_sidecar_is_left_alone_and_an_unset_path_is_reported(monkeyp
 def test_health_probes_come_from_the_same_table(monkeypatch):
     from iris import telemetry
     specs = telemetry.sidecar_specs()
-    assert list(specs) == ["irisd", "vlm.local", "vlm.jev", "video_embed", "apple_vision",
+    assert list(specs) == ["irisd", "vlm.local", "vlm.jev", "apple_vision",
                            "gliner", "embed8b", "siglip2", "iqa", "rerank", "text_steer", "face", "dino"]
     assert specs["irisd"] == {"enabled": True, "url": "http://127.0.0.1:7500", "path": "/health"}
     assert specs["gliner"] == {"enabled": False, "url": "http://127.0.0.1:7505", "path": "/health"}

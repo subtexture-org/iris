@@ -137,6 +137,8 @@ def test_door_relays_each_route_to_its_own_sidecar(monkeypatch):
             assert b"PNGBYTES" in body and b'name="text"' in body, route
             r = c.post(route, files={"image": ("a.png", b"BROKEN", "image/png")})
             assert r.status_code == 422 and r.json() == {"detail": "bad image"}, route
+        r = c.post("/percept/video-embed", files={"video": ("a.mp4", b"MP4BYTES", "video/mp4")})
+        assert r.status_code == 200 and seen[-1][0] == "/embed-video" and b"MP4BYTES" in seen[-1][2]
     finally:
         srv.shutdown()
 
@@ -151,7 +153,8 @@ def test_capabilities_name_the_three_routes_when_enabled(monkeypatch):
             ("embed8b",): {"enabled": True, "url": "http://127.0.0.1:7509", "weights": "/w"}}
     monkeypatch.setattr(config, "get", lambda *k, default=None: over.get(k, real(*k, default=default)))
     caps = door._configured_capabilities()
-    assert {"percept/embed-8b", "percept/siglip2", "percept/iqa", "percept/rerank"} <= set(caps)
+    assert {"percept/embed-8b", "percept/video-embed", "percept/siglip2", "percept/iqa",
+            "percept/rerank"} <= set(caps)
 
 
 def test_staged_source_links_the_files_and_ties_the_output_head(tmp_path):
@@ -228,3 +231,32 @@ def test_rerank_fit_keeps_the_shape_within_the_token_budget():
     big = rerank.fit(Image.new("RGB", (1664, 2048)), 512)
     assert big.size[0] * big.size[1] <= 512 * 32 * 32
     assert abs(big.size[0] / big.size[1] - 1664 / 2048) < 0.01
+
+
+def test_embed8b_serves_videos_on_the_same_loaded_model(monkeypatch):
+    from iris import embed8b, vecserver, video_embed
+    s = {"model": "test/model", "host": "127.0.0.1", "port": 1, "fps": 1.0, "max_frames": 64,
+         "total_pixels": 100}
+    prov = {"model": "test/model", "provider": "local"}
+    app = vecserver.make_app("embed8b", "/embed", s, prov, lambda: ("M", "P", "HF"), _compute)
+    embed8b.add_video_route(app, s, prov)
+    seen = []
+
+    def fake(model, hf, path, text, fps, max_frames, total_pixels):
+        seen.append((model, hf, text, fps, max_frames, total_pixels))
+        if text == "bad":
+            raise video_embed.Unreadable("no frames")
+        return {"vector": [1.0], "dim": 1, "frames": 2, "input_tokens": 9, "elapsed_seconds": 0.1}
+    monkeypatch.setattr(video_embed, "embed", fake)
+    c = TestClient(app)
+    for _ in range(200):
+        if c.get("/health").json()["loaded"]:
+            break
+        time.sleep(0.01)
+    r = c.post("/embed-video", files={"video": ("a.mp4", b"MP4")}, data={"max_frames": "8"})
+    assert r.status_code == 200 and r.json()["dim"] == 1 and r.json()["provider"] == "local"
+    assert seen[-1] == ("M", "HF", None, 1.0, 8, 100)          # the one model, the configured size
+    assert c.post("/embed-video", files={"video": ("a.mp4", b"MP4")},
+                  data={"text": "bad"}).status_code == 422
+    assert c.post("/embed-video").status_code == 400
+    assert c.post("/embed", data={"text": "hi"}).json()["state"] == ["M", "P", "HF"]
