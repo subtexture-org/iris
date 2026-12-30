@@ -812,12 +812,12 @@ _VIDEO_EMBED_DOC = {
             "fps": {"type": "number", "description": "frames per second of video to look at; server default 1"},
             "max_frames": {"type": "integer",
                            "description": "most frames, spread evenly over the clip; server default 64"}}}}}},
-    "responses": {"200": {"description": "One vector for the whole video, in the same space as /percept/embed",
+    "responses": {"200": {"description": "One vector for the whole video, for a video index of its own",
                           "content": {"application/json": {"example": {
-                              "vector": [0.0123, -0.0456, "... 2048 numbers"], "dim": 2048, "frames": 12,
+                              "vector": [0.0123, -0.0456, "... 4096 numbers"], "dim": 4096, "frames": 12,
                               "frame_times": [0.0, 1.0, 2.0, "..."], "duration_seconds": 12.042,
                               "input_tokens": 3725, "truncated": False, "elapsed_seconds": 6.1,
-                              "model": "mlx-community/Qwen3-VL-Embedding-2B-8bit",
+                              "model": "Qwen/Qwen3-VL-Embedding-8B",
                               "precision": "8bit-mlx", "provider": "mac"}}}},
                   "422": {"description": "the upload is not a video ffmpeg can decode; do not retry"},
                   "500": {"description": "the model failed on a readable video; retry later"},
@@ -825,14 +825,14 @@ _VIDEO_EMBED_DOC = {
 
 
 @app.post("/percept/video-embed", tags=["percept"],
-          summary="Recall vector for a whole video (Qwen3-VL-Embedding-2B on the Mac) — video only",
+          summary="Recall vector for a whole video, on this machine (video_embed.model) — video only",
           openapi_extra=_VIDEO_EMBED_DOC)
 async def percept_video_embed(request: Request):
     """Relayed verbatim to iris/video_embed.py's POST /embed at video_embed.url: multipart
     `video` (+ optional `text`, `fps`, `max_frames`). For VIDEOS only; images and text go
-    to /percept/embed. The vector shares /percept/embed's index (same model, cosine
-    0.999 to the bf16 model). Its answer is forwarded unchanged; disabled or unreachable
-    → 503 backend_down."""
+    to /percept/embed-8b. Runs here so a large clip never crosses the network; the model
+    is video_embed.model, and its vectors get an index of their own. Its answer is
+    forwarded unchanged; disabled or unreachable → 503 backend_down."""
     from . import video_embed
     s = video_embed.settings()
     if not s["enabled"]:

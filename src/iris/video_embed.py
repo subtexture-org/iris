@@ -1,11 +1,11 @@
 """video_embed — one recall vector for a whole video, on the Mac.
 
-Qwen3-VL-Embedding-2B (the MLX 8-bit copy irisd already uses for image and text) run on
-frames pulled out of the video by ffmpeg. The vector lands in the SAME space as every
-image and text vector from /embed and /percept/embed: same model, same system
-instruction, same last-token pooling, same L2 norm. Mac 8-bit and CUDA bf16 vectors for
-one image agree at cosine ~0.998, so all of them share one index,
-`qwen3-vl-embedding-2b`.
+Qwen3-VL-Embedding run on frames pulled out of the video by ffmpeg, as an MLX copy on
+this machine. `video_embed.model` names the model (and is where the video processor
+comes from); `video_embed.weights` is the MLX copy to load, for a model with no
+published one, such as the 8B (made with `python -m iris.embed8b --make-weights`). The
+vector uses the model's own instruction, last-token pooling and L2 norm. A video vector
+gets an index of its own; it is never mixed with picture vectors.
 
 A separate process, not part of irisd and not the remote perception nodes: only videos
 need it, a large clip need not cross the network to be embedded, and the remote
@@ -15,7 +15,7 @@ here verbatim.
     .venv/bin/python -m iris.video_embed     # POST /embed on video_embed.url (7503)
 
     POST /embed   video=<file> [text=<str>] [fps] [max_frames]
-               →  {"vector": [...2048], "dim", "frames", "frame_times", "duration_seconds",
+               →  {"vector": [...dim], "dim", "frames", "frame_times", "duration_seconds",
                    "input_tokens", "truncated", "elapsed_seconds", "model", "precision", "provider"}
     GET  /health  →  {"ok", "role": "video-embed", "model", "loaded"}
 
@@ -69,6 +69,10 @@ def settings() -> dict:
         "host": u.hostname or "127.0.0.1",
         "port": int(u.port or 7503),
         "model": str(s.get("model") or DEFAULT_MODEL),
+        # the MLX copy to load (a folder or a Hugging Face id); `model` is the name answers
+        # carry and the repo the video processor comes from. Unset: `model` itself.
+        "weights": os.path.expanduser(str(s.get("weights") or s.get("model") or DEFAULT_MODEL)),
+        "precision": str(s.get("precision") or "8bit-mlx"),
         "fps": float(s.get("fps") or 1.0),
         "max_frames": int(s.get("max_frames") or 64),
         "total_pixels": int(s.get("total_pixels") or 10 * 768 * 32 * 32),
@@ -157,8 +161,8 @@ class Embedder:
             from mlx_embeddings.utils import load
             from transformers import Qwen3VLVideoProcessor
             mx.set_cache_limit(int(self.s["cache_limit_gb"] * 1024 ** 3))
-            print(f"iris.video_embed: loading {self.s['model']} ...", file=sys.stderr)
-            self.model, proc = load(self.s["model"])
+            print(f"iris.video_embed: loading {self.s['weights']} ...", file=sys.stderr)
+            self.model, proc = load(self.s["weights"])
             self.hf = proc.processor                  # transformers' Qwen3VLProcessor
             self.hf.video_processor = Qwen3VLVideoProcessor.from_pretrained(
                 snapshot_download(self.s["model"]))
@@ -205,7 +209,7 @@ class Embedder:
 
 def _app(s: dict):
     emb = Embedder(s)
-    provenance = {"model": s["model"], "precision": "8bit-mlx", "provider": "mac"}
+    provenance = {"model": s["model"], "precision": s["precision"], "provider": "mac"}
     app = FastAPI(title="video-embed", description="one Qwen3-VL-Embedding vector per video")
 
     @app.get("/health")
